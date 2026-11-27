@@ -36,7 +36,7 @@ cd "$(dirname "$0")/.."
 # table, which is shared by the whole host. clients each talk to the servers,
 # the bulletin and the coordinator, and those talk back to every client.
 arp_needed=$((2 * (SIM_CLIENTS * (SIM_SERVERS + 2) + SIM_CLIENTS + SIM_SERVERS + 2)))
-arp_limit=$(sysctl -n net.ipv4.neigh.default.gc_thresh3 2>/dev/null || echo 1024)
+arp_limit=$(cat /proc/sys/net/ipv4/neigh/default/gc_thresh3 2>/dev/null || echo 1024)
 if [ "$arp_needed" -gt "$arp_limit" ]; then
     echo "this run needs about $arp_needed arp entries, but the host allows $arp_limit." >&2
     echo "raise the limit (resets on reboot) with:" >&2
