@@ -66,6 +66,8 @@ pub enum ChannelError {
     SymbolOutOfRange { index: usize, value: i64 },
     /// A decoded message claims more bytes than its element holds.
     BadLength { claimed: u32, max: usize },
+    /// A decoded element is not the chunking of any byte string.
+    MalformedElement,
 }
 
 /// The multiset encoding a channel sits on.
@@ -296,7 +298,8 @@ fn symbols_to_bytes(symbols: &[i64]) -> Result<Vec<u8>, ChannelError> {
         return Err(ChannelError::BadLength { claimed, max });
     }
     let canonical: Vec<u64> = body.iter().map(|&s| s as u64).collect();
-    let mut out = chunking::unpack(&canonical, BITS_PER_CHUNK, max);
+    let mut out = chunking::unpack(&canonical, BITS_PER_CHUNK, max)
+        .map_err(|_| ChannelError::MalformedElement)?;
     out.truncate(claimed as usize);
     Ok(out)
 }
@@ -737,6 +740,21 @@ mod tests {
                     index: 0,
                     value: -1
                 })
+            );
+        }
+    }
+
+    #[test]
+    fn nonzero_padding_rejected() {
+        for p in variants(4, 8) {
+            let mut rng = ChaCha20Rng::from_seed([12u8; 32]);
+            // 8 bytes take two 34-bit symbols, so the last 4 bits are padding.
+            let mut symbols = vec![0i64; p.payload_symbols()];
+            *symbols.last_mut().unwrap() = (1 << BITS_PER_CHUNK) - 1;
+            let plain = encode_symbols(&mut rng, &p, &SID, &symbols).unwrap();
+            assert_eq!(
+                decode_messages(&p, &SID, &plain, Some(1)),
+                Err(ChannelError::MalformedElement)
             );
         }
     }
