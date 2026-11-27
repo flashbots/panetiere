@@ -7,12 +7,11 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use serde_json::Value;
 
-use crate::channel::BITS_PER_CHUNK;
 use crate::cs::{beta_agg_hvc, HidingMerkleCommitment, BETA_CS, KAPPA_CS, MU_CS, R_BOUND};
 use crate::kahe::{SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
 use crate::ng::NG_OMEGA;
 use crate::protocol::ProtocolParams;
-use crate::rings::{CS_MODULUS, KAHE_MODULUS, MU_MAX, PLAINTEXT_MODULUS, RHO_MAX};
+use crate::rings::{BITS_PER_CHUNK, CS_MODULUS, KAHE_MODULUS, MU_MAX, PLAINTEXT_MODULUS, RHO_MAX};
 use crate::N;
 
 pub(crate) fn reference() -> Value {

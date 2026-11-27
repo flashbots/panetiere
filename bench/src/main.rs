@@ -217,7 +217,6 @@ struct CellResult {
     t: u64,
     q: u64,
     sigma: f64,
-    payload_symbols: usize,
     // bytes
     post_b: usize,
     opening_b: usize,
@@ -423,7 +422,6 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
         t: pp.plaintext_modulus(),
         q: pp.ciphertext_modulus(),
         sigma: pp.key_sigma(),
-        payload_symbols: ch.payload_symbols(),
         post_b,
         opening_b,
         comm_b,
@@ -476,7 +474,7 @@ fn link_bytes(r: &CellResult) -> [(&'static str, usize); 6] {
 
 fn print_result(r: &CellResult) {
     println!(
-        "{} | ρ = {}, C = {}, γ = {}, {} B messages | t_s = {}, µ = {}, ξ = {} | t = {}, q = {}, σ = {}",
+        "{} | ρ = {}, C = {}, γ = {}, {} B messages | t_s = {}, µ = {} | t = {}, q = {}, σ = {}",
         r.encoding.label(),
         r.rho,
         r.capacity,
@@ -484,7 +482,6 @@ fn print_result(r: &CellResult) {
         r.msg_bytes,
         r.threshold,
         r.mu,
-        r.payload_symbols,
         r.t,
         r.q,
         r.sigma,
@@ -515,7 +512,7 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# {header_note}");
     out.push_str(
-        "encoding,rho,capacity,gamma,msg_bytes,threshold,mu,t,q,sigma,payload_symbols,\
+        "encoding,rho,capacity,gamma,msg_bytes,threshold,mu,t,q,sigma,\
          post_b,opening_b,comm_b,server_entry_b,client_upload_b,server_download_b,recipient_download_b",
     );
     for role in ROLES {
@@ -529,7 +526,7 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
         let links = link_bytes(r);
         let _ = write!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
             r.encoding.label(),
             r.rho,
             r.capacity,
@@ -540,7 +537,6 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
             r.t,
             r.q,
             r.sigma,
-            r.payload_symbols,
             r.post_b,
             r.opening_b,
             r.comm_b,

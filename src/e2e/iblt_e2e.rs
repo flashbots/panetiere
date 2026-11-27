@@ -36,17 +36,19 @@ fn iblt_recovers_through_panetiere() {
     let n_clients: usize = 6;
 
     // Pick γ = 4 (paper Theorem 3 sweet spot), δ = ⌈0.75·ρ⌉, ξ = 1.
-    let iblt_params = IbltParams::new(&mut rng, 4, (3 * n_clients).div_ceil(4), n_clients, 1);
+    let iblt_params = IbltParams::new(&mut rng, 4, (3 * n_clients).div_ceil(4), n_clients, 2);
 
-    // Each client picks a unique element x ∈ Z_q with small magnitude.
-    let elements: Vec<i64> = (0..n_clients).map(|i| 1000 + i as i64).collect();
+    // Each client picks a unique element.
+    let elements: Vec<Vec<u8>> = (0..n_clients)
+        .map(|i| (1000 + i as u16).to_le_bytes().to_vec())
+        .collect();
     let client_polys: Vec<Vec<KahePoly>> = elements
         .iter()
-        .map(|&x| {
+        .map(|x| {
             let mut enc = IbltEncoding::new(iblt_params.clone());
             // Per-client random `r ∈ [0, t^K_LIMBS)` drawn from the protocol RNG.
             let r: u128 = rng.gen_range(0..iblt_params.r_space());
-            enc.insert_with_r(&[x], r);
+            enc.insert_with_r(x, r);
             enc.pack()
         })
         .collect();
@@ -104,12 +106,7 @@ fn iblt_recovers_through_panetiere() {
     }
 
     let union = IbltEncoding::unpack(&iblt_params, &recovered_polys);
-    let mut got: Vec<i64> = union
-        .decode()
-        .expect("IBLT decode")
-        .into_iter()
-        .map(|t| t[0])
-        .collect();
+    let mut got = union.decode().expect("IBLT decode");
     let mut expected = elements.clone();
     got.sort();
     expected.sort();
@@ -130,15 +127,17 @@ fn cover_clients_do_not_inflate_iblt() {
     let n_total = n_active + n_cover;
 
     // IBLT sized to the active count, not the anonymity set.
-    let iblt_params = IbltParams::new(&mut rng, 4, (3 * n_active).div_ceil(4), n_active, 1);
+    let iblt_params = IbltParams::new(&mut rng, 4, (3 * n_active).div_ceil(4), n_active, 2);
 
-    let elements: Vec<i64> = (0..n_active).map(|i| 1000 + i as i64).collect();
+    let elements: Vec<Vec<u8>> = (0..n_active)
+        .map(|i| (1000 + i as u16).to_le_bytes().to_vec())
+        .collect();
     let client_polys: Vec<Vec<KahePoly>> = (0..n_total)
         .map(|i| {
             if i < n_active {
                 let mut enc = IbltEncoding::new(iblt_params.clone());
                 let r: u128 = rng.gen_range(0..iblt_params.r_space());
-                enc.insert_with_r(&[elements[i]], r);
+                enc.insert_with_r(&elements[i], r);
                 enc.pack()
             } else {
                 IbltEncoding::cover(&iblt_params)
@@ -197,19 +196,16 @@ fn cover_clients_do_not_inflate_iblt() {
         recovered_polys.push(recovered[0]);
     }
 
-    let mut got: Vec<i64> = IbltEncoding::unpack(&iblt_params, &recovered_polys)
+    let mut got = IbltEncoding::unpack(&iblt_params, &recovered_polys)
         .decode()
-        .expect("IBLT decode")
-        .into_iter()
-        .map(|t| t[0])
-        .collect();
+        .expect("IBLT decode");
     let mut expected = elements.clone();
     got.sort();
     expected.sort();
     assert_eq!(got, expected);
 }
 
-/// Mirrors anymone's one-round Panetiere channel: ξ=32 multi-symbol payloads,
+/// Mirrors anymone's one-round Panetiere channel: multi-symbol elements,
 /// concurrent active clients plus cover, through the full protocol.
 #[test]
 fn multi_symbol_cover_through_panetiere() {
@@ -219,17 +215,16 @@ fn multi_symbol_cover_through_panetiere() {
     let n_cover = 2;
     let n_total = n_active + n_cover;
 
-    let iblt_params = ChannelParams::for_symbols(&mut rng, n_active as u32, 32)
+    let iblt_params = ChannelParams::for_messages(&mut rng, n_active as u32, 128)
         .iblt()
         .expect("peeling channel")
         .clone();
-    // the channel's elements carry its nonce symbols ahead of the 32 payload ones
-    let xi = iblt_params.payload_symbols;
+    let element_bytes = iblt_params.element_bytes;
 
-    let payloads: Vec<Vec<i64>> = (0..n_active)
+    let payloads: Vec<Vec<u8>> = (0..n_active)
         .map(|i| {
-            (0..xi)
-                .map(|s| ((i * 97 + s * 31) % 65535) as i64)
+            (0..element_bytes)
+                .map(|s| ((i * 97 + s * 31) % 251) as u8)
                 .collect()
         })
         .collect();
@@ -321,10 +316,7 @@ fn zero_payload_insert_is_not_cover() {
     let mut enc = IbltEncoding::new(iblt_params.clone());
     enc.insert(&mut rng, &[7]);
     enc.insert(&mut rng, &[0]); // zero payload — still a real insert
-    let recovered = enc.decode().expect("decode");
-    let mut got: Vec<i64> = recovered.into_iter().map(|t| t[0]).collect();
-    got.sort();
-    assert_eq!(got, vec![0, 7]);
+    assert_eq!(enc.decode(), Ok(vec![vec![0], vec![7]]));
 
     // cover() leaves the matrices empty: nothing to peel.
     assert!(IbltEncoding::cover(&iblt_params).iter().all(|p| {

@@ -20,7 +20,7 @@
       "omega": 2,
       "xi": 123365,
       "chunk_bits": 34,
-      "xi_nonce": 3
+      "nonce_bits": 208
     }
   },
   "leaf": {

@@ -137,16 +137,16 @@ let msgs: Vec<Vec<u8>> = channel::decode_messages(&ch, &sid, &plaintext, Some(ac
 ```
 
 `channel` implements the paper's one-shot protocol: each element it inserts is
-$(s, m \oplus \mathrm{RO}(s))$ for a nonce $s$ drawn from the caller's cryptographically secure RNG,
-with $\mathrm{RO}(s) = \mathrm{SHAKE256}(\texttt{"panetiere/ro-mask/v1"} \| \mathit{sid} \| s)$,
-and decoding unmasks every element and returns the messages sorted. Each byte
-message carries a length header, so trailing zero bytes survive the padding. The masking is what allows the security proof to fix the corrupted clients' inputs before the honest messages are known. The honest messages themselves are hidden by the encryption. The nonce is sized so that $\rho(Q + \rho)/|N| \le 2^{-128}$ with
-$Q = 2^{64}$ oracle queries at the largest round of $\rho = 300$ clients: six
-extra 34-bit symbols per element.
+the byte string $s \| (m \oplus \mathrm{RO}(s))$ for a nonce $s$ drawn from the caller's cryptographically secure RNG,
+with $\mathrm{RO}(s) = \mathrm{SHAKE256}(\texttt{"panetiere/ro-mask/v2"} \| \mathit{sid} \| s)$,
+and decoding unmasks every element and returns the messages sorted. The masked
+part $m$ is the message's length as a 4-byte little-endian integer, the message
+and zeros up to the channel's message length, so trailing zero bytes survive the padding. The masking is what allows the security proof to fix the corrupted clients' inputs before the honest messages are known. The honest messages themselves are hidden by the encryption. The nonce is sized so that $\rho(Q + \rho)/|N| \le 2^{-128}$ with
+$Q = 2^{64}$ oracle queries at the largest round of $\rho = 300$ clients: 26
+bytes. Both encodings chunk an element into 34-bit symbols of $\mathbb{Z}_t$.
 
 `ChannelParams` covers both multiset encodings behind that one interface:
-`for_messages` / `for_symbols` build the peeling variant,
-`prony_for_messages` / `prony_for_symbols` the Vandermonde
+`for_messages` builds the peeling variant, `prony_for_messages` the Vandermonde
 sketch. The sketch is \~3× smaller per client, hence \~3× less ciphertext to move;
 recovery is all-or-nothing for both. The sketch also needs a
 prime plaintext modulus $t$; both variants use the same prime,

@@ -27,9 +27,10 @@
 #   [HIDE]   Theorem on the hiding vector commitment (lem:hidevcom_addition_hiding)
 #   [ABC]    Theorem thm:broadcast (anonymous broadcast with guaranteed output delivery
 #            in the random oracle model).  Every MSE element is (s, m XOR RO(s)) with a
-#            nonce s in N = {0,1}^l and the masked message in M = {0,1}^|m|, both chunked
-#            like messages (b bits per element of Z_t, omega*b bits per element of F for
-#            NG), so RO only outputs bits.  The theorem requires
+#            nonce s in N = {0,1}^l and the masked message in M = {0,1}^|m|.  The element
+#            is the bitstring s || (m XOR RO(s)), chunked as one (b bits per element of Z_t,
+#            omega*b bits per element of F for NG), so RO only outputs bits.  The theorem
+#            requires
 #            rho (Q + rho) / |N| <= 2^-lambda, where Q bounds the adversary's RO queries.
 #
 # Notation follows the paper: theta is the number of IBLT rows (hash functions), gamma
@@ -277,10 +278,10 @@ class MseParams:
   theta: int        # number of hash functions (rows)
   delta: int          # cells per row
   omega: int          # key length (elements of Z_t)
-  xi: int             # element length (elements of Z_t): xi_nonce nonce + rest message chunks
+  xi: int             # element length (elements of Z_t): ceil((nonce_bits + |m|) / chunk_bits)
   chunk_bits: int     # message bits per element of Z_t
   empirical: object = None  # with --empirical: dict describing the empirical shape search
-  xi_nonce: int = 0   # [ABC] nonce chunks (elements of Z_t), N = {0,1}^(xi_nonce * chunk_bits)
+  nonce_bits: int = 0 # [ABC] nonce length l in bits, N = {0,1}^l
 
   @property
   def cells(self):
@@ -299,9 +300,9 @@ class NgMseParams:
   """Newton-Girard multiset encoding over F = F_{t^omega} (thm:mse_newton)."""
   rho: int            # capacity C of the encoding (sec:cover; = setting.rho by default)
   omega: int          # extension degree; keys and chunks are elements of F
-  xi: int             # element length (elements of F): xi_nonce nonce + rest message chunks
+  xi: int             # element length (elements of F): ceil((nonce_bits + |m|) / (omega chunk_bits))
   chunk_bits: int     # message bits per coordinate in Z_t (simple chunking)
-  xi_nonce: int = 0   # [ABC] nonce chunks (elements of F), N = {0,1}^(xi_nonce * omega * chunk_bits)
+  nonce_bits: int = 0 # [ABC] nonce length l in bits, N = {0,1}^l
 
   @property
   def elems(self):
@@ -943,16 +944,15 @@ def find_empirical_iblt_shape(s, prov, target_log2, verbose=False):
   return prov, info
 
 
-def nonce_chunks(s, bits_per_chunk):
-  """[ABC] smallest xi_s with rho (Q + rho) 2^lambda <= 2^(xi_s * bits_per_chunk) (exact
-  integers), i.e. rho (Q + rho) / |N| <= 2^-lambda for the nonce space
-  N = {0,1}^(xi_s * bits_per_chunk) and Q = 2^log_queries.  The nonce is a bitstring,
-  chunked like messages."""
+def nonce_bits(s):
+  """[ABC] the nonce length l: the smallest multiple of 8 with
+  rho (Q + rho) 2^lambda <= 2^l (exact integers), i.e. rho (Q + rho) / |N| <= 2^-lambda
+  for the nonce space N = {0,1}^l and Q = 2^log_queries."""
   need = s.rho * (2 ** s.log_queries + s.rho) * 2 ** s.secpar
-  xs = 0
-  while 2 ** (xs * bits_per_chunk) < need:
-    xs += 1
-  return xs
+  l = 0
+  while 2 ** l < need:
+    l += 8
+  return l
 
 
 def mse_params(s, t, shape, empirical=None):
@@ -968,10 +968,10 @@ def mse_params(s, t, shape, empirical=None):
   while pairs * 2 ** (s.eps_mse + 4) > int(t) ** omega:
     omega += 1
   chunk_bits = int(t).bit_length() - 1      # floor(log2 t) = b
-  xi_nonce = nonce_chunks(s, chunk_bits)
-  xi = xi_nonce - (-s.msg_bits // chunk_bits)   # nonce + ceil(msg_bits / chunk_bits)
+  l = nonce_bits(s)
+  xi = -(-(l + s.msg_bits) // chunk_bits)     # ceil((l + |m|) / b)
   return MseParams(theta=theta, delta=delta, omega=omega, xi=xi, chunk_bits=chunk_bits,
-                   empirical=empirical, xi_nonce=xi_nonce)
+                   empirical=empirical, nonce_bits=l)
 
 
 def ng_mse_params(s, t):
@@ -985,9 +985,9 @@ def ng_mse_params(s, t):
   while s.cap ** 2 * 2 ** s.eps_mse > int(t) ** omega:
     omega += 1
   chunk_bits = int(t).bit_length() - 1
-  xi_nonce = nonce_chunks(s, omega * chunk_bits)
-  xi = xi_nonce - (-s.msg_bits // (omega * chunk_bits))
-  return NgMseParams(rho=s.cap, omega=omega, xi=xi, chunk_bits=chunk_bits, xi_nonce=xi_nonce)
+  l = nonce_bits(s)
+  xi = -(-(l + s.msg_bits) // (omega * chunk_bits))
+  return NgMseParams(rho=s.cap, omega=omega, xi=xi, chunk_bits=chunk_bits, nonce_bits=l)
 
 
 # ---------------------------------------------------------------------------
@@ -1430,10 +1430,10 @@ def check_all(s, kahe, leaf, avc):
       sim_ok = r.get("passed", True)
       rows.append(["MSE", "stopping sets: sum_s C(%s,s) p_delta(s)^theta <= 15/16 2^-eps_MSE" % cn,
                    "ok" if stop_ok else ("EMPIRICAL" if sim_ok else "FAILS"), short])
-    xm = mse.xi - mse.xi_nonce
-    chk("MSE", "message fits: xi - xi_s chunks of b bits, 2^b <= t", xm * mse.chunk_bits >= s.msg_bits
-        and 2 ** mse.chunk_bits <= t, "%d x %d >= %d bits" % (xm, mse.chunk_bits, s.msg_bits))
-    nonce_space = 2 ** (mse.xi_nonce * mse.chunk_bits)
+    chk("MSE", "element fits: xi chunks of b bits >= l + |m|, 2^b <= t",
+        mse.xi * mse.chunk_bits >= mse.nonce_bits + s.msg_bits and 2 ** mse.chunk_bits <= t,
+        "%d x %d >= %d + %d bits" % (mse.xi, mse.chunk_bits, mse.nonce_bits, s.msg_bits))
+    nonce_space = 2 ** mse.nonce_bits
     elems = g * d * (1 + om + mse.xi)
   else:
     # ---- [NG] thm:mse_newton -------------------------------------------------------
@@ -1443,11 +1443,10 @@ def check_all(s, kahe, leaf, avc):
     chk("NG", "%s^2 t^-omega <= 2^-eps_MSE" % cn, cap ** 2 * 2 ** s.eps_mse <= int(t) ** om,
         "2^%.1f <= 2^-%d" % (2 * log2(cap) - om * log2(t), s.eps_mse))
     chk("NG", "capacity of the encoding = %s" % cn, mse.rho == cap, mse.rho)
-    xm = mse.xi - mse.xi_nonce
-    chk("NG", "message fits: xi - xi_s chunks of omega*b bits, 2^b <= t",
-        xm * om * mse.chunk_bits >= s.msg_bits and 2 ** mse.chunk_bits <= t,
-        "%d x %d x %d >= %d bits" % (xm, om, mse.chunk_bits, s.msg_bits))
-    nonce_space = 2 ** (mse.xi_nonce * om * mse.chunk_bits)
+    chk("NG", "element fits: xi chunks of omega*b bits >= l + |m|, 2^b <= t",
+        mse.xi * om * mse.chunk_bits >= mse.nonce_bits + s.msg_bits and 2 ** mse.chunk_bits <= t,
+        "%d x %d x %d >= %d + %d bits" % (mse.xi, om, mse.chunk_bits, mse.nonce_bits, s.msg_bits))
+    nonce_space = 2 ** mse.nonce_bits
     elems = om * cap * (1 + mse.xi)
 
   # ---- [ABC] thm:broadcast --------------------------------------------------------
@@ -1457,7 +1456,7 @@ def check_all(s, kahe, leaf, avc):
   # rho (Q + rho) / |N| <= 2^-lambda  <=>  rho (Q + rho) 2^lambda <= |N|  (exact integers)
   Q = 2 ** s.log_queries
   chk("ABC", "rho (Q + rho) / |N| <= 2^-lambda, N = {0,1}^l nonces", rho * (Q + rho) * 2 ** lam <= nonce_space,
-      "Q = 2^%d, l = %d bits (%d chunks)" % (s.log_queries, nonce_space.bit_length() - 1, mse.xi_nonce))
+      "Q = 2^%d, l = %d bits" % (s.log_queries, mse.nonce_bits))
   chk("ABC", "encodings fit into R_t^mu", mu * n >= elems, "%d >= %d" % (mu * n, elems))
   chk("ABC", "p prime", is_prime(p), p)
   chk("ABC", "p > max(gamma, 2 nu)", p > max(gamma, 2 * nu), "%d > %d" % (p, max(gamma, 2 * nu)))
@@ -1583,8 +1582,8 @@ def mse_group(s, m):
       ["θ × δ", "%d × %d = %d" % (m.theta, m.delta, m.cells),
        "hash functions × cells per hash = cells"],
       ["ω", str(m.omega), "key length (elements of Z_t)"],
-      ["ξ", "%d = %d + %d" % (m.xi, m.xi_nonce, m.xi - m.xi_nonce),
-       "element length (elements of Z_t) = nonce + message chunks"],
+      ["ξ", "%d" % m.xi, "element length (elements of Z_t): ⌈(ℓ + |m|) / b⌉"],
+      ["ℓ", "%d bits" % m.nonce_bits, "nonce length"],
       ["b", "%d bits" % m.chunk_bits, "message bits per element of Z_t (chunk size)"],
       ["ε_MSE", "2^-%d" % s.eps_mse, "decoding failure probability"],
     ] + ([["shape", "empirical (simulation)",
@@ -1595,8 +1594,8 @@ def mse_group(s, m):
   return ("MSE (Newton–Girard)", [
     ["F", "F_{t^%d}" % m.omega, "keys and chunks (t prime; large t needs randomized root finding)"],
     ["ω", str(m.omega), "extension degree = key length (elements of Z_t)"],
-    ["ξ", "%d = %d + %d" % (m.xi, m.xi_nonce, m.xi - m.xi_nonce),
-     "element length (elements of F) = nonce + message chunks"],
+    ["ξ", "%d" % m.xi, "element length (elements of F): ⌈(ℓ + |m|) / (ω b)⌉"],
+    ["ℓ", "%d bits" % m.nonce_bits, "nonce length"],
     ["b", "%d bits" % m.chunk_bits, "message bits per element of Z_t (chunk size)"],
     ["", "%d bits" % (m.omega * m.chunk_bits), "message bits per element of F"],
     ["size", "%d × (1 + %d) = %d" % (m.rho, m.xi, m.rho * (1 + m.xi)),

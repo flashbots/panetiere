@@ -97,10 +97,14 @@ fn round_trip(
 fn ng_recovers_through_panetiere() {
     let mut rng = ChaCha20Rng::from_seed([0xFEu8; 32]);
     let n_clients = 6;
-    let params = NgParams::new(n_clients, 2);
+    let params = NgParams::new(n_clients, 8);
 
-    let messages: Vec<Vec<i64>> = (0..n_clients)
-        .map(|i| vec![1000 + i as i64, (i as i64 + 1) << 27])
+    let messages: Vec<Vec<u8>> = (0..n_clients)
+        .map(|i| {
+            (1000 + i as u64 + ((i as u64 + 1) << 40))
+                .to_le_bytes()
+                .to_vec()
+        })
         .collect();
     let client_polys: Vec<Vec<KahePoly>> = messages
         .iter()
@@ -126,20 +130,17 @@ fn cover_clients_do_not_consume_capacity() {
     let (n_active, n_cover) = (4, 8);
     let params = NgParams::new(n_active, 1);
 
-    let elements: Vec<i64> = (0..n_active).map(|i| 7 * i as i64 + 3).collect();
+    let elements: Vec<Vec<u8>> = (0..n_active).map(|i| vec![7 * i as u8 + 3]).collect();
     let mut client_polys: Vec<Vec<KahePoly>> = elements
         .iter()
-        .map(|&x| NgEncoding::encode(&params, &mut rng, &[x]))
+        .map(|x| NgEncoding::encode(&params, &mut rng, x))
         .collect();
     client_polys.extend((0..n_cover).map(|_| NgEncoding::cover(&params)));
 
     let recovered = round_trip(&mut rng, 3, &client_polys);
-    let mut got: Vec<i64> = NgEncoding::unpack(&params, &recovered)
+    let mut got = NgEncoding::unpack(&params, &recovered)
         .decode()
-        .expect("NG decode")
-        .into_iter()
-        .map(|t| t[0])
-        .collect();
+        .expect("NG decode");
     let mut want = elements;
     got.sort();
     want.sort();

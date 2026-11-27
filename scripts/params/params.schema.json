@@ -78,28 +78,28 @@
     "mse_iblt": {
       "description": "IBLT multiset encoding (thm:multisetencoding)",
       "type": "object",
-      "required": ["theta", "delta", "omega", "xi", "chunk_bits", "xi_nonce"],
+      "required": ["theta", "delta", "omega", "xi", "chunk_bits", "nonce_bits"],
       "additionalProperties": false,
       "properties": {
         "theta": {"type": "integer", "description": "number of hash functions (rows)"},
         "delta": {"type": "integer", "description": "cells per row"},
         "omega": {"type": "integer", "description": "key length (elements of Z_t)"},
-        "xi": {"type": "integer", "description": "element length (elements of Z_t): xi_nonce nonce chunks + message chunks"},
+        "xi": {"type": "integer", "description": "element length (elements of Z_t): ceil((nonce_bits + message bits) / chunk_bits)"},
         "chunk_bits": {"type": "integer", "description": "message bits per element of Z_t"},
-        "xi_nonce": {"type": "integer", "description": "nonce chunks (elements of Z_t)"}
+        "nonce_bits": {"type": "integer", "description": "nonce length in bits"}
       }
     },
     "mse_ng": {
       "description": "Newton-Girard multiset encoding over F = F_{t^omega} (thm:mse_newton)",
       "type": "object",
-      "required": ["rho", "omega", "xi", "chunk_bits", "xi_nonce"],
+      "required": ["rho", "omega", "xi", "chunk_bits", "nonce_bits"],
       "additionalProperties": false,
       "properties": {
         "rho": {"type": "integer", "description": "capacity, must equal setting.capacity (setting.rho if omitted)"},
         "omega": {"type": "integer", "description": "extension degree; keys and chunks are elements of F"},
-        "xi": {"type": "integer", "description": "element length (elements of F): xi_nonce nonce chunks + message chunks"},
+        "xi": {"type": "integer", "description": "element length (elements of F): ceil((nonce_bits + message bits) / (omega chunk_bits))"},
         "chunk_bits": {"type": "integer", "description": "message bits per coordinate in Z_t"},
-        "xi_nonce": {"type": "integer", "description": "nonce chunks (elements of F)"}
+        "nonce_bits": {"type": "integer", "description": "nonce length in bits"}
       }
     }
   }

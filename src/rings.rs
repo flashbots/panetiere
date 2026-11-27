@@ -37,6 +37,11 @@ pub const KAHE_MODULUS_OVER_TWO: i64 = (KAHE_MODULUS - 1) / 2;
 /// `⌊log₂ t⌋ = 34` bits per coordinate.
 pub const PLAINTEXT_MODULUS: u64 = 17_183_014_913;
 
+/// Bits per symbol of `Z_t`, `⌊log₂ t⌋`, so every chunk is a distinct residue
+/// mod `t`. Both multiset encodings chunk their elements this way.
+pub(crate) const BITS_PER_CHUNK: usize = PLAINTEXT_MODULUS.ilog2() as usize;
+const _: () = assert!((1u64 << BITS_PER_CHUNK) <= PLAINTEXT_MODULUS);
+
 const CS_AUX_RNS_MODULI: [u32; 2] = [1_073_692_673, 1_073_668_097];
 
 fn kahe_ring() -> &'static Ring64<N> {

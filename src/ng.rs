@@ -38,7 +38,8 @@
 //! Newton's identities divide by `1..C`, so the characteristic `t` must exceed
 //! the capacity.
 
-use crate::rings::{center_lifted_i64, lift_i64, PLAINTEXT_MODULUS};
+use crate::chunking;
+use crate::rings::{center_lifted_i64, lift_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
 use crate::{KahePoly, N};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -767,37 +768,36 @@ fn solve_symbol(d: &DualLimbs, w: &[u64], f: Fp) -> Vec<u64> {
 pub struct NgParams {
     /// Maximum number of contributors the sketch can resolve.
     pub(crate) capacity: usize,
-    /// Symbols of `Z_t` per element; total payload is `payload_symbols · log₂ p`
-    /// bits.
-    pub(crate) payload_symbols: usize,
+    /// Bytes per element; an element is chunked into
+    /// [`Self::element_symbols`] symbols of `Z_t`, paired into elements of `F`.
+    pub(crate) element_bytes: usize,
     pub(crate) p: u64,
 }
 
 impl NgParams {
-    pub fn new(capacity: usize, payload_symbols: usize) -> Self {
+    pub fn new(capacity: usize, element_bytes: usize) -> Self {
         let p = PLAINTEXT_MODULUS;
         assert!(capacity >= 1, "capacity must be ≥ 1");
-        assert!(payload_symbols >= 1, "payload_symbols must be ≥ 1");
+        assert!(element_bytes >= 1, "element_bytes must be ≥ 1");
         assert!(
             (capacity as u64) < p,
             "Newton's identities divide by 1..capacity",
         );
         Self {
             capacity,
-            payload_symbols,
+            element_bytes,
             p,
         }
     }
 
-    /// Bits of payload per symbol: every `⌊log₂ p⌋`-bit pattern is a distinct
-    /// residue. The same for the IBLT, since both encodings use `t`.
-    pub(crate) fn bits_per_symbol(&self) -> usize {
-        self.p.ilog2() as usize
+    /// Symbols of `Z_t` per element.
+    pub(crate) fn element_symbols(&self) -> usize {
+        chunking::symbols(self.element_bytes, BITS_PER_CHUNK)
     }
 
     /// `ξ_F`: elements of `F` per payload, `ω` symbols each.
     fn payload_elements(&self) -> usize {
-        self.payload_symbols.div_ceil(NG_OMEGA)
+        self.element_symbols().div_ceil(NG_OMEGA)
     }
 
     /// `capacity` power sums plus `ξ_F · capacity` payload cells, `ω` scalars
@@ -831,12 +831,27 @@ pub enum NgError {
     /// A payload column the solve did not use disagrees with the recovered
     /// solution.
     CheckFailed,
+    /// A decoded element is not the chunking of any byte string.
+    NotAnElement,
 }
 
 impl NgEncoding {
     /// The encoding of one element under a fresh random key, packed into
     /// `n_polys(params)` `KahePoly`s.
-    pub fn encode<R: Rng>(params: &NgParams, rng: &mut R, payload: &[i64]) -> Vec<KahePoly> {
+    pub fn encode<R: Rng>(params: &NgParams, rng: &mut R, element: &[u8]) -> Vec<KahePoly> {
+        assert_eq!(
+            element.len(),
+            params.element_bytes,
+            "element length must match params.element_bytes",
+        );
+        let symbols: Vec<i64> = chunking::pack(element, BITS_PER_CHUNK, params.element_symbols())
+            .into_iter()
+            .map(|s| s as i64)
+            .collect();
+        Self::encode_symbols(params, rng, &symbols)
+    }
+
+    fn encode_symbols<R: Rng>(params: &NgParams, rng: &mut R, payload: &[i64]) -> Vec<KahePoly> {
         let ext = Ext::new(params.p);
         let r = loop {
             let r = ext.random(rng);
@@ -853,7 +868,7 @@ impl NgEncoding {
     fn encode_with_key(params: &NgParams, payload: &[i64], r: F2) -> Vec<KahePoly> {
         assert_eq!(
             payload.len(),
-            params.payload_symbols,
+            params.element_symbols(),
             "payload arity must match params.payload_symbols",
         );
         let p = params.p;
@@ -920,8 +935,9 @@ impl NgEncoding {
             .collect()
     }
 
-    /// Recover `(r_i, payload_i)` for every contributor, sorted by `r_i`.
-    fn decode_with_keys(&self) -> Result<Vec<(F2, Vec<i64>)>, NgError> {
+    /// Recover `(r_i, x_i)` for every contributor, sorted by `r_i`, with `x_i`
+    /// the coordinates of its elements of `F` in `[0, t)`.
+    fn decode_with_keys(&self) -> Result<Vec<(F2, Vec<u64>)>, NgError> {
         let p = self.params.p;
         let ext = Ext::new(p);
         let f = ext.f;
@@ -1045,28 +1061,25 @@ impl NgEncoding {
             return Err(NgError::CheckFailed);
         }
 
-        let symbols = self.params.payload_symbols;
         Ok(r.iter()
             .enumerate()
             .map(|(i, &ri)| {
-                let mut payload: Vec<i64> = xs
-                    .iter()
-                    .flat_map(|row| [row[i].a as i64, row[i].b as i64])
-                    .collect();
-                payload.truncate(symbols);
-                (ri, payload)
+                let coordinates = xs.iter().flat_map(|row| [row[i].a, row[i].b]).collect();
+                (ri, coordinates)
             })
             .collect())
     }
 
-    /// Recover the multiset of payloads, sorted lexicographically —
-    /// signature-compatible with `IbltEncoding::decode`.
-    pub fn decode(&self) -> Result<Vec<Vec<i64>>, NgError> {
-        let mut out: Vec<Vec<i64>> = self
+    /// The multiset of elements, sorted.
+    pub fn decode(&self) -> Result<Vec<Vec<u8>>, NgError> {
+        let mut out = self
             .decode_with_keys()?
-            .into_iter()
-            .map(|(_, x)| x)
-            .collect();
+            .par_iter()
+            .map(|(_, coordinates)| {
+                chunking::unpack(coordinates, BITS_PER_CHUNK, self.params.element_bytes)
+                    .map_err(|_| NgError::NotAnElement)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         out.sort();
         Ok(out)
     }
@@ -1330,22 +1343,31 @@ mod tests {
         }
     }
 
+    /// `n` distinct elements of `len` bytes.
+    fn elements(n: usize, len: usize) -> Vec<Vec<u8>> {
+        (0..n)
+            .map(|i| {
+                (0..len)
+                    .map(|j| (i * 31 + j * 7 + 1) as u8 ^ (i >> 8) as u8)
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn sorted(mut elements: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        elements.sort();
+        elements
+    }
+
     /// Exercises the ρ² solve path under `cargo test`, not only the example.
     #[test]
     fn capacity_300_round_trip() {
         let mut rng = ChaCha20Rng::from_seed([47u8; 32]);
         let cap = 300;
-        let pp = NgParams::new(cap, 8);
-        let mut msgs: Vec<Vec<i64>> = (0..cap)
-            .map(|i| {
-                (0..8)
-                    .map(|s| ((i * 31 + s * 7) % 100_000) as i64)
-                    .collect()
-            })
-            .collect();
-        let got = sketch_of(&pp, &mut rng, &msgs).decode().unwrap();
-        msgs.sort();
-        assert_eq!(got, msgs);
+        let pp = NgParams::new(cap, 34);
+        let want = elements(cap, 34);
+        let got = sketch_of(&pp, &mut rng, &want).decode();
+        assert_eq!(got, Ok(sorted(want)));
     }
 
     #[test]
@@ -1353,18 +1375,15 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([0u8; 32]);
         let pp = NgParams::new(4, 1);
         let sk = sketch_of(&pp, &mut rng, &[vec![42]]);
-        assert_eq!(sk.decode().unwrap(), vec![vec![42]]);
+        assert_eq!(sk.decode(), Ok(vec![vec![42]]));
     }
 
     #[test]
     fn multi_element_round_trip() {
         let mut rng = ChaCha20Rng::from_seed([1u8; 32]);
-        let pp = NgParams::new(8, 1);
-        let msgs = singletons(&[400, 7, 13, 19, 100, 200, 300, 1]);
-        let got = sketch_of(&pp, &mut rng, &msgs).decode().unwrap();
-        let mut want = msgs;
-        want.sort();
-        assert_eq!(got, want);
+        let pp = NgParams::new(8, 2);
+        let want = elements(8, 2);
+        assert_eq!(sketch_of(&pp, &mut rng, &want).decode(), Ok(sorted(want)));
     }
 
     /// Capacity is a hard bound, unlike peeling's probabilistic one: exactly
@@ -1373,13 +1392,9 @@ mod tests {
     fn full_capacity_round_trip() {
         let mut rng = ChaCha20Rng::from_seed([9u8; 32]);
         let cap = 32;
-        let pp = NgParams::new(cap, 3);
-        let mut msgs: Vec<Vec<i64>> = (0..cap)
-            .map(|i| vec![i as i64 * 7 + 1, i as i64 * 11, 1 << 33])
-            .collect();
-        let got = sketch_of(&pp, &mut rng, &msgs).decode().unwrap();
-        msgs.sort();
-        assert_eq!(got, msgs);
+        let pp = NgParams::new(cap, 37);
+        let want = elements(cap, 37);
+        assert_eq!(sketch_of(&pp, &mut rng, &want).decode(), Ok(sorted(want)));
     }
 
     /// The sum of encodings, as KAHE computes it, unpacked.
@@ -1395,32 +1410,25 @@ mod tests {
         NgEncoding::unpack(pp, &summed)
     }
 
-    /// The summed sketch of one client per message.
-    fn sketch_of<R: Rng>(pp: &NgParams, rng: &mut R, msgs: &[Vec<i64>]) -> NgEncoding {
-        let encodings: Vec<Vec<KahePoly>> = msgs
+    /// The summed sketch of one client per element.
+    fn sketch_of<R: Rng>(pp: &NgParams, rng: &mut R, elements: &[Vec<u8>]) -> NgEncoding {
+        let encodings: Vec<Vec<KahePoly>> = elements
             .iter()
-            .map(|m| NgEncoding::encode(pp, rng, m))
+            .map(|e| NgEncoding::encode(pp, rng, e))
             .collect();
         sum_encodings(pp, &encodings)
-    }
-
-    fn singletons(xs: &[i64]) -> Vec<Vec<i64>> {
-        xs.iter().map(|&x| vec![x]).collect()
     }
 
     #[test]
     fn cover_adds_nothing() {
         let mut rng = ChaCha20Rng::from_seed([3u8; 32]);
-        let pp = NgParams::new(8, 2);
-        let a = NgEncoding::encode(&pp, &mut rng, &[5, 6]);
+        let pp = NgParams::new(8, 8);
+        let a = NgEncoding::encode(&pp, &mut rng, &[5; 8]);
         let cover = NgEncoding::cover(&pp);
         assert_eq!(cover.len(), NgEncoding::n_polys(&pp));
         let sum = sum_encodings(&pp, &[a, cover.clone()]);
-        assert_eq!(sum.decode().unwrap(), vec![vec![5, 6]]);
-        assert_eq!(
-            sum_encodings(&pp, &[cover]).decode().unwrap(),
-            Vec::<Vec<i64>>::new()
-        );
+        assert_eq!(sum.decode(), Ok(vec![vec![5; 8]]));
+        assert_eq!(sum_encodings(&pp, &[cover]).decode(), Ok(vec![]));
     }
 
     /// Encodings are `n_polys` long and their cells centered in
@@ -1428,10 +1436,10 @@ mod tests {
     #[test]
     fn encoded_cells_are_centered() {
         let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
-        let pp = NgParams::new(16, 3);
+        let pp = NgParams::new(16, 12);
         let half = (pp.p / 2) as i64;
-        for i in 0..16 {
-            let enc = NgEncoding::encode(&pp, &mut rng, &[i, i * 3, -i]);
+        for e in elements(16, 12) {
+            let enc = NgEncoding::encode(&pp, &mut rng, &e);
             assert_eq!(enc.len(), NgEncoding::n_polys(&pp));
             for poly in enc {
                 assert!(poly.coeffs().iter().all(|&c| c >= -half && c < half));
@@ -1443,7 +1451,8 @@ mod tests {
     /// `unpack` reads, including the zero padding of an odd payload.
     #[test]
     fn encoding_layout() {
-        let pp = NgParams::new(5, 3);
+        let pp = NgParams::new(5, 12);
+        assert_eq!(pp.element_symbols(), 3);
         let ext = Ext::new(pp.p);
         let r = F2 { a: 12345, b: 678 };
         let payload = [7i64, -2, 9];
@@ -1466,8 +1475,7 @@ mod tests {
     fn overflowing_capacity_is_detected() {
         let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
         let pp = NgParams::new(16, 1);
-        let msgs = singletons(&(0..20).collect::<Vec<_>>());
-        let sk = sketch_of(&pp, &mut rng, &msgs);
+        let sk = sketch_of(&pp, &mut rng, &elements(20, 1));
         assert_eq!(sk.decode(), Err(NgError::NotSplit));
     }
 
@@ -1477,12 +1485,11 @@ mod tests {
     fn contributor_count_from_power_sums() {
         let mut rng = ChaCha20Rng::from_seed([12u8; 32]);
         let cap = 12;
-        let pp = NgParams::new(cap, 2);
+        let pp = NgParams::new(cap, 8);
         for k in [0usize, 1, 2, cap - 1, cap] {
-            let mut want: Vec<Vec<i64>> = (0..k as i64).map(|i| vec![i, 1000 - i]).collect();
-            let got = sketch_of(&pp, &mut rng, &want).decode().unwrap();
-            want.sort();
-            assert_eq!(got, want, "k = {k}");
+            let want = elements(k, 8);
+            let got = sketch_of(&pp, &mut rng, &want).decode();
+            assert_eq!(got, Ok(sorted(want)), "k = {k}");
         }
     }
 
@@ -1490,7 +1497,7 @@ mod tests {
     #[test]
     fn payload_without_contributors_is_detected() {
         let mut rng = ChaCha20Rng::from_seed([14u8; 32]);
-        let pp = NgParams::new(8, 2);
+        let pp = NgParams::new(8, 8);
         let mut sk = sketch_of(&pp, &mut rng, &[]);
         sk.v[NG_OMEGA * 3] = 5;
         assert_eq!(sk.decode(), Err(NgError::CheckFailed));
@@ -1519,15 +1526,37 @@ mod tests {
     fn malformed_contribution_is_detected() {
         let mut rng = ChaCha20Rng::from_seed([13u8; 32]);
         let pp = NgParams::new(8, 1);
-        let mut sk = sketch_of(&pp, &mut rng, &singletons(&[3, 4, 5]));
+        let mut sk = sketch_of(&pp, &mut rng, &elements(3, 1));
         sk.v[NG_OMEGA * 2] += 7;
         assert_eq!(sk.decode(), Err(NgError::CheckFailed));
     }
 
     #[test]
-    #[should_panic(expected = "payload arity must match")]
-    fn payload_arity_mismatch_panics() {
+    #[should_panic(expected = "element length must match")]
+    fn element_length_mismatch_panics() {
         let mut rng = ChaCha20Rng::from_seed([29u8; 32]);
-        NgEncoding::encode(&NgParams::new(8, 3), &mut rng, &[1, 2]);
+        NgEncoding::encode(&NgParams::new(8, 12), &mut rng, &[1, 2]);
+    }
+
+    #[test]
+    fn sum_that_is_no_element_rejected() {
+        let r = F2 { a: 5, b: 7 };
+        // a symbol of 2^34 or more
+        let pp = NgParams::new(8, 8);
+        let wide = NgEncoding::encode_with_key(&pp, &[1, 1 << BITS_PER_CHUNK], r);
+        assert_eq!(
+            sum_encodings(&pp, &[wide]).decode(),
+            Err(NgError::NotAnElement)
+        );
+        // 12 bytes take three symbols, so the second coordinate of the last
+        // element of `F` is unused
+        let (three, four) = (NgParams::new(8, 12), NgParams::new(8, 17));
+        assert_eq!(three.element_symbols(), 3);
+        assert_eq!(four.element_symbols(), 4);
+        let padded = NgEncoding::encode_with_key(&four, &[1, 2, 3, 9], r);
+        assert_eq!(
+            sum_encodings(&three, &[padded]).decode(),
+            Err(NgError::NotAnElement)
+        );
     }
 }

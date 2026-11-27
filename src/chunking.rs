@@ -3,7 +3,7 @@
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum ChunkError {
-    WrongCount { got: usize, need: usize },
+    TooFew { got: usize, need: usize },
     OutOfRange { index: usize, value: u64 },
     NonzeroPadding,
 }
@@ -36,13 +36,13 @@ pub(crate) fn pack(bytes: &[u8], bits: usize, n_symbols: usize) -> Vec<u64> {
 pub(crate) fn unpack(chunks: &[u64], bits: usize, n_bytes: usize) -> Result<Vec<u8>, ChunkError> {
     debug_assert!((1..=56).contains(&bits));
     let need = symbols(n_bytes, bits);
-    if chunks.len() != need {
-        return Err(ChunkError::WrongCount {
+    if chunks.len() < need {
+        return Err(ChunkError::TooFew {
             got: chunks.len(),
             need,
         });
     }
-    let mut out = vec![0u8; (need * bits).div_ceil(8) + 8];
+    let mut out = vec![0u8; (chunks.len() * bits).div_ceil(8) + 8];
     let (mut acc, mut pending, mut pos, mut seen) = (0u64, 0usize, 0usize, 0u64);
     for &s in chunks {
         seen |= s;
@@ -160,8 +160,13 @@ mod tests {
         let chunks = pack(&[1, 2, 3, 4, 5], 34, 2);
         assert_eq!(
             unpack(&chunks[..1], 34, 5),
-            Err(ChunkError::WrongCount { got: 1, need: 2 })
+            Err(ChunkError::TooFew { got: 1, need: 2 })
         );
+        let mut surplus = chunks.clone();
+        surplus.push(0);
+        assert_eq!(unpack(&surplus, 34, 5), Ok(vec![1, 2, 3, 4, 5]));
+        surplus[2] = 1;
+        assert_eq!(unpack(&surplus, 34, 5), Err(ChunkError::NonzeroPadding));
         let mut wide = chunks.clone();
         wide[0] |= 1 << 34;
         assert_eq!(
