@@ -9,12 +9,13 @@
 
 use crate::cs::Commitment;
 use crate::kahe::{SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
-use crate::ng::{NgEncoding, NgParams};
+use crate::mse::MultisetEncoding;
+use crate::ng::Ng;
 use crate::pke;
 use crate::protocol::client::run_client_round;
 use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox};
 use crate::protocol::verify::aggregate_and_decrypt_unverified;
-use crate::protocol::ProtocolParams;
+use crate::protocol::{plaintext_of, scalars_of, ProtocolParams};
 use crate::protocol::{ClientId, ServerId, SessionId};
 use crate::rings::PLAINTEXT_MODULUS;
 use crate::KahePoly;
@@ -97,7 +98,7 @@ fn round_trip(
 fn ng_recovers_through_panetiere() {
     let mut rng = ChaCha20Rng::from_seed([0xFEu8; 32]);
     let n_clients = 6;
-    let params = NgParams::new(n_clients, 8);
+    let ng = Ng::new(n_clients, 8);
 
     let messages: Vec<Vec<u8>> = (0..n_clients)
         .map(|i| {
@@ -108,12 +109,12 @@ fn ng_recovers_through_panetiere() {
         .collect();
     let client_polys: Vec<Vec<KahePoly>> = messages
         .iter()
-        .map(|m| NgEncoding::encode(&params, &mut rng, m))
+        .map(|m| plaintext_of(ng.scalars(), |out| ng.encode_into(&mut rng, m, out)))
         .collect();
 
     let recovered = round_trip(&mut rng, 3, &client_polys);
-    let mut got = NgEncoding::unpack(&params, &recovered)
-        .decode()
+    let mut got = ng
+        .decode(&scalars_of(&recovered, ng.scalars()))
         .expect("NG decode");
     let mut want = messages;
     got.sort();
@@ -128,18 +129,19 @@ fn ng_recovers_through_panetiere() {
 fn cover_clients_do_not_consume_capacity() {
     let mut rng = ChaCha20Rng::from_seed([0x5Au8; 32]);
     let (n_active, n_cover) = (4, 8);
-    let params = NgParams::new(n_active, 1);
+    let ng = Ng::new(n_active, 1);
 
     let elements: Vec<Vec<u8>> = (0..n_active).map(|i| vec![7 * i as u8 + 3]).collect();
     let mut client_polys: Vec<Vec<KahePoly>> = elements
         .iter()
-        .map(|x| NgEncoding::encode(&params, &mut rng, x))
+        .map(|x| plaintext_of(ng.scalars(), |out| ng.encode_into(&mut rng, x, out)))
         .collect();
-    client_polys.extend((0..n_cover).map(|_| NgEncoding::cover(&params)));
+    client_polys
+        .extend((0..n_cover).map(|_| plaintext_of(ng.scalars(), |out| ng.encode_empty_into(out))));
 
     let recovered = round_trip(&mut rng, 3, &client_polys);
-    let mut got = NgEncoding::unpack(&params, &recovered)
-        .decode()
+    let mut got = ng
+        .decode(&scalars_of(&recovered, ng.scalars()))
         .expect("NG decode");
     let mut want = elements;
     got.sort();

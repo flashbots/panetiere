@@ -5,8 +5,9 @@ pub mod verify;
 
 pub use crate::cs::{Commitment, Opening};
 
-use crate::KahePoly;
+use crate::{KahePoly, N};
 use rand::Rng;
+use rayon::prelude::*;
 
 use crate::cs::{Cs, HidingMerkleCommitment, KAPPA_CS, MU_CS};
 use crate::kahe::{Kahe, KaheParams, KaheScheme, SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
@@ -63,6 +64,26 @@ pub(crate) fn opening_aad(sid: &SessionId, client: ClientId, server: ServerId) -
 /// All-zero KAHE message (cover)
 pub(crate) fn zero_message(pp: &ProtocolParams) -> Vec<KahePoly> {
     vec![KahePoly::default(); pp.message_polys()]
+}
+
+/// The plaintext of an encoding of `scalars` scalars: `⌈scalars/N⌉`
+/// polynomials holding the scalars in order, the last one padded with zeros.
+/// `encode` writes the scalars into a zeroed slice.
+pub(crate) fn plaintext_of(scalars: usize, encode: impl FnOnce(&mut [i64])) -> Vec<KahePoly> {
+    let mut coeffs = vec![[0i64; N]; scalars.div_ceil(N)];
+    encode(&mut coeffs.as_flattened_mut()[..scalars]);
+    coeffs.into_iter().map(KahePoly::from_coeffs).collect()
+}
+
+/// The first `scalars` scalars of a plaintext, the reverse of [`plaintext_of`].
+pub(crate) fn scalars_of(plaintext: &[KahePoly], scalars: usize) -> Vec<i64> {
+    let mut out = plaintext
+        .par_iter()
+        .map(|poly| *poly.coeffs())
+        .collect::<Vec<_>>()
+        .into_flattened();
+    out.truncate(scalars);
+    out
 }
 
 /// The Shamir threshold `⌊γ/2⌋ + 1` for `γ = n_servers`, under which both
@@ -309,5 +330,21 @@ mod tests {
         let half_q = crate::rings::KAHE_MODULUS as f64 / 2.0;
         assert!(budget(pp.max_clients) < half_q);
         assert!(budget(pp.max_clients + 1) >= half_q);
+    }
+
+    #[test]
+    fn plaintext_holds_the_scalars_in_order() {
+        for scalars in [1, N - 1, N, N + 1, 3 * N] {
+            let plain = plaintext_of(scalars, |out| {
+                for (i, x) in out.iter_mut().enumerate() {
+                    *x = i as i64 - 7;
+                }
+            });
+            assert_eq!(plain.len(), scalars.div_ceil(N));
+            let padding = plain.last().unwrap().coeffs()[(scalars - 1) % N + 1..].to_vec();
+            assert!(padding.iter().all(|&x| x == 0), "scalars = {scalars}");
+            let want: Vec<i64> = (0..scalars).map(|i| i as i64 - 7).collect();
+            assert_eq!(scalars_of(&plain, scalars), want);
+        }
     }
 }

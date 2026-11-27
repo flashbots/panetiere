@@ -277,8 +277,8 @@ validated and rejected by value: `PackedOpening::from_bytes` and
 distinctness, and the verifier rejects an out-of-range or duplicated
 `ServerId` before using it. The `assert!`s that remain are on locally
 supplied arguments — parameter constructors (`ShamirParams::new`,
-`IbltParams::new`, `NgParams::new`) and payload arity in
-`IbltEncoding::insert` / `NgEncoding::encode` — where a violation is a
+`Iblt::new`, `Ng::new`) and the element length in the
+multiset encodings' `MultisetEncoding::encode_into` — where a violation is a
 caller bug, not an attack. Range checks on the ring bridges are `debug_assert!`,
 so they only run in the debug test profile.
 

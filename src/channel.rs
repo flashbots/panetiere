@@ -7,13 +7,15 @@ use sha3::digest::{ExtendableOutput as _, Update as _, XofReader as _};
 use sha3::Shake256;
 
 pub use crate::iblt::IbltError;
-use crate::iblt::{self, IbltEncoding, IbltParams};
+use crate::iblt::{self, Iblt};
 use crate::iblt_shape::iblt_shape;
 use crate::kahe::{SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
+use crate::mse::{Mse, MseError, MultisetEncoding};
 pub use crate::ng::NgError;
-use crate::ng::{NgEncoding, NgParams, NG_OMEGA};
-use crate::protocol::{ProtocolParams, SessionId};
+use crate::ng::{Ng, NG_OMEGA};
+use crate::protocol::{plaintext_of, scalars_of, ProtocolParams, SessionId};
 use crate::rings::{PLAINTEXT_MODULUS, RHO_MAX};
+use crate::N;
 
 // Two of `RHO_MAX` sketch keys collide with probability at most
 // `RHO_MAX²/t^ω`, which must not exceed the multiset encoding's error bound.
@@ -54,12 +56,14 @@ pub enum ChannelError {
     /// Peeling stalled: the encoding held more elements than `δ` was sized for,
     /// so the round's payloads are unrecoverable.
     PeelStalled,
-    /// The peeling table is not an honest sum: over capacity, a cell whose key
-    /// does not hash to it, or an element that is no byte string.
+    /// The peeling table is not an honest sum: over capacity, or a cell whose
+    /// key does not hash to it.
     MalformedEncoding(IbltError),
     /// The NG encoding could not be decoded — over capacity, or a malformed
     /// contribution.
     SketchFailed(NgError),
+    /// A decoded element is not the chunking of any byte string.
+    NotAnElement,
     /// Fewer polys than the parameters describe.
     ShortPlaintext { got: usize, need: usize },
     /// Recovered element count disagrees with what the caller expected.
@@ -71,13 +75,6 @@ pub enum ChannelError {
     MalformedFrame { claimed: u32, max: usize },
 }
 
-/// The multiset encoding a channel sits on.
-#[derive(Clone, Debug, PartialEq)]
-enum Encoding {
-    Iblt(IbltParams),
-    Ng(NgParams),
-}
-
 /// Sizing and keying for one channel, over either multiset encoding. `Iblt`
 /// peels; `Ng` is ~3× smaller. Both are all-or-nothing.
 ///
@@ -87,7 +84,7 @@ enum Encoding {
 /// before the round decodes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChannelParams {
-    encoding: Encoding,
+    encoding: Mse,
     max_payload_bytes: usize,
 }
 
@@ -116,7 +113,7 @@ impl ChannelParams {
         let capacity = capacity.max(1) as usize;
         let (theta, delta) = iblt_shape(capacity, EPS_MSE);
         Self {
-            encoding: Encoding::Iblt(IbltParams::with_key(
+            encoding: Mse::Iblt(Iblt::with_key(
                 theta,
                 delta,
                 capacity,
@@ -138,35 +135,32 @@ impl ChannelParams {
     pub fn prony_for_messages(capacity: u32, message_bytes: usize) -> Self {
         let capacity = capacity.max(1) as usize;
         Self {
-            encoding: Encoding::Ng(NgParams::new(capacity, element_bytes(message_bytes))),
+            encoding: Mse::Ng(Ng::new(capacity, element_bytes(message_bytes))),
             max_payload_bytes: message_bytes,
         }
     }
 
     /// The peeling parameters underneath.
-    pub(crate) fn iblt(&self) -> Option<&IbltParams> {
+    pub(crate) fn iblt(&self) -> Option<&Iblt> {
         match &self.encoding {
-            Encoding::Iblt(p) => Some(p),
-            Encoding::Ng(_) => None,
+            Mse::Iblt(p) => Some(p),
+            Mse::Ng(_) => None,
         }
     }
 
     /// The sketch parameters underneath.
     #[cfg(test)]
-    pub(crate) fn ng(&self) -> Option<&NgParams> {
+    pub(crate) fn ng(&self) -> Option<&Ng> {
         match &self.encoding {
-            Encoding::Ng(p) => Some(p),
-            Encoding::Iblt(_) => None,
+            Mse::Ng(p) => Some(p),
+            Mse::Iblt(_) => None,
         }
     }
 
     /// `KahePoly` width of one packed encoding — every client contributes this
     /// many, real or cover.
     pub fn n_polys(&self) -> usize {
-        match &self.encoding {
-            Encoding::Iblt(p) => IbltEncoding::n_polys(p),
-            Encoding::Ng(p) => NgEncoding::n_polys(p),
-        }
+        self.encoding.scalars().div_ceil(N)
     }
 
     /// Largest message [`encode_message`] accepts.
@@ -237,24 +231,19 @@ pub fn encode_message<R: CryptoRng + Rng>(
 }
 
 fn encode_element<R: Rng>(rng: &mut R, p: &ChannelParams, element: &[u8]) -> Vec<KahePoly> {
-    match &p.encoding {
-        Encoding::Iblt(params) => {
-            let mut enc = IbltEncoding::new(params.clone());
-            enc.insert(rng, element);
-            enc.pack()
-        }
-        Encoding::Ng(params) => NgEncoding::encode(params, rng, element),
-    }
+    plaintext_of(p.encoding.scalars(), |out| {
+        p.encoding.encode_into(rng, element, out)
+    })
 }
 
 pub fn cover(p: &ChannelParams) -> Vec<KahePoly> {
-    match &p.encoding {
-        Encoding::Iblt(params) => IbltEncoding::cover(params),
-        Encoding::Ng(params) => NgEncoding::cover(params),
-    }
+    plaintext_of(p.encoding.scalars(), |out| {
+        p.encoding.encode_empty_into(out)
+    })
 }
 
-/// The round's messages, sorted.
+/// The round's messages, sorted, so that their order does not reveal who sent
+/// which.
 ///
 /// `expect` optionally checks the total decoded item count, not items per client.
 /// Leave it `None` when the active-sender count is unknown (e.g. with cover traffic).
@@ -273,19 +262,15 @@ pub fn decode_messages(
             need,
         });
     }
-    let elements = match &p.encoding {
-        Encoding::Iblt(params) => IbltEncoding::unpack(params, &plaintext[..need])
-            .decode()
-            .map_err(|e| match e {
-                IbltError::OverCapacity | IbltError::KeyMismatch | IbltError::NotAnElement => {
-                    ChannelError::MalformedEncoding(e)
-                }
-                IbltError::PeelStalled => ChannelError::PeelStalled,
-            })?,
-        Encoding::Ng(params) => NgEncoding::unpack(params, &plaintext[..need])
-            .decode()
-            .map_err(ChannelError::SketchFailed)?,
-    };
+    let elements = p
+        .encoding
+        .decode(&scalars_of(&plaintext[..need], p.encoding.scalars()))
+        .map_err(|e| match e {
+            MseError::Iblt(IbltError::PeelStalled) => ChannelError::PeelStalled,
+            MseError::Iblt(e) => ChannelError::MalformedEncoding(e),
+            MseError::Ng(e) => ChannelError::SketchFailed(e),
+            MseError::NotAnElement => ChannelError::NotAnElement,
+        })?;
     if let Some(expected) = expect {
         if elements.len() != expected {
             return Err(ChannelError::CountMismatch {
@@ -344,7 +329,7 @@ mod tests {
         assert_eq!(ChannelParams::prony_for_messages(8, 64).prf_key(), None);
     }
 
-    /// Sum `n` contributions positionally, as the protocol's aggregation does.
+    /// The plaintext that decrypting the aggregate of `polys` gives.
     fn sum(polys: &[Vec<KahePoly>]) -> Vec<KahePoly> {
         let mut acc = polys[0].clone();
         for p in &polys[1..] {
@@ -352,7 +337,9 @@ mod tests {
                 *a += *b;
             }
         }
-        acc
+        acc.iter()
+            .map(|p| crate::kahe::poly_mod_t(p, PLAINTEXT_MODULUS))
+            .collect()
     }
 
     #[test]
@@ -543,10 +530,9 @@ mod tests {
 
     /// The decoded elements of the encoding underneath, before unmasking.
     fn raw_elements(p: &ChannelParams, plain: &[KahePoly]) -> Vec<Vec<u8>> {
-        match &p.encoding {
-            Encoding::Iblt(params) => IbltEncoding::unpack(params, plain).decode().unwrap(),
-            Encoding::Ng(params) => NgEncoding::unpack(params, plain).decode().unwrap(),
-        }
+        p.encoding
+            .decode(&scalars_of(plain, p.encoding.scalars()))
+            .unwrap()
     }
 
     /// The encoding of an element whose frame, before masking, is `frame`.

@@ -101,6 +101,13 @@ pub(crate) fn center_lifted_i64(value: i64, modulus: i64) -> i64 {
     value - (modulus & -((value > modulus / 2) as i64))
 }
 
+/// The lifted representative of a centered `value`, without a division.
+#[inline]
+pub(crate) fn lift_centered_i64(value: i64, modulus: i64) -> i64 {
+    debug_assert!((-(modulus / 2)..=modulus / 2).contains(&value));
+    value + (modulus & (value >> 63))
+}
+
 #[inline]
 pub(crate) fn center_i64(value: i64, modulus: i64) -> i64 {
     center_lifted_i64(lift_i64(value, modulus), modulus)

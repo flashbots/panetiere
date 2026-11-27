@@ -8,15 +8,16 @@
 
 use crate::channel::ChannelParams;
 use crate::cs::Commitment;
-use crate::iblt::{IbltEncoding, IbltParams};
+use crate::iblt::Iblt;
+use crate::mse::MultisetEncoding;
 use crate::pke;
 use crate::protocol::client::run_client_round;
 use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox};
 use crate::protocol::verify::aggregate_and_decrypt_unverified;
-use crate::protocol::ProtocolParams;
+use crate::protocol::{plaintext_of, scalars_of, ProtocolParams};
 use crate::protocol::{ClientId, ServerId, SessionId};
-use crate::KahePoly;
-use rand::{Rng, SeedableRng};
+use crate::{KahePoly, N};
+use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
 /// One protocol execution per poly index, so each gets a distinct session id.
@@ -36,7 +37,7 @@ fn iblt_recovers_through_panetiere() {
     let n_clients: usize = 6;
 
     // Pick γ = 4 (paper Theorem 3 sweet spot), δ = ⌈0.75·ρ⌉, ξ = 1.
-    let iblt_params = IbltParams::new(&mut rng, 4, (3 * n_clients).div_ceil(4), n_clients, 2);
+    let iblt = Iblt::new(&mut rng, 4, (3 * n_clients).div_ceil(4), n_clients, 2);
 
     // Each client picks a unique element.
     let elements: Vec<Vec<u8>> = (0..n_clients)
@@ -44,16 +45,10 @@ fn iblt_recovers_through_panetiere() {
         .collect();
     let client_polys: Vec<Vec<KahePoly>> = elements
         .iter()
-        .map(|x| {
-            let mut enc = IbltEncoding::new(iblt_params.clone());
-            // Per-client random `r ∈ [0, t^K_LIMBS)` drawn from the protocol RNG.
-            let r: u128 = rng.gen_range(0..iblt_params.r_space());
-            enc.insert_with_r(x, r);
-            enc.pack()
-        })
+        .map(|x| plaintext_of(iblt.scalars(), |out| iblt.encode_into(&mut rng, x, out)))
         .collect();
     let n_polys = client_polys[0].len();
-    assert_eq!(n_polys, IbltEncoding::n_polys(&iblt_params));
+    assert_eq!(n_polys, iblt.scalars().div_ceil(N));
 
     let pp = ProtocolParams::setup(&mut rng, n_servers);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
@@ -105,8 +100,9 @@ fn iblt_recovers_through_panetiere() {
         recovered_polys.push(recovered[0]);
     }
 
-    let union = IbltEncoding::unpack(&iblt_params, &recovered_polys);
-    let mut got = union.decode().expect("IBLT decode");
+    let mut got = iblt
+        .decode(&scalars_of(&recovered_polys, iblt.scalars()))
+        .expect("IBLT decode");
     let mut expected = elements.clone();
     got.sort();
     expected.sort();
@@ -114,7 +110,7 @@ fn iblt_recovers_through_panetiere() {
 }
 
 /// Cover traffic: `n_active` clients carry real elements, `n_cover` send
-/// `IbltEncoding::cover` (zero polys). All `n_active + n_cover` clients run the
+/// the empty encoding (zero polys). All `n_active + n_cover` clients run the
 /// full protocol — they're in the canonical set and the anonymity set — but the
 /// IBLT is sized only to `n_active` and the recovered multiset is exactly the
 /// active elements. The cover clients add nothing to peeling.
@@ -127,7 +123,7 @@ fn cover_clients_do_not_inflate_iblt() {
     let n_total = n_active + n_cover;
 
     // IBLT sized to the active count, not the anonymity set.
-    let iblt_params = IbltParams::new(&mut rng, 4, (3 * n_active).div_ceil(4), n_active, 2);
+    let iblt = Iblt::new(&mut rng, 4, (3 * n_active).div_ceil(4), n_active, 2);
 
     let elements: Vec<Vec<u8>> = (0..n_active)
         .map(|i| (1000 + i as u16).to_le_bytes().to_vec())
@@ -135,16 +131,15 @@ fn cover_clients_do_not_inflate_iblt() {
     let client_polys: Vec<Vec<KahePoly>> = (0..n_total)
         .map(|i| {
             if i < n_active {
-                let mut enc = IbltEncoding::new(iblt_params.clone());
-                let r: u128 = rng.gen_range(0..iblt_params.r_space());
-                enc.insert_with_r(&elements[i], r);
-                enc.pack()
+                plaintext_of(iblt.scalars(), |out| {
+                    iblt.encode_into(&mut rng, &elements[i], out)
+                })
             } else {
-                IbltEncoding::cover(&iblt_params)
+                plaintext_of(iblt.scalars(), |out| iblt.encode_empty_into(out))
             }
         })
         .collect();
-    let n_polys = IbltEncoding::n_polys(&iblt_params);
+    let n_polys = iblt.scalars().div_ceil(N);
     assert!(client_polys.iter().all(|p| p.len() == n_polys));
 
     let pp = ProtocolParams::setup(&mut rng, n_servers);
@@ -196,8 +191,8 @@ fn cover_clients_do_not_inflate_iblt() {
         recovered_polys.push(recovered[0]);
     }
 
-    let mut got = IbltEncoding::unpack(&iblt_params, &recovered_polys)
-        .decode()
+    let mut got = iblt
+        .decode(&scalars_of(&recovered_polys, iblt.scalars()))
         .expect("IBLT decode");
     let mut expected = elements.clone();
     got.sort();
@@ -215,11 +210,11 @@ fn multi_symbol_cover_through_panetiere() {
     let n_cover = 2;
     let n_total = n_active + n_cover;
 
-    let iblt_params = ChannelParams::for_messages(&mut rng, n_active as u32, 128)
+    let iblt = ChannelParams::for_messages(&mut rng, n_active as u32, 128)
         .iblt()
         .expect("peeling channel")
         .clone();
-    let element_bytes = iblt_params.element_bytes;
+    let element_bytes = iblt.element_bytes;
 
     let payloads: Vec<Vec<u8>> = (0..n_active)
         .map(|i| {
@@ -231,16 +226,15 @@ fn multi_symbol_cover_through_panetiere() {
     let client_polys: Vec<Vec<KahePoly>> = (0..n_total)
         .map(|i| {
             if i < n_active {
-                let mut enc = IbltEncoding::new(iblt_params.clone());
-                let r: u128 = rng.gen_range(0..iblt_params.r_space());
-                enc.insert_with_r(&payloads[i], r);
-                enc.pack()
+                plaintext_of(iblt.scalars(), |out| {
+                    iblt.encode_into(&mut rng, &payloads[i], out)
+                })
             } else {
-                IbltEncoding::cover(&iblt_params)
+                plaintext_of(iblt.scalars(), |out| iblt.encode_empty_into(out))
             }
         })
         .collect();
-    let n_polys = IbltEncoding::n_polys(&iblt_params);
+    let n_polys = iblt.scalars().div_ceil(N);
     assert!(client_polys.iter().all(|p| p.len() == n_polys));
 
     // one poly per round below, as in the tests above
@@ -293,8 +287,8 @@ fn multi_symbol_cover_through_panetiere() {
         recovered_polys.push(recovered[0]);
     }
 
-    let mut got = IbltEncoding::unpack(&iblt_params, &recovered_polys)
-        .decode()
+    let mut got = iblt
+        .decode(&scalars_of(&recovered_polys, iblt.scalars()))
         .expect("IBLT decode");
     let mut expected = payloads.clone();
     got.sort();
@@ -305,23 +299,25 @@ fn multi_symbol_cover_through_panetiere() {
     );
 }
 
-/// Guards the cover/insert distinction: `cover` adds nothing, but a
-/// zero-*payload* `insert(&[0])` occupies cells and peels back out as a real
-/// element. IBLT-level, no protocol needed.
+/// Guards the distinction between the empty encoding and an element of zero
+/// bytes: the empty encoding adds nothing, but a zero element occupies cells
+/// and peels back out as a real element. IBLT-level, no protocol needed.
 #[test]
-fn zero_payload_insert_is_not_cover() {
+fn zero_element_is_not_the_empty_encoding() {
     let mut rng = ChaCha20Rng::from_seed([0x11u8; 32]);
-    let iblt_params = IbltParams::new(&mut rng, 4, 16, 2, 1);
+    let iblt = Iblt::new(&mut rng, 4, 16, 2, 1);
 
-    let mut enc = IbltEncoding::new(iblt_params.clone());
-    enc.insert(&mut rng, &[7]);
-    enc.insert(&mut rng, &[0]); // zero payload — still a real insert
-    assert_eq!(enc.decode(), Ok(vec![vec![0], vec![7]]));
+    let mut sum = vec![0i64; iblt.scalars()];
+    for element in [[7u8], [0]] {
+        let mut out = vec![0i64; iblt.scalars()];
+        iblt.encode_into(&mut rng, &element, &mut out);
+        for (a, b) in sum.iter_mut().zip(out) {
+            *a += b;
+        }
+    }
+    assert_eq!(iblt.decode(&sum), Ok(vec![vec![0], vec![7]]));
 
-    // cover() leaves the matrices empty: nothing to peel.
-    assert!(IbltEncoding::cover(&iblt_params).iter().all(|p| {
-        let mut q = *p;
-        q.center();
-        q.coeffs().iter().all(|&c| c == 0)
-    }));
+    let mut empty = vec![0i64; iblt.scalars()];
+    iblt.encode_empty_into(&mut empty);
+    assert!(empty.iter().all(|&x| x == 0));
 }
