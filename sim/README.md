@@ -108,6 +108,12 @@ empty string to leave that part of the link unshaped.
   table shared by the whole host, about `2 × clients × (servers + 3)` entries.
   Linux allows 1024 by default, which is about 70 clients with 4 servers.
   `run.sh` stops with the `sysctl` command to raise it.
+- **Host packet queue.** Each address lookup is copied to every container, so
+  big runs send bursts of packets that overflow the host's incoming queue
+  (`net.core.netdev_max_backlog`, 1000 by default). Dropped packets act like
+  extra loss, and at 64 clients and 16 servers nodes fail to connect.
+  `run.sh` warns when the host dropped packets during a run; raise the queue
+  with `sudo sysctl -w net.core.netdev_max_backlog=30000`.
 - **Memory.** About 55 MB per client at 8 messages of 16 kB. The bulletin keeps
   every post in memory.
 - **Docker.** A bridge network takes at most about 1000 containers.

@@ -151,5 +151,17 @@ dc() { docker compose -f "$compose" "$@"; }
 trap 'dc --profile coordinator down --remove-orphans >/dev/null 2>&1' EXIT
 
 dc up -d --quiet-pull
+# packets the host itself drops act like loss nobody asked for, so they are counted
+host_drops() {
+    local n=0 _cpu dropped _rest
+    while read -r _cpu dropped _rest; do n=$((n + 16#$dropped)); done </proc/net/softnet_stat
+    echo "$n"
+}
+drops_before=$(host_drops)
 dc run --rm -T coordinator >"$SIM_RESULTS"
 echo "results written to $SIM_RESULTS" >&2
+drops=$(($(host_drops) - drops_before))
+if [ "$drops" -gt 0 ]; then
+    echo "warning: the host dropped $drops packets during this run, so links were lossier than set." >&2
+    echo "  raise the backlog with: sudo sysctl -w net.core.netdev_max_backlog=30000" >&2
+fi
