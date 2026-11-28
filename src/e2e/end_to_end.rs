@@ -7,7 +7,7 @@ use crate::pke;
 use crate::protocol::client::{run_client_round, ClientRound};
 use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox, ServerRoundError};
 use crate::protocol::verify::aggregate_and_decrypt_unverified;
-use crate::protocol::ProtocolParams;
+use crate::protocol::{setup_one_poly, ProtocolParams};
 use crate::protocol::{ClientId, ServerId, SessionId};
 use crate::{CsPoly, KahePoly, N};
 use rand::{Rng, SeedableRng};
@@ -31,7 +31,7 @@ fn run_full_round_bytes(
     Vec<KahePoly>,
 ) {
     let mut rng = ChaCha20Rng::from_seed(seed);
-    let pp = ProtocolParams::setup(&mut rng, n_servers);
+    let pp = setup_one_poly(&mut rng, n_servers);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
         .map(|_| pke::PrivateKey::generate(&mut rng))
@@ -120,7 +120,7 @@ fn rand_message_poly<R: Rng>(rng: &mut R, t: u64) -> KahePoly {
 #[test]
 fn client_round_accepts_message_after_offline_work() {
     let mut rng = ChaCha20Rng::from_seed([0x39; 32]);
-    let pp = ProtocolParams::setup(&mut rng, 4);
+    let pp = setup_one_poly(&mut rng, 4);
     let server_keys: Vec<_> = (0..4)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();
@@ -180,7 +180,7 @@ fn run<R: rand::Rng + rand::CryptoRng>(
     n_clients: usize,
 ) -> (KahePoly, KahePoly) {
     let mut rng = rng;
-    let pp = ProtocolParams::setup(rng, n_servers);
+    let pp = setup_one_poly(rng, n_servers);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
         .map(|_| pke::PrivateKey::generate(&mut rng))
@@ -252,7 +252,7 @@ fn end_to_end_recovers_sum() {
 fn session_binding_rejects_replay() {
     let mut rng = ChaCha20Rng::from_seed([0x9Cu8; 32]);
     let n_servers = 4;
-    let pp = ProtocolParams::setup(&mut rng, n_servers);
+    let pp = setup_one_poly(&mut rng, n_servers);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
         .map(|_| pke::PrivateKey::generate(&mut rng))
@@ -293,7 +293,7 @@ fn tampered_server_opening_rejected() {
     let mut rng = ChaCha20Rng::from_seed([1u8; 32]);
     let n_servers = 4;
     let n_clients = 4;
-    let pp = ProtocolParams::setup(&mut rng, n_servers);
+    let pp = setup_one_poly(&mut rng, n_servers);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
         .map(|_| pke::PrivateKey::generate(&mut rng))
@@ -353,7 +353,7 @@ fn below_floor_anonymity_set_rejected() {
     let mut rng = ChaCha20Rng::from_seed([21u8; 32]);
     let n_servers = 4;
     let n_clients = 4;
-    let mut pp = ProtocolParams::setup(&mut rng, n_servers);
+    let mut pp = setup_one_poly(&mut rng, n_servers);
     pp.min_clients = n_clients + 1;
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
@@ -420,7 +420,7 @@ struct Round {
 }
 
 fn setup_round(rng: &mut ChaCha20Rng, n_servers: usize, n_clients: usize) -> Round {
-    let pp = ProtocolParams::setup(rng, n_servers);
+    let pp = setup_one_poly(rng, n_servers);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
         .map(|_| pke::PrivateKey::generate(rng))
@@ -566,7 +566,7 @@ fn recovers_from_t_of_n_servers() {
     let mut rng = ChaCha20Rng::from_seed([101u8; 32]);
     let n_servers = 5;
     let n_clients = 4;
-    let pp = ProtocolParams::setup(&mut rng, n_servers);
+    let pp = setup_one_poly(&mut rng, n_servers);
     assert_eq!(pp.shamir.t, 3);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)

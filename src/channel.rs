@@ -1,4 +1,4 @@
-//! Application payload layer over the multiset encodings.
+//! The message layer over the multiset encodings.
 
 use crate::KahePoly;
 use rand::{CryptoRng, Rng};
@@ -7,188 +7,30 @@ use sha3::digest::{ExtendableOutput as _, Update as _, XofReader as _};
 use sha3::Shake256;
 
 pub use crate::iblt::IbltError;
-use crate::iblt::{self, Iblt};
-use crate::iblt_shape::iblt_shape;
-use crate::kahe::{SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
-use crate::mse::{Mse, MseError, MultisetEncoding};
+pub use crate::mse::MseError;
+use crate::mse::MultisetEncoding;
 pub use crate::ng::NgError;
-use crate::ng::{Ng, NG_OMEGA};
-use crate::protocol::{plaintext_of, scalars_of, ProtocolParams, SessionId};
-use crate::rings::{PLAINTEXT_MODULUS, RHO_MAX};
-use crate::N;
-
-// Two of `RHO_MAX` sketch keys collide with probability at most
-// `RHO_MAX²/t^ω`, which must not exceed the multiset encoding's error bound.
-const _: () = assert!(
-    ((RHO_MAX as u128 * RHO_MAX as u128) << EPS_MSE)
-        <= (PLAINTEXT_MODULUS as u128).pow(NG_OMEGA as u32)
-);
-
-/// The paper's `ε_MSE`: a round's encoding fails to decode with probability at
-/// most `2^-EPS_MSE`.
-const EPS_MSE: u32 = 40;
-
-/// The paper's statistical security target for nonce collisions.
-const SECURITY_BITS: usize = 128;
-
-/// `log₂ Q`, the attacker's budget of random oracle queries.
-const ORACLE_QUERY_BITS: u32 = 64;
+use crate::protocol::{ProtocolParams, SessionId, LENGTH_BYTES, NONCE_BYTES};
 
 /// Separates the masking oracle from every other use of SHAKE256.
 const ORACLE_DOMAIN: &[u8] = b"panetiere/ro-mask/v2";
 
-/// The nonce `s`, `ℓ = 208` bits.
-const NONCE_BYTES: usize = 26;
-
-// `ρ(Q + ρ) / 2^ℓ ≤ 2^-SECURITY_BITS` for `ρ = RHO_MAX`.
-const _: () = {
-    let rho = RHO_MAX as u128;
-    assert!(
-        rho * ((1u128 << ORACLE_QUERY_BITS) + rho) <= 1u128 << (8 * NONCE_BYTES - SECURITY_BITS)
-    );
-};
-
-/// The message's length, a little-endian `u32` at the start of the frame.
-const LENGTH_BYTES: usize = 4;
-
 #[derive(Debug, PartialEq)]
 pub enum ChannelError {
-    /// Peeling stalled: the encoding held more elements than `δ` was sized for,
-    /// so the round's payloads are unrecoverable.
-    PeelStalled,
-    /// The peeling table is not an honest sum: over capacity, or a cell whose
-    /// key does not hash to it.
-    MalformedEncoding(IbltError),
-    /// The NG encoding could not be decoded — over capacity, or a malformed
-    /// contribution.
-    SketchFailed(NgError),
-    /// A decoded element is not the chunking of any byte string.
-    NotAnElement,
-    /// Fewer polys than the parameters describe.
-    ShortPlaintext { got: usize, need: usize },
+    /// The sum could not be decoded: it holds more elements than the
+    /// capacity, or is not a sum of honest encodings, or, with probability at
+    /// most `2^-EPS_MSE`, it is an honest sum within the capacity.
+    Undecodable(MseError),
+    /// The plaintext has another number of polynomials than the parameters
+    /// describe.
+    WrongPlaintextLength { got: usize, need: usize },
     /// Recovered element count disagrees with what the caller expected.
     CountMismatch { got: usize, expected: usize },
-    /// The message is longer than the channel's messages.
-    PayloadTooLong { got: usize, max: usize },
+    /// The message is longer than a frame holds.
+    MessageTooLong { got: usize, max: usize },
     /// A decoded frame is not one `encode_message` produces: its length is
     /// above the maximum, or bytes after the message are not zero.
     MalformedFrame { claimed: u32, max: usize },
-}
-
-/// Sizing and keying for one channel, over either multiset encoding. `Iblt`
-/// peels; `Ng` is ~3× smaller. Both are all-or-nothing.
-///
-/// Every element is `s ‖ (frame ⊕ RO(s))`: a fresh nonce `s`, then the frame
-/// (the message's length, the message and zeros) masked by a random oracle on
-/// that nonce, so no client can make its own element depend on an honest one
-/// before the round decodes.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ChannelParams {
-    encoding: Mse,
-    max_payload_bytes: usize,
-}
-
-impl ChannelParams {
-    /// Peeling channel for up to `capacity` messages of up to `message_bytes`
-    /// each, with a freshly sampled PRF key. For whoever sets up the session.
-    /// The capacity is the most senders in one round; with cover traffic that
-    /// is fewer than the number of clients.
-    pub fn for_messages<R: CryptoRng + Rng>(
-        rng: &mut R,
-        capacity: u32,
-        message_bytes: usize,
-    ) -> Self {
-        let mut prf_key = [0u8; iblt::PRF_KEY_BYTES];
-        rng.fill(&mut prf_key);
-        Self::for_messages_with_key(capacity, message_bytes, prf_key)
-    }
-
-    /// [`Self::for_messages`] under a PRF key received from the session's
-    /// setup, for the other parties of that session.
-    pub fn for_messages_with_key(
-        capacity: u32,
-        message_bytes: usize,
-        prf_key: [u8; iblt::PRF_KEY_BYTES],
-    ) -> Self {
-        let capacity = capacity.max(1) as usize;
-        let (theta, delta) = iblt_shape(capacity, EPS_MSE);
-        Self {
-            encoding: Mse::Iblt(Iblt::with_key(
-                theta,
-                delta,
-                capacity,
-                element_bytes(message_bytes),
-                prf_key,
-            )),
-            max_payload_bytes: message_bytes,
-        }
-    }
-
-    /// The PRF key of a peeling channel, to send to the session's other
-    /// parties. `None` for a sketch channel, which has no key.
-    pub fn prf_key(&self) -> Option<[u8; iblt::PRF_KEY_BYTES]> {
-        self.iblt().map(|p| p.prf_key)
-    }
-
-    /// Sketch channel for up to `capacity` messages of up to `message_bytes`
-    /// each.
-    pub fn prony_for_messages(capacity: u32, message_bytes: usize) -> Self {
-        let capacity = capacity.max(1) as usize;
-        Self {
-            encoding: Mse::Ng(Ng::new(capacity, element_bytes(message_bytes))),
-            max_payload_bytes: message_bytes,
-        }
-    }
-
-    /// The peeling parameters underneath.
-    pub(crate) fn iblt(&self) -> Option<&Iblt> {
-        match &self.encoding {
-            Mse::Iblt(p) => Some(p),
-            Mse::Ng(_) => None,
-        }
-    }
-
-    /// The sketch parameters underneath.
-    #[cfg(test)]
-    pub(crate) fn ng(&self) -> Option<&Ng> {
-        match &self.encoding {
-            Mse::Ng(p) => Some(p),
-            Mse::Iblt(_) => None,
-        }
-    }
-
-    /// `KahePoly` width of one packed encoding — every client contributes this
-    /// many, real or cover.
-    pub fn n_polys(&self) -> usize {
-        self.encoding.scalars().div_ceil(N)
-    }
-
-    /// Largest message [`encode_message`] accepts.
-    pub fn max_payload_bytes(&self) -> usize {
-        self.max_payload_bytes
-    }
-
-    /// Protocol parameters whose KAHE width is exactly one packed encoding.
-    pub fn protocol_params<R: Rng>(&self, rng: &mut R, n_servers: usize) -> ProtocolParams {
-        ProtocolParams::setup_with_kahe_dims_full(
-            rng,
-            n_servers,
-            self.n_polys(),
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            PLAINTEXT_MODULUS,
-        )
-    }
-}
-
-/// Bytes of an element for messages of up to `message_bytes`: nonce, length
-/// and message.
-fn element_bytes(message_bytes: usize) -> usize {
-    assert!(
-        u32::try_from(message_bytes).is_ok(),
-        "a message's length must fit its 4-byte prefix"
-    );
-    NONCE_BYTES + LENGTH_BYTES + message_bytes
 }
 
 /// XORs `RO(s)`, the first `frame.len()` bytes of `SHAKE256(domain ‖ sid ‖ s)`,
@@ -209,68 +51,56 @@ fn mask(sid: &SessionId, nonce: &[u8], frame: &mut [u8]) {
     }
 }
 
+/// The plaintext of `message`'s element `s ‖ (frame ⊕ RO(s))`: a fresh nonce
+/// `s`, then the frame (the message's length, the message and zeros) masked by
+/// a random oracle on that nonce, so no client can make its own element depend
+/// on an honest one before the round decodes.
 pub fn encode_message<R: CryptoRng + Rng>(
     rng: &mut R,
-    p: &ChannelParams,
+    pp: &ProtocolParams,
     sid: &SessionId,
-    payload: &[u8],
+    message: &[u8],
 ) -> Result<Vec<KahePoly>, ChannelError> {
-    if payload.len() > p.max_payload_bytes {
-        return Err(ChannelError::PayloadTooLong {
-            got: payload.len(),
-            max: p.max_payload_bytes,
+    let max = pp.max_message_bytes();
+    if message.len() > max {
+        return Err(ChannelError::MessageTooLong {
+            got: message.len(),
+            max,
         });
     }
-    let mut element = vec![0u8; element_bytes(p.max_payload_bytes)];
+    let mut element = vec![0u8; pp.mse.element_bytes()];
     let (nonce, frame) = element.split_at_mut(NONCE_BYTES);
     rng.fill(nonce);
-    frame[..LENGTH_BYTES].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-    frame[LENGTH_BYTES..LENGTH_BYTES + payload.len()].copy_from_slice(payload);
+    frame[..LENGTH_BYTES].copy_from_slice(&(message.len() as u32).to_le_bytes());
+    frame[LENGTH_BYTES..LENGTH_BYTES + message.len()].copy_from_slice(message);
     mask(sid, nonce, frame);
-    Ok(encode_element(rng, p, &element))
-}
-
-fn encode_element<R: Rng>(rng: &mut R, p: &ChannelParams, element: &[u8]) -> Vec<KahePoly> {
-    plaintext_of(p.encoding.scalars(), |out| {
-        p.encoding.encode_into(rng, element, out)
-    })
-}
-
-pub fn cover(p: &ChannelParams) -> Vec<KahePoly> {
-    plaintext_of(p.encoding.scalars(), |out| {
-        p.encoding.encode_empty_into(out)
-    })
+    Ok(pp.encode_plaintext(rng, &element))
 }
 
 /// The round's messages, sorted, so that their order does not reveal who sent
-/// which.
+/// which. `plaintext` is the round's plaintext as decryption returns it,
+/// centered mod `t`.
 ///
 /// `expect` optionally checks the total decoded item count, not items per client.
 /// Leave it `None` when the active-sender count is unknown (e.g. with cover traffic).
 /// The IBLT's residual and NG's column checks test decoding consistency, not per-client
-/// input validity or payload authenticity.
+/// input validity or message authenticity.
 pub fn decode_messages(
-    p: &ChannelParams,
+    pp: &ProtocolParams,
     sid: &SessionId,
     plaintext: &[KahePoly],
     expect: Option<usize>,
 ) -> Result<Vec<Vec<u8>>, ChannelError> {
-    let need = p.n_polys();
-    if plaintext.len() < need {
-        return Err(ChannelError::ShortPlaintext {
+    let need = pp.message_polys();
+    if plaintext.len() != need {
+        return Err(ChannelError::WrongPlaintextLength {
             got: plaintext.len(),
             need,
         });
     }
-    let elements = p
-        .encoding
-        .decode(&scalars_of(&plaintext[..need], p.encoding.scalars()))
-        .map_err(|e| match e {
-            MseError::Iblt(IbltError::PeelStalled) => ChannelError::PeelStalled,
-            MseError::Iblt(e) => ChannelError::MalformedEncoding(e),
-            MseError::Ng(e) => ChannelError::SketchFailed(e),
-            MseError::NotAnElement => ChannelError::NotAnElement,
-        })?;
+    let elements = pp
+        .decode_plaintext(plaintext)
+        .map_err(ChannelError::Undecodable)?;
     if let Some(expected) = expect {
         if elements.len() != expected {
             return Err(ChannelError::CountMismatch {
@@ -279,6 +109,7 @@ pub fn decode_messages(
             });
         }
     }
+    let max = pp.max_message_bytes();
     let mut messages = elements
         .into_par_iter()
         .map(|mut element| {
@@ -287,11 +118,8 @@ pub fn decode_messages(
             let (length, rest) = frame.split_at(LENGTH_BYTES);
             let claimed = u32::from_le_bytes(length.try_into().unwrap());
             let len = claimed as usize;
-            if len > p.max_payload_bytes || rest[len..].iter().any(|&b| b != 0) {
-                return Err(ChannelError::MalformedFrame {
-                    claimed,
-                    max: p.max_payload_bytes,
-                });
+            if len > max || rest[len..].iter().any(|&b| b != 0) {
+                return Err(ChannelError::MalformedFrame { claimed, max });
             }
             Ok(rest[..len].to_vec())
         })
@@ -303,30 +131,19 @@ pub fn decode_messages(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::protocol::Encoding;
+    use crate::rings::PLAINTEXT_MODULUS;
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
     const SID: SessionId = SessionId([0x11; 32]);
 
     /// Both encodings, same sizing, so every test below runs twice.
-    fn variants(rho: u32, bytes: usize) -> Vec<ChannelParams> {
+    fn variants(capacity: usize, frame_bytes: usize) -> Vec<ProtocolParams> {
         let mut rng = ChaCha20Rng::from_seed([0x5C; 32]);
-        vec![
-            ChannelParams::for_messages(&mut rng, rho, bytes),
-            ChannelParams::prony_for_messages(rho, bytes),
-        ]
-    }
-
-    /// A party that receives the setup's key rebuilds the identical channel,
-    /// so its bucket positions agree with everyone else's.
-    #[test]
-    fn receiver_rebuilds_channel_from_key() {
-        let mut rng = ChaCha20Rng::from_seed([0x3A; 32]);
-        let setup = ChannelParams::for_messages(&mut rng, 8, 64);
-        let key = setup.prf_key().expect("peeling channel has a key");
-        assert_eq!(ChannelParams::for_messages_with_key(8, 64, key), setup);
-
-        assert_eq!(ChannelParams::prony_for_messages(8, 64).prf_key(), None);
+        [Encoding::Iblt, Encoding::NewtonGirard]
+            .map(|e| ProtocolParams::setup(&mut rng, 1, e, capacity, frame_bytes))
+            .into()
     }
 
     /// The plaintext that decrypting the aggregate of `polys` gives.
@@ -344,39 +161,39 @@ mod tests {
 
     #[test]
     fn round_trip_at_capacity() {
-        for p in variants(8, 64) {
+        for p in variants(8, 68) {
             let mut rng = ChaCha20Rng::from_seed([1u8; 32]);
-            assert!(p.max_payload_bytes() >= 64);
+            assert_eq!(p.max_message_bytes(), 64);
 
-            let payloads: Vec<Vec<u8>> = (0..8u8)
+            let messages: Vec<Vec<u8>> = (0..8u8)
                 .map(|i| {
                     (0..64)
                         .map(|j| i.wrapping_mul(31).wrapping_add(j))
                         .collect()
                 })
                 .collect();
-            let contributions: Vec<Vec<KahePoly>> = payloads
+            let contributions: Vec<Vec<KahePoly>> = messages
                 .iter()
                 .map(|m| encode_message(&mut rng, &p, &SID, m).unwrap())
                 .collect();
 
             let mut got = decode_messages(&p, &SID, &sum(&contributions), Some(8)).unwrap();
-            let mut want = payloads;
+            let mut want = messages;
             got.sort();
             want.sort();
-            assert_eq!(got, want, "{p:?}");
+            assert_eq!(got, want, "{:?}", p.mse);
         }
     }
 
     #[test]
-    fn payload_one_byte_over_capacity_rejected() {
+    fn message_one_byte_too_long_rejected() {
         for p in variants(8, 64) {
             let mut rng = ChaCha20Rng::from_seed([2u8; 32]);
-            let max = p.max_payload_bytes();
+            let max = p.max_message_bytes();
             assert!(encode_message(&mut rng, &p, &SID, &vec![7u8; max]).is_ok());
             assert_eq!(
                 encode_message(&mut rng, &p, &SID, &vec![7u8; max + 1]),
-                Err(ChannelError::PayloadTooLong { got: max + 1, max })
+                Err(ChannelError::MessageTooLong { got: max + 1, max })
             );
         }
     }
@@ -384,13 +201,14 @@ mod tests {
     #[test]
     fn cover_only_round_decodes_empty() {
         for p in variants(8, 32) {
-            let covers: Vec<Vec<KahePoly>> = (0..8).map(|_| cover(&p)).collect();
+            let covers: Vec<Vec<KahePoly>> = (0..8).map(|_| p.empty_plaintext()).collect();
             assert_eq!(
                 decode_messages(&p, &SID, &sum(&covers), Some(0))
                     .unwrap()
                     .len(),
                 0,
-                "{p:?}"
+                "{:?}",
+                p.mse
             );
         }
     }
@@ -407,7 +225,8 @@ mod tests {
                 .collect();
             assert!(
                 decode_messages(&p, &SID, &sum(&contributions), None).is_err(),
-                "{p:?}"
+                "{:?}",
+                p.mse
             );
         }
     }
@@ -420,7 +239,11 @@ mod tests {
                 .map(|i| encode_message(&mut rng, &p, &SID, &[i; 4]).unwrap())
                 .collect();
             let plain = sum(&contributions);
-            assert!(decode_messages(&p, &SID, &plain, Some(3)).is_ok(), "{p:?}");
+            assert!(
+                decode_messages(&p, &SID, &plain, Some(3)).is_ok(),
+                "{:?}",
+                p.mse
+            );
             assert_eq!(
                 decode_messages(&p, &SID, &plain, Some(5)),
                 Err(ChannelError::CountMismatch {
@@ -432,84 +255,38 @@ mod tests {
     }
 
     #[test]
-    fn short_plaintext_reported() {
+    fn wrong_plaintext_length_reported() {
         for p in variants(8, 16) {
-            let need = p.n_polys();
-            assert_eq!(
-                decode_messages(&p, &SID, &vec![KahePoly::default(); need - 1], None),
-                Err(ChannelError::ShortPlaintext {
-                    got: need - 1,
-                    need
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn protocol_params_width_matches_encoding() {
-        for p in variants(16, 128) {
-            let mut rng = ChaCha20Rng::from_seed([5u8; 32]);
-            let pp = p.protocol_params(&mut rng, 4);
-            assert_eq!(pp.message_polys(), p.n_polys(), "{p:?}");
+            let need = p.message_polys();
+            for got in [need - 1, need + 1] {
+                assert_eq!(
+                    decode_messages(&p, &SID, &vec![KahePoly::default(); got], None),
+                    Err(ChannelError::WrongPlaintextLength { got, need })
+                );
+            }
         }
     }
 
     #[test]
     fn every_byte_value_round_trips() {
-        for p in variants(8, 256) {
+        for p in variants(8, 260) {
             let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
-            let payloads: Vec<Vec<u8>> = (0..4u8)
+            let messages: Vec<Vec<u8>> = (0..4u8)
                 .map(|i| (0..=255u8).map(|b| b.rotate_left(u32::from(i))).collect())
                 .collect();
-            let contributions: Vec<Vec<KahePoly>> = payloads
+            let contributions: Vec<Vec<KahePoly>> = messages
                 .iter()
                 .map(|m| encode_message(&mut rng, &p, &SID, m).unwrap())
                 .collect();
-            let mut want = payloads;
+            let mut want = messages;
             want.sort();
             assert_eq!(
                 decode_messages(&p, &SID, &sum(&contributions), Some(4)).unwrap(),
                 want,
-                "{p:?}"
+                "{:?}",
+                p.mse
             );
         }
-    }
-
-    /// The sketch of the reference setting fits the width `q` is chosen for:
-    /// a 1 MiB message at the largest capacity.
-    #[test]
-    fn reference_message_fits_the_reference_width() {
-        let p = ChannelParams::prony_for_messages(crate::rings::RHO_MAX, 1 << 20);
-        assert!(p.n_polys() <= crate::rings::MU_MAX, "{}", p.n_polys());
-        assert!(p.max_payload_bytes() >= 1 << 20);
-    }
-
-    #[test]
-    fn security_targets_match_reference() {
-        use crate::reference_params::{int, reference};
-        let r = reference();
-        assert_eq!(int(&r, "/setting/eps_mse"), u64::from(EPS_MSE));
-        assert_eq!(int(&r, "/setting/secpar"), SECURITY_BITS as u64);
-        assert_eq!(int(&r, "/kahe/mse/nonce_bits"), 8 * NONCE_BYTES as u64);
-    }
-
-    /// The reference set's element is `⌈(ℓ + |m|)/(ω·b)⌉` elements of `F`, for
-    /// the MSE's message length `|m|`; a channel uses 4 bytes of it for the
-    /// message's length.
-    #[test]
-    fn element_length_matches_reference() {
-        use crate::reference_params::{int, reference};
-        let r = reference();
-        let mse_message = int(&r, "/setting/msg_bytes") as usize;
-        let p = ChannelParams::prony_for_messages(RHO_MAX, mse_message - LENGTH_BYTES);
-        let xi = int(&r, "/kahe/mse/xi") as usize;
-        assert_eq!(p.ng().unwrap().element_symbols().div_ceil(NG_OMEGA), xi);
-    }
-
-    #[test]
-    #[should_panic(expected = "must fit its 4-byte prefix")]
-    fn message_length_must_fit_the_prefix() {
-        ChannelParams::prony_for_messages(4, u32::MAX as usize + 1);
     }
 
     fn oracle(sid: &SessionId, nonce: &[u8], n: usize) -> Vec<u8> {
@@ -529,36 +306,34 @@ mod tests {
     }
 
     /// The decoded elements of the encoding underneath, before unmasking.
-    fn raw_elements(p: &ChannelParams, plain: &[KahePoly]) -> Vec<Vec<u8>> {
-        p.encoding
-            .decode(&scalars_of(plain, p.encoding.scalars()))
-            .unwrap()
+    fn raw_elements(p: &ProtocolParams, plain: &[KahePoly]) -> Vec<Vec<u8>> {
+        p.decode_plaintext(plain).unwrap()
     }
 
     /// The encoding of an element whose frame, before masking, is `frame`.
-    fn encode_frame(rng: &mut ChaCha20Rng, p: &ChannelParams, frame: &[u8]) -> Vec<KahePoly> {
+    fn encode_frame(rng: &mut ChaCha20Rng, p: &ProtocolParams, frame: &[u8]) -> Vec<KahePoly> {
         let mut element = vec![0u8; NONCE_BYTES];
         rng.fill(&mut element[..]);
         element.extend_from_slice(frame);
         let (nonce, frame) = element.split_at_mut(NONCE_BYTES);
         mask(&SID, nonce, frame);
-        encode_element(rng, p, &element)
+        p.encode_plaintext(rng, &element)
     }
 
     #[test]
-    fn encoding_carries_only_the_masked_payload() {
-        for p in variants(4, 64) {
+    fn encoding_carries_only_the_masked_message() {
+        for p in variants(4, 68) {
             let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
-            let payload = vec![0x42u8; 64];
-            let plain = encode_message(&mut rng, &p, &SID, &payload).unwrap();
+            let message = vec![0x42u8; 64];
+            let plain = encode_message(&mut rng, &p, &SID, &message).unwrap();
             let raw = raw_elements(&p, &plain);
             assert_eq!(raw.len(), 1);
             let masked = &raw[0][NONCE_BYTES + LENGTH_BYTES..];
             let same = masked.iter().filter(|&&b| b == 0x42).count();
-            assert!(same < 8, "{same} of 64 bytes unmasked, {p:?}");
+            assert!(same < 8, "{same} of 64 bytes unmasked, {:?}", p.mse);
             assert_eq!(
                 decode_messages(&p, &SID, &plain, Some(1)).unwrap(),
-                vec![payload]
+                vec![message]
             );
         }
     }
@@ -566,36 +341,38 @@ mod tests {
     /// Zero padding alone would eat these; the length header keeps them.
     #[test]
     fn trailing_zero_bytes_and_empty_messages_survive() {
-        // rho=8 for 4 inserts: the peel stalls on some seeds when delta is
-        // sized exactly to rho.
-        for p in variants(8, 16) {
+        for p in variants(4, 20) {
             let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
-            let payloads: Vec<Vec<u8>> = vec![vec![], vec![0], vec![1, 0, 0], vec![0; 16]];
-            let contributions: Vec<Vec<KahePoly>> = payloads
+            let messages: Vec<Vec<u8>> = vec![vec![], vec![0], vec![1, 0, 0], vec![0; 16]];
+            let contributions: Vec<Vec<KahePoly>> = messages
                 .iter()
                 .map(|m| encode_message(&mut rng, &p, &SID, m).unwrap())
                 .collect();
-            let mut want = payloads;
+            let mut want = messages;
             want.sort();
             assert_eq!(
                 decode_messages(&p, &SID, &sum(&contributions), Some(4)).unwrap(),
                 want,
-                "{p:?}"
+                "{:?}",
+                p.mse
             );
         }
     }
 
     #[test]
     fn wrong_session_does_not_unmask() {
-        for p in variants(4, 16) {
+        for p in variants(4, 20) {
             let mut rng = ChaCha20Rng::from_seed([9u8; 32]);
-            let payload = vec![5u8; 16];
-            let plain = encode_message(&mut rng, &p, &SID, &payload).unwrap();
+            let message = vec![5u8; 16];
+            let plain = encode_message(&mut rng, &p, &SID, &message).unwrap();
             let other = SessionId([0x22; 32]);
-            assert_ne!(
-                decode_messages(&p, &other, &plain, Some(1)),
-                Ok(vec![payload]),
-                "{p:?}"
+            assert!(
+                matches!(
+                    decode_messages(&p, &other, &plain, Some(1)),
+                    Err(ChannelError::MalformedFrame { .. })
+                ),
+                "{:?}",
+                p.mse
             );
         }
     }
@@ -606,7 +383,7 @@ mod tests {
     fn overlong_length_header_rejected() {
         for p in variants(4, 8) {
             let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
-            let max = p.max_payload_bytes();
+            let max = p.max_message_bytes();
             let mut frame = vec![0u8; LENGTH_BYTES + max];
             frame[..LENGTH_BYTES].copy_from_slice(&(max as u32 + 1).to_le_bytes());
             let plain = encode_frame(&mut rng, &p, &frame);
@@ -622,7 +399,7 @@ mod tests {
 
     #[test]
     fn nonzero_bytes_after_the_message_rejected() {
-        for p in variants(4, 8) {
+        for p in variants(4, 12) {
             let mut rng = ChaCha20Rng::from_seed([13u8; 32]);
             let mut frame = vec![0u8; LENGTH_BYTES + 8];
             frame[..LENGTH_BYTES].copy_from_slice(&3u32.to_le_bytes());
@@ -633,12 +410,5 @@ mod tests {
                 Err(ChannelError::MalformedFrame { claimed: 3, max: 8 })
             );
         }
-    }
-
-    /// The sketch is the reason to pick it: same payload, far fewer polys.
-    #[test]
-    fn sketch_is_smaller_than_peeling() {
-        let v = variants(300, 16 * 1024);
-        assert!(v[1].n_polys() * 2 < v[0].n_polys(), "{:?}", v[1].n_polys());
     }
 }

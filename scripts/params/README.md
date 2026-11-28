@@ -18,10 +18,10 @@ The other files in this directory:
 The implementation uses one fixed parameter set, `reference.json`, generated with
 
 ```sh
-python3 generate_params.py --rho 300 --gamma 8192 --msg-bytes 1048576 --json reference.json
+python3 generate_params.py --rho 300 --gamma 8192 --msg-bytes 1048580 --json reference.json
 ```
 
-(ε_KAHE = 2^-100, ε_MSE = 2^-40, Newton–Girard encoding). Every condition of the paper only gets easier for fewer clients, fewer servers, smaller messages and a smaller capacity, so the fixed values stay valid for every setting with
+(ε_KAHE = 2^-100, ε_MSE = 2^-40, Newton–Girard encoding). `--msg-bytes` is the paper's L, the frame the implementation masks: a message of up to 1 MiB and its 4-byte length. Every condition of the paper only gets easier for fewer clients, fewer servers, smaller messages and a smaller capacity, so the fixed values stay valid for every setting with
 
 - at most ρ = 300 clients and a capacity C ≤ ρ,
 - at most γ = 150,412 servers (Shamir sharing over Z_p needs p > γ),

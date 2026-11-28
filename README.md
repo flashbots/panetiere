@@ -42,14 +42,15 @@ only checks that the servers it counts agree on it. `ProtocolParams::min_clients
 
 ## Architecture
 
-Everything over the ring arithmetic is linear in the payload — encryption,
-commitment and the payload encodings all commute with summation,
+Everything over the ring arithmetic is linear in the plaintext — encryption,
+commitment and the multiset encodings all commute with summation,
 which is what makes the round work. Panetière owns its ring parameters and thin
 semantic types in `src/rings.rs`; `negacyclic-rings` provides the arithmetic.
 The layers above are, bottom-up, the schemes (`kahe`, `sss`, `cs`, `pke`), the round
-drivers under `protocol::`, and the payload encodings a caller picks between
-(`channel`, `iblt`, `ng`), which all produce and consume
-`Vec<KahePoly>`. Only `protocol`, `bulletin`, `channel` and `pke` are public;
+drivers under `protocol::`, the multiset encodings (`iblt`, `ng`) behind one trait
+in `mse`, chosen at setup and working on slices of scalars, and the message
+layer `channel`, which turns messages into plaintexts (`Vec<KahePoly>`) and
+back. Only `protocol`, `bulletin`, `channel` and `pke` are public;
 the schemes underneath are internal.
 
 | Module | |
@@ -60,7 +61,7 @@ the schemes underneath are internal.
 | `pke` | ML-KEM-768 + AES-GCM envelopes for the key shares |
 | `bulletin` | published entry types and their byte encodings |
 | `protocol::*` | the round drivers, verifier, recipient policy |
-| `channel` | recommended payload layer: sizes either encoding for up to $C$ messages of $n$ bytes |
+| `channel` | message layer: frames and masks messages over either encoding |
 | `iblt` / `ng` | the two multiset encodings (IBLT with peeling; Newton–Girard, MDS) |
 
 ## Ingress
@@ -68,8 +69,7 @@ the schemes underneath are internal.
 Each client posts its ciphertext and commitment, and the recipient downloads
 all of them. That download is the bottleneck — at the reference cell below it
 is 2.12 GB per round (300 clients × 7.06 MB of ciphertext) against 0.14 GB of
-key-share envelopes, and 6.15 GB with the peeling encoding in place of the
-sketch.
+key-share envelopes, and 6.15 GB with the IBLT in place of NG.
 
 ## Integration
 
@@ -91,23 +91,27 @@ sequenceDiagram
     S->>B: summed opening (opens to the summed share)
     B-->>R: all client posts + server entries
     Note over R: recover_unverified_direct — verify each opening, drop culprits,<br/>interpolate Σsk from t shares, decrypt Σct
-    Note over R: channel::decode_messages — Σm mod t back to payloads
+    Note over R: channel::decode_messages — Σm mod t back to messages
 ```
 
 ### Setup
 
 ```rust
-let pp = ProtocolParams::setup(&mut rng, n_servers);              // or setup_with_kahe_dims
+let pp = ProtocolParams::setup(&mut rng, n_servers, Encoding::NewtonGirard, capacity, frame_bytes);
 let server_key = pke::PrivateKey::generate(&mut rng);              // one per server
 let servers: Vec<(ServerId, pke::PublicKey)> = /* ordered by ServerId */;
 let session = SessionId::new(/* 32 fresh bytes */);
 ```
 
-Every `setup*` uses the Shamir threshold `honest_majority_threshold(γ) = ⌊γ/2⌋ + 1`
+The setup uses the Shamir threshold `honest_majority_threshold(γ) = ⌊γ/2⌋ + 1`
 for γ servers (the paper's *t*<sub>s</sub>): anonymity and output delivery both
 hold as long as the honest servers are a majority. `.with_threshold(t)` sets
-another threshold on any of them; a threshold *t* gives anonymity against *t* − 1
+another threshold; a threshold *t* gives anonymity against *t* − 1
 corrupt servers and output delivery against min(*t* − 1, γ − *t*).
+Output delivery holds against clients that follow the protocol or stop
+(fail-stop). A malicious client can make a round fail, for example with a
+malformed element or simply with a garbage ciphertext; anonymity holds against
+malicious clients.
 
 `ProtocolParams` is the CRS — every party must use the same instance (derive it
 from a shared seed). `ServerId::new(i)` is the server's index into that set.
@@ -115,42 +119,37 @@ from a shared seed). `ServerId::new(i)` is the server's index into that set.
 openings are bound to `(sid, client_id, server_id)` as AEAD associated data, so
 reuse lets an envelope be replayed from one round into another.
 
-### Payload layer
+### Message layer
 
-This fixes $\mu_\mathrm{kahe}$. Every client contributes exactly `pp.message_polys()`
-polys, real or cover — `channel::cover(&ch)` builds a cover contribution.
-
-`channel` is the default: it sizes an encoding from "at most $C$ senders, $n$
-bytes each", does the byte↔symbol packing, and derives matching
-`ProtocolParams`. The capacity $C$ is the most messages one round can carry:
-the number of clients, or fewer when some of them only send cover traffic. The
-peeling table is the smallest one whose decoding fails with probability at most
-$2^{-40}$ at that capacity.
+The setup sizes the multiset encoding from "at most $C$ senders, frames of $L$
+bytes", and that fixes $\mu_\mathrm{kahe}$: every client contributes exactly
+`pp.message_polys()` polys, real or cover. The capacity $C$ is the most messages
+one round can carry: the number of clients, or fewer when some of them only send
+cover traffic. The IBLT is the smallest table whose decoding fails with
+probability at most $2^{-40}$ at that capacity; the setup samples its PRF key
+with the rest of the CRS.
 
 ```rust
-let ch = ChannelParams::for_messages(capacity, message_bytes, prf_key);  // peeling
-let pp = ch.protocol_params(&mut rng, n_servers);       // KAHE width == ch.n_polys()
-
-let mine = channel::encode_message(&mut rng, &ch, &sid, payload)?;   // or channel::cover(&ch)
+let mine = channel::encode_message(&mut rng, &pp, &sid, message)?;   // or pp.empty_plaintext()
 // ... round ...
-let msgs: Vec<Vec<u8>> = channel::decode_messages(&ch, &sid, &plaintext, Some(active))?;
+let msgs: Vec<Vec<u8>> = channel::decode_messages(&pp, &sid, &plaintext, Some(active))?;
 ```
 
 `channel` implements the paper's one-shot protocol: each element it inserts is
 the byte string $s \| (m \oplus \mathrm{RO}(s))$ for a nonce $s$ drawn from the caller's cryptographically secure RNG,
 with $\mathrm{RO}(s) = \mathrm{SHAKE256}(\texttt{"panetiere/ro-mask/v2"} \| \mathit{sid} \| s)$,
 and decoding unmasks every element and returns the messages sorted. The masked
-part $m$ is the message's length as a 4-byte little-endian integer, the message
-and zeros up to the channel's message length, so trailing zero bytes survive the padding. The masking is what allows the security proof to fix the corrupted clients' inputs before the honest messages are known. The honest messages themselves are hidden by the encryption. The nonce is sized so that $\rho(Q + \rho)/|N| \le 2^{-128}$ with
+part $m$ is the frame of $L$ bytes: the message's length as a 4-byte
+little-endian integer, the message and zeros, so messages have up to $L - 4$
+bytes and trailing zero bytes survive the padding. The masking is what allows the security proof to fix the corrupted clients' inputs before the honest messages are known. The honest messages themselves are hidden by the encryption. The nonce is sized so that $\rho(Q + \rho)/|N| \le 2^{-128}$ with
 $Q = 2^{64}$ oracle queries at the largest round of $\rho = 300$ clients: 26
 bytes. Both encodings chunk an element into 34-bit symbols of $\mathbb{Z}_t$.
 
-`ChannelParams` covers both multiset encodings behind that one interface:
-`for_messages` builds the peeling variant, `prony_for_messages` the Vandermonde
-sketch. The sketch is \~3× smaller per client, hence \~3× less ciphertext to move;
-recovery is all-or-nothing for both. The sketch also needs a
-prime plaintext modulus $t$; both variants use the same prime,
-`PLAINTEXT_MODULUS`. The sketch's keys and payload are elements of
+The setup takes either multiset encoding: `Encoding::Iblt` or
+`Encoding::NewtonGirard`. NG is smaller per client, hence less ciphertext to
+move; recovery is all-or-nothing for both. NG also needs a prime plaintext
+modulus $t$; both encodings use the same prime, `PLAINTEXT_MODULUS`. NG's keys
+and values are elements of
 $F_{t^2} = F_t[Z]/(Z^2 - 3)$, two plaintext slots each, so two of $C$ keys
 collide with probability at most $C^2/t^2$ (about $2^{-51.5}$ at $C = 300$).
 
@@ -230,7 +229,7 @@ reach the threshold. `recover_unverified_once` is one attempt over a caller-name
 no exclusion.
 
 The plaintext is $\sum m_i \bmod t$ as `KahePoly`s, which goes straight back
-to the payload layer.
+to the message layer.
 
 ## Errors
 
@@ -242,17 +241,20 @@ remain; everything else fails the round. A rejected round comes back as
 than "no output". `RecipientError::BelowShareThreshold` is expected early in a
 round and is worth demoting to trace level.
 
-On the payload side, an over-subscribed peeling table surfaces as
-`ChannelError::PeelStalled`. The sketch is the paper's Newton–Girard
+On the message side, a sum that cannot be decoded surfaces as
+`ChannelError::Undecodable(MseError)`, with the encoding's own reason inside.
+Even an honest sum within the capacity fails to decode with probability at most
+$2^{-40}$. An over-subscribed IBLT stalls
+(`MseError::Iblt(IbltError::PeelStalled)`). NG is the paper's Newton–Girard
 encoding, which only guarantees a correct decoding for at most $C$ elements
 from honest clients, and its decoder does not detect every round outside that:
 
 - More contributors than the capacity make `Λ` fail to split, which surfaces
-  as `ChannelError::SketchFailed(NgError::NotSplit)`. With honest
+  as `MseError::Ng(NgError::NotSplit)`. With honest
   contributors, `Λ` still splits with probability about 1/C!, and the round
   then decodes to garbage.
-- A malicious client can change payload cells, and the round then decodes to
-  garbled messages. Below capacity, the payload columns the solve did not use
+- A malicious client can change cells of `V`, and the round then decodes to
+  garbled messages. Below capacity, the columns of `V` the solve did not use
   usually catch this as `NgError::CheckFailed`. In a full round, with
   exactly $C$ contributors, there are no such columns, so nothing does, and a
   malicious client can add elements to make a round full.
@@ -260,9 +262,9 @@ from honest clients, and its decoder does not detect every round outside that:
   empty round.
 
 Detecting every incorrect decoding would need a check above the encoding, such
-as a tag on each element, which is not part of the construction. A
-peeling table that is not an honest sum comes back as
-`ChannelError::MalformedEncoding(IbltError::{OverCapacity, KeyMismatch})`: the
+as a tag on each element, which is not part of the construction. An
+IBLT that is not an honest sum comes back as
+`MseError::Iblt(IbltError::{OverCapacity, KeyMismatch})`: the
 decoder checks, as the paper's does, that each peeled key hashes to the cell it
 was read from and stops after `capacity` elements, so a forged contribution
 costs the recipient at most `capacity` peels.

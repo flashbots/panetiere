@@ -659,6 +659,9 @@ mod tests {
             }
             assert_eq!(center_i64(h, m), h);
             assert_eq!(center_i64(h + 1, m), -h);
+            for x in [0, 1, -1, 2, -2, h - 1, -(h - 1), h, -h] {
+                assert_eq!(lift_centered_i64(x, m), x.rem_euclid(m), "x = {x}");
+            }
         }
         for m in [CS_MODULUS, HVC_MODULUS] {
             let h = m / 2;

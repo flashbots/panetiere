@@ -10,8 +10,18 @@ use rand::Rng;
 
 use crate::iblt::{Iblt, IbltError};
 use crate::ng::{Ng, NgError};
+use crate::rings::RHO_MAX;
+
+/// Bytes of the encoding's key in the CRS.
+pub(crate) const KEY_BYTES: usize = 16;
+
+/// The paper's `ε_MSE`: a round's encoding fails to decode with probability at
+/// most `2^-EPS_MSE`.
+pub(crate) const EPS_MSE: u32 = 40;
 
 pub(crate) trait MultisetEncoding {
+    fn element_bytes(&self) -> usize;
+
     /// Scalars per encoding.
     fn scalars(&self) -> usize;
 
@@ -28,14 +38,26 @@ pub(crate) trait MultisetEncoding {
     fn decode(&self, sum: &[i64]) -> Result<Vec<Vec<u8>>, MseError>;
 }
 
+/// Why a sum of encodings could not be decoded.
 #[derive(Debug, PartialEq)]
-pub(crate) enum MseError {
+pub enum MseError {
+    /// The IBLT could not decode the sum.
     Iblt(IbltError),
+    /// NG could not decode the sum.
     Ng(NgError),
     /// A decoded element is not the chunking of any byte string: a symbol is
     /// at least `2^b`, `b` the bits per symbol, or bits past the element's
     /// last byte are set.
     NotAnElement,
+}
+
+/// The multiset encoding a session uses, chosen at setup.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Encoding {
+    /// The IBLT, which peels.
+    Iblt,
+    /// Newton–Girard power sums, smaller than the IBLT.
+    NewtonGirard,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,7 +66,34 @@ pub(crate) enum Mse {
     Ng(Ng),
 }
 
+impl Mse {
+    /// `encoding` for up to `capacity` elements of `element_bytes` bytes. The
+    /// IBLT takes `key` as its PRF key; NG has no key and ignores it.
+    pub(crate) fn new(
+        encoding: Encoding,
+        capacity: usize,
+        element_bytes: usize,
+        key: [u8; KEY_BYTES],
+    ) -> Self {
+        assert!(
+            (1..=RHO_MAX as usize).contains(&capacity),
+            "the capacity must be between 1 and RHO_MAX"
+        );
+        match encoding {
+            Encoding::Iblt => Self::Iblt(Iblt::new(capacity, element_bytes, key)),
+            Encoding::NewtonGirard => Self::Ng(Ng::new(capacity, element_bytes)),
+        }
+    }
+}
+
 impl MultisetEncoding for Mse {
+    fn element_bytes(&self) -> usize {
+        match self {
+            Self::Iblt(p) => p.element_bytes(),
+            Self::Ng(p) => p.element_bytes(),
+        }
+    }
+
     fn scalars(&self) -> usize {
         match self {
             Self::Iblt(p) => p.scalars(),
@@ -71,5 +120,27 @@ impl MultisetEncoding for Mse {
             Self::Iblt(p) => p.decode(sum),
             Self::Ng(p) => p.decode(sum),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[should_panic(expected = "between 1 and RHO_MAX")]
+    fn capacity_above_rho_max_rejected() {
+        Mse::new(
+            Encoding::NewtonGirard,
+            RHO_MAX as usize + 1,
+            8,
+            [0; KEY_BYTES],
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "between 1 and RHO_MAX")]
+    fn capacity_zero_rejected() {
+        Mse::new(Encoding::Iblt, 0, 8, [0; KEY_BYTES]);
     }
 }

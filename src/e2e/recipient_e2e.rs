@@ -11,7 +11,7 @@ use crate::protocol::recipient::{
 };
 use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox};
 use crate::protocol::verify::{aggregate_and_decrypt_unverified, VerifyError};
-use crate::protocol::{ClientId, ProtocolParams, ServerId, SessionId};
+use crate::protocol::{setup_one_poly, ClientId, ProtocolParams, ServerId, SessionId};
 use crate::{KahePoly, N};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -60,7 +60,7 @@ impl Round {
 /// One honest round: `n_servers` servers all sharing over the same client set.
 fn round(seed: u8, n_servers: usize, n_clients: usize) -> Round {
     let mut rng = ChaCha20Rng::from_seed([seed; 32]);
-    let pp = ProtocolParams::setup(&mut rng, n_servers);
+    let pp = setup_one_poly(&mut rng, n_servers);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
         .map(|_| pke::PrivateKey::generate(&mut rng))

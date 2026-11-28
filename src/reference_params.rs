@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::cs::{beta_agg_hvc, HidingMerkleCommitment, BETA_CS, KAPPA_CS, MU_CS, R_BOUND};
 use crate::kahe::{SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
 use crate::ng::NG_OMEGA;
-use crate::protocol::ProtocolParams;
+use crate::protocol::setup_one_poly;
 use crate::rings::{BITS_PER_CHUNK, CS_MODULUS, KAHE_MODULUS, MU_MAX, PLAINTEXT_MODULUS, RHO_MAX};
 use crate::N;
 
@@ -74,7 +74,7 @@ fn constants_match_reference() {
 #[test]
 fn protocol_params_report_the_reference_values() {
     let r = reference();
-    let pp = ProtocolParams::setup(&mut ChaCha20Rng::from_seed([0; 32]), 8);
+    let pp = setup_one_poly(&mut ChaCha20Rng::from_seed([0; 32]), 8);
     assert_eq!(pp.plaintext_modulus(), int(&r, "/kahe/t"));
     assert_eq!(pp.ciphertext_modulus(), int(&r, "/kahe/q"));
     let sigma = r.pointer("/kahe/sigma").and_then(Value::as_f64);

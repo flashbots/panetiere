@@ -40,8 +40,10 @@
 //! the capacity.
 
 use crate::chunking;
-use crate::mse::{MseError, MultisetEncoding};
-use crate::rings::{center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
+use crate::mse::{MseError, MultisetEncoding, EPS_MSE};
+use crate::rings::{
+    center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS, RHO_MAX,
+};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
@@ -52,6 +54,13 @@ use sha3::Shake256;
 /// contributors draw the same key, and the round fails to decode, with
 /// probability at most `C²/t^ω`: about `2^-51.5` at `C = 300`.
 pub const NG_OMEGA: usize = 2;
+
+// Two of `RHO_MAX` keys collide with probability at most `RHO_MAX²/t^ω`, which
+// must not exceed the multiset encoding's error bound.
+const _: () = assert!(
+    ((RHO_MAX as u128 * RHO_MAX as u128) << EPS_MSE)
+        <= (PLAINTEXT_MODULUS as u128).pow(NG_OMEGA as u32)
+);
 
 /// Elements of `F` that one task of the parallel encoding computes; only
 /// affects how the work is split, not the result.
@@ -769,15 +778,15 @@ fn solve_symbol(d: &DualLimbs, w: &[u64], f: Fp) -> Vec<u64> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ng {
     /// Maximum number of contributors the sketch can resolve.
-    pub(crate) capacity: usize,
+    capacity: usize,
     /// Bytes per element; an element is chunked into
     /// [`Self::element_symbols`] symbols of `Z_t`, paired into elements of `F`.
-    pub(crate) element_bytes: usize,
-    pub(crate) p: u64,
+    element_bytes: usize,
+    p: u64,
 }
 
 impl Ng {
-    pub fn new(capacity: usize, element_bytes: usize) -> Self {
+    pub(crate) fn new(capacity: usize, element_bytes: usize) -> Self {
         let p = PLAINTEXT_MODULUS;
         assert!(capacity >= 1, "capacity must be ≥ 1");
         assert!(element_bytes >= 1, "element_bytes must be ≥ 1");
@@ -876,11 +885,13 @@ struct NgEncoding<'a> {
     v: &'a [i64],
 }
 
+/// Why NG could not decode a sum of encodings.
 #[derive(Debug, PartialEq)]
 pub enum NgError {
-    /// `Λ` does not split into distinct nonzero linear factors: two
-    /// contributors drew the same key, there were more contributors than the
-    /// capacity, or a contribution was malformed.
+    /// `Λ` does not split into distinct nonzero linear factors: there were
+    /// more contributors than the capacity, a contribution was malformed, or
+    /// two contributors drew the same key, which happens with probability at
+    /// most `C²/t^ω`, below `2^-EPS_MSE`.
     NotSplit,
     /// A payload column the solve did not use disagrees with the recovered
     /// solution.
@@ -1055,6 +1066,10 @@ impl<'a> NgEncoding<'a> {
 }
 
 impl MultisetEncoding for Ng {
+    fn element_bytes(&self) -> usize {
+        self.element_bytes
+    }
+
     /// `C` power sums and `C·ξ_F` payload cells, `ω` scalars each.
     fn scalars(&self) -> usize {
         NG_OMEGA * self.capacity * (1 + self.payload_elements())

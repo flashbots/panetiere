@@ -112,7 +112,7 @@ impl ClientRound {
         servers: &[(ServerId, pke::PublicKey)],
     ) -> Self {
         let key = kahe_keygen(rng, pp);
-        let ctxt = kahe_encrypt(rng, pp, &key, &super::zero_message(pp));
+        let ctxt = kahe_encrypt(rng, pp, &key, &pp.kahe.zero_message());
         let shares_per_server = shamir_share(rng, pp, &key);
         let (comm, openings) = cs_commit(rng, pp, &shares_per_server);
         let sealed_openings = seal_openings(rng, pp, sid, client_id, &openings, servers);

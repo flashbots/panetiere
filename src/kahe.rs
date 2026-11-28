@@ -18,7 +18,7 @@
 //!   representatives in `[−(t−1)/2, (t−1)/2]`. Aggregate decryption returns
 //!   `Σm mod t`.
 
-use crate::rings::{center_i64, MU_MAX, PLAINTEXT_MODULUS};
+use crate::rings::{center_i64, MU_MAX};
 use crate::{
     pointwise_dot_kahe, CsPoly, KaheNTTPoly, KahePoly, CS_MODULUS_OVER_TWO, KAHE_MODULUS_OVER_TWO,
     N,
@@ -36,7 +36,6 @@ pub trait KaheScheme {
     type Message: Clone;
     type Ciphertext: Clone;
 
-    fn setup<R: Rng>(rng: &mut R) -> Self::Params;
     fn gen<R: Rng>(rng: &mut R, pp: &Self::Params) -> Self::Key;
     fn enc<R: Rng>(
         rng: &mut R,
@@ -214,6 +213,12 @@ pub fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
 
 pub struct Kahe;
 
+impl KaheParams {
+    pub(crate) fn zero_message(&self) -> Vec<KahePoly> {
+        vec![KahePoly::default(); self.mu_kahe]
+    }
+}
+
 impl Kahe {
     pub fn setup_with_dims<R: Rng>(
         rng: &mut R,
@@ -280,11 +285,6 @@ impl KaheScheme for Kahe {
     type Message = Vec<KahePoly>;
     type Ciphertext = Vec<KahePoly>;
 
-    /// `μ = 1`, σ_s=σ_e=6.80, `t = 17183014913` at q_kahe ≈ 2^46.0.
-    fn setup<R: Rng>(rng: &mut R) -> KaheParams {
-        Self::setup_with_dims(rng, 1, SIGMA_S_DEFAULT, SIGMA_E_DEFAULT, PLAINTEXT_MODULUS)
-    }
-
     fn gen<R: Rng>(rng: &mut R, pp: &KaheParams) -> KaheKey {
         KaheKey(sample_dg_poly(rng, pp.sigma_s))
     }
@@ -346,8 +346,13 @@ const _: i64 = KAHE_MODULUS_OVER_TWO;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rings::PLAINTEXT_MODULUS;
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
+
+    fn one_poly<R: Rng>(rng: &mut R) -> KaheParams {
+        Kahe::setup_with_dims(rng, 1, SIGMA_S_DEFAULT, SIGMA_E_DEFAULT, PLAINTEXT_MODULUS)
+    }
 
     fn rand_message_poly<R: Rng>(rng: &mut R, t: u64) -> KahePoly {
         let half = (t / 2) as i64;
@@ -361,7 +366,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
@@ -374,7 +379,7 @@ mod tests {
     #[test]
     fn round_trip_at_the_ends_of_the_centered_range() {
         let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let k = Kahe::gen(&mut rng, &pp);
         let h = (pp.t_modulus as i64 - 1) / 2;
         let mut coeffs = [0i64; N];
@@ -389,7 +394,7 @@ mod tests {
     #[test]
     fn additive_homomorphism() {
         let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let n = 5;
         let keys: Vec<KaheKey> = (0..n).map(|_| Kahe::gen(&mut rng, &pp)).collect();
         let msgs: Vec<Vec<KahePoly>> = (0..n)
@@ -422,7 +427,7 @@ mod tests {
         use crate::sss::{ShamirParams, ShamirSharing};
 
         let mut rng = ChaCha20Rng::from_seed([23u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let n_servers = 4;
         let t = 3;
         let shamir = ShamirParams::new(t, n_servers);
@@ -448,7 +453,7 @@ mod tests {
     #[test]
     fn aggregate_200_decrypts() {
         let mut rng = ChaCha20Rng::from_seed([29u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let n = 200;
         let keys: Vec<KaheKey> = (0..n).map(|_| Kahe::gen(&mut rng, &pp)).collect();
         let msgs: Vec<Vec<KahePoly>> = (0..n)
