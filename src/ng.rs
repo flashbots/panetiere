@@ -1,40 +1,37 @@
-//! Newton–Girard encoding (a Prony / Reed–Solomon syndrome sketch) — an MDS
-//! alternative to the IBLT in `iblt.rs`.
+//! The Newton–Girard multiset encoding.
 //!
-//! The same contract as the IBLT, [`crate::mse::MultisetEncoding`]: an
-//! additively homomorphic sketch over the KAHE plaintext modulus, a vector of
-//! scalars of `Z_t`, whose coefficient-wise sum decodes to the multiset union.
-//! Different mechanism:
-//! instead of hashing each element into `γ` of `δ` buckets and peeling, each
-//! contributor picks a random key `r ∈ F^*` and writes a Vandermonde row.
+//! An implementation of [`crate::mse::MultisetEncoding`]: each element gets a
+//! random key `r ∈ F^*`, and its encoding holds the powers of `r` and the
+//! element scaled by them. A sum of encodings holds power sums, from which
+//! decoding recovers the keys and then the elements.
 //!
-//! The field is `F = F_{t²} = F_t[Z]/(Z² − 3)`, with `t` the KAHE plaintext
-//! modulus. As an additive group `F ≅ Z_t²`, so an element of `F` takes two
-//! KAHE plaintext slots and sketches add coordinate-wise. A payload of `ξ`
-//! symbols of `Z_t` becomes `ξ_F = ⌈ξ/2⌉` elements of `F`, the symbols in
-//! pairs, the last one padded with zero.
+//! The field is `F = F_{t^ω} = F_t[Z]/(Z² − 3)`, with `ω = 2` and `t` the KAHE
+//! plaintext modulus. As an additive group `F ≅ Z_t^ω`, so an element of `F`
+//! takes `ω` scalars and encodings add coordinate-wise. An element of the
+//! multiset is chunked into symbols of `Z_t`, which are paired into
+//! `x ∈ F^ξ`, the last pair padded with zero.
 //!
 //! ```text
 //!   r ← F^*                                (per-element key)
 //!   K[j]    += r^j                         (j ∈ [1, C])
-//!   V[ℓ][j] += x_ℓ · r^j                   (ℓ ∈ [ξ_F], j ∈ [0, C))
+//!   V[s][j] += x_s · r^j                   (s ∈ [ξ], j ∈ [0, C))
 //! ```
 //!
-//! That is `2C(1 + ξ_F)` scalars for capacity `C`. Summed over the round,
+//! That is `ωC(1 + ξ)` scalars for capacity `C`. Summed over the round,
 //! `K[j] = Σ_i r_i^j` are the power sums of the contributors' keys and
-//! `V[ℓ][j] = Σ_i x_{i,ℓ} r_i^j`. Decoding:
+//! `V[s][j] = Σ_i x_{i,s} r_i^j`. Decoding:
 //!
 //! 1. Newton's identities turn `K[1..=C]` into the elementary symmetric
 //!    polynomials `e_1, …, e_C` of the keys. The number of contributors `ρ̂`
-//!    is the largest `m` with `e_m ≠ 0`; a zero sketch (cover traffic) has
+//!    is the largest `m` with `e_m ≠ 0`; a zero sum (cover traffic only) has
 //!    `ρ̂ = 0` and decodes to nothing.
 //! 2. The `r_i` are the roots of `Λ(X) = Π_i (X − r_i)`, whose coefficients
 //!    are `e_0, …, e_ρ̂` (Cantor–Zassenhaus over `F`). Decoding fails unless
 //!    `Λ` has `ρ̂` distinct nonzero roots in `F`.
-//! 3. With the keys known, each payload element is one transposed-Vandermonde
-//!    solve: `x_{i,ℓ} = (Σ_m b_{i,m} V[ℓ][m]) / Λ'(r_i)` where
-//!    `Λ(X)/(X − r_i) = Σ_m b_{i,m} X^m`. For `ρ̂ < C`, the payload columns
-//!    `ρ̂..C` must agree with the solution.
+//! 3. With the keys known, each coordinate is one transposed-Vandermonde
+//!    solve: `x_{i,s} = (Σ_m b_{i,m} V[s][m]) / Λ'(r_i)` where
+//!    `Λ(X)/(X − r_i) = Σ_m b_{i,m} X^m`. For `ρ̂ < C`, the columns `ρ̂..C`
+//!    of `V` must agree with the solution.
 //!
 //! Newton's identities divide by `1..C`, so the characteristic `t` must exceed
 //! the capacity.
@@ -50,7 +47,7 @@ use rayon::prelude::*;
 use sha3::digest::{ExtendableOutput as _, Update as _, XofReader as _};
 use sha3::Shake256;
 
-/// The extension degree `ω` of the sketch's field `F = F_{t^ω}`. Two of `C`
+/// The extension degree `ω` of the field `F = F_{t^ω}`. Two of `C`
 /// contributors draw the same key, and the round fails to decode, with
 /// probability at most `C²/t^ω`: about `2^-51.5` at `C = 300`.
 pub const NG_OMEGA: usize = 2;
@@ -589,11 +586,11 @@ fn split_roots(fac: Vec<F2>, ext: Ext) -> Vec<F2> {
 }
 
 // ---------------------------------------------------------------
-// Payload solve kernel
+// Solve kernel
 // ---------------------------------------------------------------
 //
 // The solve is one GEMM, `X = D·Vᵀ`, with `D` the k×k Lagrange-dual matrix and
-// `V` the ξ×k payload block. Two structural points make it cheap:
+// `V` the ξ×k block of values. Two structural points make it cheap:
 //
 //   * Reduction is deferred to one per output. A dot product of `k ≤ 2^20`
 //     terms below `p² < 2^72` stays under `2^92`, so nothing needs reducing
@@ -772,32 +769,29 @@ fn solve_symbol(d: &DualLimbs, w: &[u64], f: Fp) -> Vec<u64> {
 }
 
 // ---------------------------------------------------------------
-// Sketch
+// Encoding
 // ---------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ng {
-    /// Maximum number of contributors the sketch can resolve.
+    /// Maximum number of contributors the encoding can resolve.
     capacity: usize,
     /// Bytes per element; an element is chunked into
     /// [`Self::element_symbols`] symbols of `Z_t`, paired into elements of `F`.
     element_bytes: usize,
-    p: u64,
 }
 
 impl Ng {
     pub(crate) fn new(capacity: usize, element_bytes: usize) -> Self {
-        let p = PLAINTEXT_MODULUS;
         assert!(capacity >= 1, "capacity must be ≥ 1");
         assert!(element_bytes >= 1, "element_bytes must be ≥ 1");
         assert!(
-            (capacity as u64) < p,
+            (capacity as u64) < PLAINTEXT_MODULUS,
             "Newton's identities divide by 1..capacity",
         );
         Self {
             capacity,
             element_bytes,
-            p,
         }
     }
 
@@ -806,28 +800,29 @@ impl Ng {
         chunking::symbols(self.element_bytes, BITS_PER_CHUNK)
     }
 
-    /// `ξ_F`: elements of `F` per payload, `ω` symbols each.
-    fn payload_elements(&self) -> usize {
+    /// `ξ`: elements of `F` per element of the multiset, `ω` symbols each.
+    pub(crate) fn xi(&self) -> usize {
         self.element_symbols().div_ceil(NG_OMEGA)
     }
 
     /// The encoding of one element under the key `r`, a nonzero element of
-    /// `F`: `r^j` for `j ∈ [1, C]`, then `x_ℓ · r^j` for `j ∈ [0, C)` per payload
-    /// element, each element of `F` as its two coordinates. `payload` holds
-    /// symbols in `[0, t)`, as `chunking::pack` produces them.
-    fn encode_with_key_into(&self, payload: &[u64], r: F2, out: &mut [i64]) {
-        debug_assert_eq!(payload.len(), self.element_symbols());
+    /// `F`: `r^j` for `j ∈ [1, C]`, then `x_s · r^j` for `j ∈ [0, C)` per
+    /// coordinate `s` of the element `x`, each element of `F` as its two
+    /// coordinates. `symbols` holds `x` as symbols in `[0, t)`, as
+    /// `chunking::pack` produces them.
+    fn encode_with_key_into(&self, symbols: &[u64], r: F2, out: &mut [i64]) {
+        debug_assert_eq!(symbols.len(), self.element_symbols());
         debug_assert_eq!(out.len(), self.scalars());
-        let p = self.p;
+        let t = PLAINTEXT_MODULUS;
         assert!(
-            !r.is_zero() && r.a < p && r.b < p,
+            !r.is_zero() && r.a < t && r.b < t,
             "r must be a nonzero element of F"
         );
-        let ext = Ext::new(p);
+        let ext = Ext::new(t);
         let f = ext.f;
         let c = self.capacity;
 
-        // r^0, …, r^C: the power sums take r^1..r^C, the payload r^0..r^{C−1}.
+        // r^0, …, r^C: the power sums take r^1..r^C, the values r^0..r^{C−1}.
         let mut pows = Vec::with_capacity(c + 1);
         let mut cur = F2::ONE;
         for _ in 0..=c {
@@ -835,13 +830,13 @@ impl Ng {
             cur = ext.mul(cur, r);
         }
 
-        // The payload's symbols in pairs, the last one padded with zero, with
+        // The symbols in pairs, the last one padded with zero, with
         // `3·x_b` precomputed: with `x` fixed per row, each coordinate of
         // `x·r^j` is then a sum of two products.
-        let xs: Vec<[u64; 3]> = payload
+        let xs: Vec<[u64; 3]> = symbols
             .chunks(NG_OMEGA)
             .map(|s| {
-                debug_assert!(s.iter().all(|&y| y < p));
+                debug_assert!(s.iter().all(|&y| y < t));
                 let xa = s[0];
                 let xb = s.get(1).copied().unwrap_or(0);
                 [xa, xb, f.mul(NONRESIDUE, xb)]
@@ -864,24 +859,24 @@ impl Ng {
                 let start = i * ENCODE_BLOCK;
                 for (slot, e) in block.as_chunks_mut::<NG_OMEGA>().0.iter_mut().zip(start..) {
                     let x = element(e);
-                    slot[0] = center_lifted_i64(x.a as i64, p as i64);
-                    slot[1] = center_lifted_i64(x.b as i64, p as i64);
+                    slot[0] = center_lifted_i64(x.a as i64, t as i64);
+                    slot[1] = center_lifted_i64(x.b as i64, t as i64);
                 }
             });
     }
 }
 
-/// A round's summed sketch, for decoding. Clients don't build one: each
-/// encodes its single element, and summing the encodings, as KAHE does, gives
-/// the sketch of the union.
+/// A sum of encodings, for decoding. Clients don't build one: each encodes its
+/// single element, and summing the encodings, as KAHE does, gives the encoding
+/// of the union.
 #[derive(Clone, Debug, PartialEq)]
 struct NgEncoding<'a> {
     params: &'a Ng,
     /// `k[j − 1] = Σ_i r_i^j`, `j ∈ [1, capacity]`.
     k: Vec<F2>,
-    /// `V[ℓ][j] = Σ_i x_{i,ℓ} · r_i^j`, `j ∈ [0, C)`, one row of `C` per
-    /// payload element `ℓ`, as the summed plaintext holds them: coordinates
-    /// in turn, centered mod `t`.
+    /// `V[s][j] = Σ_i x_{i,s} · r_i^j`, `j ∈ [0, C)`, one row of `C` per
+    /// coordinate `s`, as the summed plaintext holds them: the coordinates of
+    /// `F` in turn, centered mod `t`.
     v: &'a [i64],
 }
 
@@ -893,7 +888,7 @@ pub enum NgError {
     /// two contributors drew the same key, which happens with probability at
     /// most `C²/t^ω`, below `2^-EPS_MSE`.
     NotSplit,
-    /// A payload column the solve did not use disagrees with the recovered
+    /// A column of `V` the solve did not use disagrees with the recovered
     /// solution.
     CheckFailed,
 }
@@ -902,8 +897,8 @@ impl<'a> NgEncoding<'a> {
     /// Recover `(r_i, x_i)` for every contributor, sorted by `r_i`, with `x_i`
     /// the coordinates of its elements of `F` in `[0, t)`.
     fn decode_with_keys(&self) -> Result<Vec<(F2, Vec<u64>)>, NgError> {
-        let p = self.params.p;
-        let ext = Ext::new(p);
+        let t = PLAINTEXT_MODULUS;
+        let ext = Ext::new(t);
         let f = ext.f;
         let c = self.params.capacity;
 
@@ -919,7 +914,7 @@ impl<'a> NgEncoding<'a> {
                 *acc = ext.mul_acc(*acc, e[m - i], self.k[i - 1]);
             }
             let sum = ext.sub(ext.reduce_acc(odd), ext.reduce_acc(even));
-            e[m] = ext.scale(sum, f.inv(m as u64 % p));
+            e[m] = ext.scale(sum, f.inv(m as u64 % t));
         }
         // The number of contributors. Since `e_m = 0` for every `m > ρ̂`, the
         // power sums are exactly those of the roots of `Λ` once it splits, so
@@ -944,7 +939,7 @@ impl<'a> NgEncoding<'a> {
         }
 
         // Lagrange duals: b_i = Λ/(X − r_i) by synthetic division, scaled by
-        // 1/Λ'(r_i) = 1/b_i(r_i). Then x_{i,ℓ} = Σ_m b_{i,m}·V[ℓ][m].
+        // 1/Λ'(r_i) = 1/b_i(r_i). Then x_{i,s} = Σ_m b_{i,m}·V[s][m].
         let dual: Vec<Vec<F2>> = r
             .par_iter()
             .map(|&ri| {
@@ -976,7 +971,7 @@ impl<'a> NgEncoding<'a> {
         let d_a = plane(&|x| x.a);
         let d_b = plane(&|x| x.b);
         let d_s = plane(&|x| f.add(x.a, x.b));
-        let xs: Vec<Vec<F2>> = (0..self.params.payload_elements())
+        let xs: Vec<Vec<F2>> = (0..self.params.xi())
             .into_par_iter()
             .map(|l| {
                 let w: Vec<F2> = (0..rho_hat).map(|j| self.cell(l * c + j)).collect();
@@ -995,7 +990,7 @@ impl<'a> NgEncoding<'a> {
             })
             .collect();
 
-        // Unused payload columns must match the recovered payloads. The power
+        // Unused columns of V must match the recovered elements. The power
         // ladder depends only on the keys, so it is built once here rather
         // than per element. At full capacity there are no unused columns.
         let start = if rho_hat < c {
@@ -1037,15 +1032,15 @@ impl<'a> NgEncoding<'a> {
     /// The sum of encodings `sum`, centered mod `t`.
     fn from_sum(params: &'a Ng, sum: &'a [i64]) -> Self {
         debug_assert_eq!(sum.len(), params.scalars());
-        let p = params.p;
+        let t = PLAINTEXT_MODULUS;
         let c = params.capacity;
         let k = sum[..NG_OMEGA * c]
             .as_chunks::<NG_OMEGA>()
             .0
             .iter()
             .map(|s| F2 {
-                a: lift_centered_i64(s[0], p as i64) as u64,
-                b: lift_centered_i64(s[1], p as i64) as u64,
+                a: lift_centered_i64(s[0], t as i64) as u64,
+                b: lift_centered_i64(s[1], t as i64) as u64,
             })
             .collect();
         Self {
@@ -1055,12 +1050,12 @@ impl<'a> NgEncoding<'a> {
         }
     }
 
-    /// `V[ℓ][j]` for `idx = ℓ·C + j`, as an element of `F`.
+    /// `V[s][j]` for `idx = s·C + j`, as an element of `F`.
     fn cell(&self, idx: usize) -> F2 {
-        let p = self.params.p;
+        let t = PLAINTEXT_MODULUS;
         F2 {
-            a: lift_centered_i64(self.v[NG_OMEGA * idx], p as i64) as u64,
-            b: lift_centered_i64(self.v[NG_OMEGA * idx + 1], p as i64) as u64,
+            a: lift_centered_i64(self.v[NG_OMEGA * idx], t as i64) as u64,
+            b: lift_centered_i64(self.v[NG_OMEGA * idx + 1], t as i64) as u64,
         }
     }
 }
@@ -1070,9 +1065,9 @@ impl MultisetEncoding for Ng {
         self.element_bytes
     }
 
-    /// `C` power sums and `C·ξ_F` payload cells, `ω` scalars each.
+    /// `C` power sums and `C·ξ` values, `ω` scalars each.
     fn scalars(&self) -> usize {
-        NG_OMEGA * self.capacity * (1 + self.payload_elements())
+        NG_OMEGA * self.capacity * (1 + self.xi())
     }
 
     fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], out: &mut [i64]) {
@@ -1082,7 +1077,7 @@ impl MultisetEncoding for Ng {
             "element length must match params.element_bytes",
         );
         let symbols = chunking::pack(element, BITS_PER_CHUNK, self.element_symbols());
-        let ext = Ext::new(self.p);
+        let ext = Ext::new(PLAINTEXT_MODULUS);
         let r = loop {
             let r = ext.random(rng);
             if !r.is_zero() {
@@ -1339,7 +1334,7 @@ mod tests {
         acc
     }
 
-    fn sketch_of<R: Rng>(pp: &Ng, rng: &mut R, elements: &[Vec<u8>]) -> Vec<i64> {
+    fn sum_of<R: Rng>(pp: &Ng, rng: &mut R, elements: &[Vec<u8>]) -> Vec<i64> {
         let mut encodings = vec![vec![0i64; pp.scalars()]];
         for e in elements {
             let mut out = vec![0i64; pp.scalars()];
@@ -1349,9 +1344,9 @@ mod tests {
         sum(&encodings)
     }
 
-    fn with_key(pp: &Ng, payload: &[u64], r: F2) -> Vec<i64> {
+    fn with_key(pp: &Ng, symbols: &[u64], r: F2) -> Vec<i64> {
         let mut out = vec![0i64; pp.scalars()];
-        pp.encode_with_key_into(payload, r, &mut out);
+        pp.encode_with_key_into(symbols, r, &mut out);
         out
     }
 
@@ -1367,7 +1362,7 @@ mod tests {
         let pp = Ng::new(cap, 34);
         let want = elements(cap, 34);
         assert_eq!(
-            pp.decode(&sketch_of(&pp, &mut rng, &want)).map(sorted),
+            pp.decode(&sum_of(&pp, &mut rng, &want)).map(sorted),
             Ok(sorted(want))
         );
     }
@@ -1377,7 +1372,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([0u8; 32]);
         let pp = Ng::new(4, 1);
         assert_eq!(
-            pp.decode(&sketch_of(&pp, &mut rng, &[vec![42]])),
+            pp.decode(&sum_of(&pp, &mut rng, &[vec![42]])),
             Ok(vec![vec![42]])
         );
     }
@@ -1388,7 +1383,7 @@ mod tests {
         let pp = Ng::new(8, 2);
         let want = elements(8, 2);
         assert_eq!(
-            pp.decode(&sketch_of(&pp, &mut rng, &want)).map(sorted),
+            pp.decode(&sum_of(&pp, &mut rng, &want)).map(sorted),
             Ok(sorted(want))
         );
     }
@@ -1402,7 +1397,7 @@ mod tests {
         let pp = Ng::new(cap, 37);
         let want = elements(cap, 37);
         assert_eq!(
-            pp.decode(&sketch_of(&pp, &mut rng, &want)).map(sorted),
+            pp.decode(&sum_of(&pp, &mut rng, &want)).map(sorted),
             Ok(sorted(want))
         );
     }
@@ -1413,7 +1408,7 @@ mod tests {
         let pp = Ng::new(8, 8);
         let mut empty = vec![0i64; pp.scalars()];
         pp.encode_empty_into(&mut empty);
-        let one = sketch_of(&pp, &mut rng, &[vec![5; 8]]);
+        let one = sum_of(&pp, &mut rng, &[vec![5; 8]]);
         assert_eq!(pp.decode(&sum(&[one, empty.clone()])), Ok(vec![vec![5; 8]]));
         assert_eq!(pp.decode(&empty), Ok(vec![]));
     }
@@ -1424,7 +1419,7 @@ mod tests {
     fn encoded_scalars_are_centered() {
         let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
         let pp = Ng::new(16, 12);
-        let half = (pp.p / 2) as i64;
+        let half = (PLAINTEXT_MODULUS / 2) as i64;
         for e in elements(16, 12) {
             let mut out = vec![0i64; pp.scalars()];
             pp.encode_into(&mut rng, &e, &mut out);
@@ -1432,23 +1427,29 @@ mod tests {
         }
     }
 
-    /// The encoding of a known key holds `r^j` and `x_ℓ·r^j` in the layout
-    /// decoding reads, including the zero padding of an odd payload.
+    /// The encoding of a known key holds `r^j` and `x_s·r^j` in the layout
+    /// decoding reads, including the zero padding of an odd number of symbols.
     #[test]
     fn encoding_layout() {
         let pp = Ng::new(5, 12);
         assert_eq!(pp.element_symbols(), 3);
-        let ext = Ext::new(pp.p);
+        let ext = Ext::new(PLAINTEXT_MODULUS);
         let r = F2 { a: 12345, b: 678 };
-        let encoding = with_key(&pp, &[7, pp.p - 2, 9], r);
-        let sk = NgEncoding::from_sum(&pp, &encoding);
+        let scalars = with_key(&pp, &[7, PLAINTEXT_MODULUS - 2, 9], r);
+        let encoding = NgEncoding::from_sum(&pp, &scalars);
         let c = pp.capacity;
         let pow = |j: usize| (0..j).fold(F2::ONE, |acc, _| ext.mul(acc, r));
-        let xs = [F2 { a: 7, b: pp.p - 2 }, F2 { a: 9, b: 0 }];
+        let xs = [
+            F2 {
+                a: 7,
+                b: PLAINTEXT_MODULUS - 2,
+            },
+            F2 { a: 9, b: 0 },
+        ];
         for j in 0..c {
-            assert_eq!(sk.k[j], pow(j + 1), "k[{j}]");
+            assert_eq!(encoding.k[j], pow(j + 1), "k[{j}]");
             for (l, &x) in xs.iter().enumerate() {
-                assert_eq!(sk.cell(l * c + j), ext.mul(x, pow(j)), "v[{l}][{j}]");
+                assert_eq!(encoding.cell(l * c + j), ext.mul(x, pow(j)), "v[{l}][{j}]");
             }
         }
     }
@@ -1460,12 +1461,12 @@ mod tests {
     fn overflowing_capacity_is_detected() {
         let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
         let pp = Ng::new(16, 1);
-        let sum = sketch_of(&pp, &mut rng, &elements(20, 1));
+        let sum = sum_of(&pp, &mut rng, &elements(20, 1));
         assert_eq!(pp.decode(&sum), err(NgError::NotSplit));
     }
 
     /// The number of contributors comes from the power sums alone, for every
-    /// count from an empty sketch to full capacity.
+    /// count from an empty sum to full capacity.
     #[test]
     fn contributor_count_from_power_sums() {
         let mut rng = ChaCha20Rng::from_seed([12u8; 32]);
@@ -1473,14 +1474,14 @@ mod tests {
         let pp = Ng::new(cap, 8);
         for k in [0usize, 1, 2, cap - 1, cap] {
             let want = elements(k, 8);
-            let got = pp.decode(&sketch_of(&pp, &mut rng, &want)).map(sorted);
+            let got = pp.decode(&sum_of(&pp, &mut rng, &want)).map(sorted);
             assert_eq!(got, Ok(sorted(want)), "k = {k}");
         }
     }
 
-    /// Without contributors, every payload cell must be zero.
+    /// Without contributors, every value must be zero.
     #[test]
-    fn payload_without_contributors_is_detected() {
+    fn values_without_contributors_are_detected() {
         let pp = Ng::new(8, 8);
         let mut sum = vec![0i64; pp.scalars()];
         sum[NG_OMEGA * pp.capacity + NG_OMEGA * 3] = 5;
@@ -1502,12 +1503,12 @@ mod tests {
     }
 
     /// Below capacity, a contribution that is not a Vandermonde row disagrees
-    /// with the payload columns the solve does not use.
+    /// with the columns of `V` the solve does not use.
     #[test]
     fn malformed_contribution_is_detected() {
         let mut rng = ChaCha20Rng::from_seed([13u8; 32]);
         let pp = Ng::new(8, 1);
-        let mut sum = sketch_of(&pp, &mut rng, &elements(3, 1));
+        let mut sum = sum_of(&pp, &mut rng, &elements(3, 1));
         let x = &mut sum[NG_OMEGA * pp.capacity + NG_OMEGA * 2];
         *x = center_i64(*x + 7, PLAINTEXT_MODULUS as i64);
         assert_eq!(pp.decode(&sum), err(NgError::CheckFailed));

@@ -333,7 +333,7 @@ pub(crate) fn setup_one_poly<R: CryptoRng + Rng>(rng: &mut R, n_servers: usize) 
 mod tests {
     use super::*;
     use crate::mse::EPS_MSE;
-    use crate::ng::{Ng, NG_OMEGA};
+    use crate::ng::Ng;
     use crate::reference_params::{int, reference};
     use crate::rings::MU_MAX;
     use rand::SeedableRng;
@@ -435,7 +435,7 @@ mod tests {
         let frame = int(&r, "/setting/msg_bytes") as usize;
         let ng = Ng::new(RHO_MAX as usize, element_bytes(frame));
         let xi = int(&r, "/kahe/mse/xi") as usize;
-        assert_eq!(ng.element_symbols().div_ceil(NG_OMEGA), xi);
+        assert_eq!(ng.xi(), xi);
     }
 
     #[test]

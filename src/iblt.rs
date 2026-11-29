@@ -1,11 +1,11 @@
-//! Additive Multi-Set Encoding
+//! The IBLT multiset encoding.
 //!
 //! ```text
-//!   r ← Z_{t^L}                            (per-element randomness)
-//!   r_ℓ := (r / t^ℓ) mod t                 (ℓ ∈ [L])
+//!   r ← Z_{t^ω}                            (per-element key)
+//!   r_k := (r / t^k) mod t                 (k ∈ [ω])
 //!   for i ∈ [θ]:
 //!     j := AES-128_{prf_key}(i ‖ r) mod δ
-//!     C[i,j] += 1; K_ℓ[i,j] += r_ℓ
+//!     C[i,j] += 1; K_k[i,j] += r_k
 //!     V_s[i,j] += x_s                      (s ∈ [ξ])
 //! ```
 
@@ -19,18 +19,18 @@ use crate::iblt_shape::iblt_shape;
 use crate::mse::{MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
 use crate::rings::{center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
 
-/// Number of base-`t` limbs for `r`: fixed at 2. `r ∈ Z_{t^2}`.
-pub const K_LIMBS: usize = 2;
+/// The key length `ω`: a key `r ∈ Z_{t^ω}` has `ω` base-`t` limbs.
+pub const IBLT_OMEGA: usize = 2;
 // AES-128 takes the encoding's whole key as its key.
 const _: () = assert!(KEY_BYTES == 16);
 /// Bytes of the AES block that carry the row index; `r` takes the rest.
 const ROW_BYTES: usize = 4;
-/// `t^K_LIMBS`, the size of the randomness space. `t^2 ≈ 2^68`, so u128.
+/// `t^ω`, the number of keys. `t^2 ≈ 2^68`, so u128.
 const R_SPACE: u128 = {
     let t = PLAINTEXT_MODULUS as u128;
     let mut p: u128 = 1;
     let mut i = 0;
-    while i < K_LIMBS {
+    while i < IBLT_OMEGA {
         p *= t;
         i += 1;
     }
@@ -127,10 +127,10 @@ impl Iblt {
             self.element_bytes,
             "element length must match params.element_bytes",
         );
-        debug_assert!(r < R_SPACE, "r must be in [0, t^K_LIMBS)");
+        debug_assert!(r < R_SPACE, "r must be in [0, t^ω)");
         debug_assert_eq!(out.len(), self.scalars());
         let t = PLAINTEXT_MODULUS as u128;
-        let mut limbs = [0i64; K_LIMBS];
+        let mut limbs = [0i64; IBLT_OMEGA];
         let mut acc = r;
         for limb in limbs.iter_mut() {
             *limb = center_lifted_i64((acc % t) as i64, PLAINTEXT_MODULUS as i64);
@@ -146,7 +146,7 @@ impl Iblt {
                 out[(1 + ell) * cells + idx] = limb;
             }
             for (s, &x) in symbols.iter().enumerate() {
-                out[(1 + K_LIMBS + s) * cells + idx] =
+                out[(1 + IBLT_OMEGA + s) * cells + idx] =
                     center_lifted_i64(x as i64, PLAINTEXT_MODULUS as i64);
             }
         }
@@ -158,11 +158,11 @@ impl Iblt {
         let cells = self.cells();
         let n_symbols = self.element_symbols();
         let (c, rest) = table.split_at_mut(cells);
-        let (k, v) = rest.split_at_mut(K_LIMBS * cells);
+        let (k, v) = rest.split_at_mut(IBLT_OMEGA * cells);
 
         let mut queue: Vec<usize> = (0..cells).filter(|&idx| c[idx] == 1).collect();
         let mut emitted: Vec<Vec<u64>> = Vec::new();
-        let mut limbs = [0u64; K_LIMBS];
+        let mut limbs = [0u64; IBLT_OMEGA];
         let mut x = vec![0u64; n_symbols];
         let t = PLAINTEXT_MODULUS as u128;
         let cipher = prf_cipher(&self.prf_key);
@@ -227,10 +227,10 @@ impl MultisetEncoding for Iblt {
         self.element_bytes
     }
 
-    /// `(1 + K_LIMBS + ξ)` scalars per cell: C, K_0…K_{L-1}, V_0…V_{ξ-1}, each
+    /// `(1 + ω + ξ)` scalars per cell: C, K_0…K_{ω-1}, V_0…V_{ξ-1}, each
     /// a block of `θ·δ` cells, row-major.
     fn scalars(&self) -> usize {
-        (1 + K_LIMBS + self.element_symbols()) * self.cells()
+        (1 + IBLT_OMEGA + self.element_symbols()) * self.cells()
     }
 
     fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], out: &mut [i64]) {
@@ -377,7 +377,7 @@ mod tests {
         let cells = pp.cells();
         let cipher = prf_cipher(&pp.prf_key);
         let t = PLAINTEXT_MODULUS as i64;
-        let limbs = (0..K_LIMBS).map(|k| (r / (t as u128).pow(k as u32) % t as u128) as u64);
+        let limbs = (0..IBLT_OMEGA).map(|k| (r / (t as u128).pow(k as u32) % t as u128) as u64);
         let symbols = chunking::pack(&element, BITS_PER_CHUNK, 2);
         let want: Vec<i64> = limbs
             .chain(symbols)
@@ -428,7 +428,7 @@ mod tests {
         let pp = params_for(4, 8, 43);
         // symbol 0 is zero, so adding 2^34 gives 2^34 < t
         let honest = sum_of(&pp, &mut rng, &[vec![0, 0, 0, 0, 0, 6, 7, 8]]);
-        let first = 1 + K_LIMBS;
+        let first = 1 + IBLT_OMEGA;
         let mut wide = honest.clone();
         shift(&pp, &mut wide, first, 1 << BITS_PER_CHUNK);
         assert_eq!(pp.decode(&wide), Err(MseError::NotAnElement));
