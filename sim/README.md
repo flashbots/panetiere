@@ -38,10 +38,10 @@ the second round on that is one round. The bulletin keeps every round's posts,
 so its memory grows from round to round.
 
 ```bash
-sim/analyze.py target/sim/results.jsonl                          # table per round
-sim/analyze.py target/sim/results.jsonl --html target/sim/timeline.html
+sim/analyze.sh target/sim/results.jsonl                          # table per round
+sim/analyze.sh target/sim/results.jsonl --html target/sim/timeline.html
 sim/sweep.sh SIM_CLIENTS=8,16,32 SIM_MESSAGE_BYTES=1024,16384     # every combination
-sim/analyze.py target/sim/sweep.jsonl --csv                      # one row per round
+sim/analyze.sh target/sim/sweep.jsonl --csv                      # one row per round
 ```
 
 The table gives, for each step: count, median and slowest time, the slowest
@@ -49,7 +49,7 @@ node, bytes, throughput and cores used, and for each role the share of the
 round it spent busy, and each role's CPU time and peak memory. The HTML page draws every node's spans on one timeline,
 so idle time and the critical path are visible at a glance.
 
-Needs Docker with Compose. The containers need `NET_ADMIN`, and the host needs
+Needs Docker with Compose, and `jq` for `analyze.sh`. The containers need `NET_ADMIN`, and the host needs
 the `ifb` and `sch_netem` kernel modules for download shaping.
 
 ## Roles

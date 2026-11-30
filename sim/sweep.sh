@@ -6,7 +6,7 @@
 #   sim/sweep.sh CLIENT_UP=5mbit,20mbit,100mbit
 #   SIM_ROUNDS=2 sim/sweep.sh SIM_CLIENTS=8,16,32 SIM_SERVERS=4,8 SIM_MESSAGE_BYTES=1024,16384
 #
-# then: sim/analyze.py target/sim/sweep.jsonl --csv
+# then: sim/analyze.sh target/sim/sweep.jsonl --csv
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

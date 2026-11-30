@@ -3,7 +3,7 @@
 # clients and a recipient, each in its own container with its own shaped link,
 # then a coordinator that drives the rounds. one json line per round is written
 # to $SIM_RESULTS (target/sim/results.jsonl by default); read it with
-# sim/analyze.py.
+# sim/analyze.sh.
 #
 # every setting is an environment variable, for example:
 #   SIM_SERVERS=5 SIM_CLIENTS=20 SIM_MESSAGES=10 CLIENT_UP=10mbit sim/run.sh
