@@ -48,7 +48,7 @@ which is what makes the round work. Panetière owns its ring parameters and thin
 semantic types in `src/rings.rs`; `negacyclic-rings` provides the arithmetic.
 The layers above are, bottom-up, the schemes (`kahe`, `sss`, `cs`, `pke`), the round
 drivers under `protocol::`, and the payload encodings a caller picks between
-(`channel`, `mse`, `prony`), which all produce and consume
+(`channel`, `iblt`, `ng`), which all produce and consume
 `Vec<KahePoly>`. Only `protocol`, `bulletin`, `channel` and `pke` are public;
 the schemes underneath are internal.
 
@@ -61,7 +61,7 @@ the schemes underneath are internal.
 | `bulletin` | published entry types and their byte encodings |
 | `protocol::*` | the round drivers, verifier, recipient policy |
 | `channel` | recommended payload layer: sizes either encoding for up to $C$ messages of $n$ bytes |
-| `mse` / `prony` | the two multiset encodings (peeling; MDS sketch) |
+| `iblt` / `ng` | the two multiset encodings (IBLT with peeling; Newton–Girard, MDS) |
 
 ## Ingress
 
@@ -149,8 +149,10 @@ extra 34-bit symbols per element.
 `prony_for_messages` / `prony_for_symbols` the Vandermonde
 sketch. The sketch is \~3× smaller per client, hence \~3× less ciphertext to move;
 recovery is all-or-nothing for both. The sketch also needs a
-prime plaintext modulus, which `protocol_params` handles by selecting
-`PRONY_PRIME` for that variant.
+prime plaintext modulus $t$; both variants use the same prime,
+`PLAINTEXT_MODULUS`. The sketch's keys and payload are elements of
+$F_{t^2} = F_t[Z]/(Z^2 - 3)$, two plaintext slots each, so two of $C$ keys
+collide with probability at most $C^2/t^2$ (about $2^{-51.5}$ at $C = 300$).
 
 ### Client
 
@@ -240,11 +242,27 @@ remain; everything else fails the round. A rejected round comes back as
 than "no output". `RecipientError::BelowShareThreshold` is expected early in a
 round and is worth demoting to trace level.
 
-On the payload side, an over-subscribed structure surfaces as
-`ChannelError::PeelStalled` or `ChannelError::SketchFailed(PronyError::{CapacityExceeded,
-NotSplit, CheckFailed})` — never as a successfully decoded empty round. A
+On the payload side, an over-subscribed peeling table surfaces as
+`ChannelError::PeelStalled`. The sketch is the paper's Newton–Girard
+encoding, which only guarantees a correct decoding for at most $C$ elements
+from honest clients, and its decoder does not detect every round outside that:
+
+- More contributors than the capacity make `Λ` fail to split, which surfaces
+  as `ChannelError::SketchFailed(NgError::NotSplit)`. With honest
+  contributors, `Λ` still splits with probability about 1/C!, and the round
+  then decodes to garbage.
+- A malicious client can change payload cells, and the round then decodes to
+  garbled messages. Below capacity, the payload columns the solve did not use
+  usually catch this as `NgError::CheckFailed`. In a full round, with
+  exactly $C$ contributors, there are no such columns, so nothing does, and a
+  malicious client can add elements to make a round full.
+- Malicious contributions can also cancel each other out and look like an
+  empty round.
+
+Detecting every incorrect decoding would need a check above the encoding, such
+as a tag on each element, which is not part of the construction. A
 peeling table that is not an honest sum comes back as
-`ChannelError::MalformedEncoding(MseError::{OverCapacity, KeyMismatch})`: the
+`ChannelError::MalformedEncoding(IbltError::{OverCapacity, KeyMismatch})`: the
 decoder checks, as the paper's does, that each peeled key hashes to the cell it
 was read from and stops after `capacity` elements, so a forged contribution
 costs the recipient at most `capacity` peels.
@@ -259,8 +277,8 @@ validated and rejected by value: `PackedOpening::from_bytes` and
 distinctness, and the verifier rejects an out-of-range or duplicated
 `ServerId` before using it. The `assert!`s that remain are on locally
 supplied arguments — parameter constructors (`ShamirParams::new`,
-`MseParams::new`, `PronyParams::new`) and payload arity in
-`MseEncoding::insert` / `PronyEncoding::insert_with_z` — where a violation is a
+`IbltParams::new`, `NgParams::new`) and payload arity in
+`IbltEncoding::insert` / `NgEncoding::encode` — where a violation is a
 caller bug, not an attack. Range checks on the ring bridges are `debug_assert!`,
 so they only run in the debug test profile.
 

@@ -1,21 +1,22 @@
-//! Prony sketch (`src/prony.rs`) carried through the Panetière protocol,
-//! mirroring `tests/mse_e2e.rs`.
+//! The NG encoding (`src/ng.rs`) carried through the Panetière protocol,
+//! mirroring `iblt_e2e.rs`.
 //!
-//! The only protocol-level change against the MSE flow is the plaintext
-//! modulus: `t = PRONY_PRIME = 2^36 − 5` instead of `T_MODULUS_DEFAULT = 2^36`,
-//! passed through `ProtocolParams::setup_with_kahe_dims_full`. Everything else
-//! — KAHE, Shamir, CS, the verifier's per-poly sum — is untouched, which is the
-//! point: the sketch is just another additively homomorphic plaintext.
+//! The protocol is set up as for the IBLT, with the same plaintext modulus
+//! `PLAINTEXT_MODULUS`, passed through
+//! `ProtocolParams::setup_with_kahe_dims_full`. KAHE, Shamir, CS and the
+//! verifier's per-poly sum are untouched, which is the point: the sketch is
+//! just another additively homomorphic plaintext.
 
 use crate::cs::Commitment;
 use crate::kahe::{SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
+use crate::ng::{NgEncoding, NgParams};
 use crate::pke;
-use crate::prony::{PronyParams, PronySketch, PRONY_PRIME};
 use crate::protocol::client::run_client_round;
 use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox};
 use crate::protocol::verify::aggregate_and_decrypt_unverified;
 use crate::protocol::ProtocolParams;
 use crate::protocol::{ClientId, ServerId, SessionId};
+use crate::rings::PLAINTEXT_MODULUS;
 use crate::KahePoly;
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -36,7 +37,7 @@ fn round_trip(
         1,
         SIGMA_S_DEFAULT,
         SIGMA_E_DEFAULT,
-        PRONY_PRIME,
+        PLAINTEXT_MODULUS,
     );
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
@@ -93,27 +94,23 @@ fn round_trip(
 }
 
 #[test]
-fn prony_recovers_through_panetiere() {
+fn ng_recovers_through_panetiere() {
     let mut rng = ChaCha20Rng::from_seed([0xFEu8; 32]);
     let n_clients = 6;
-    let params = PronyParams::new(n_clients, 2);
+    let params = NgParams::new(n_clients, 2);
 
     let messages: Vec<Vec<i64>> = (0..n_clients)
         .map(|i| vec![1000 + i as i64, (i as i64 + 1) << 27])
         .collect();
     let client_polys: Vec<Vec<KahePoly>> = messages
         .iter()
-        .map(|m| {
-            let mut sk = PronySketch::new(params.clone());
-            sk.insert(&mut rng, m);
-            sk.pack()
-        })
+        .map(|m| NgEncoding::encode(&params, &mut rng, m))
         .collect();
 
     let recovered = round_trip(&mut rng, 3, &client_polys);
-    let mut got = PronySketch::unpack(&params, &recovered)
+    let mut got = NgEncoding::unpack(&params, &recovered)
         .decode()
-        .expect("prony decode");
+        .expect("NG decode");
     let mut want = messages;
     got.sort();
     want.sort();
@@ -127,23 +124,19 @@ fn prony_recovers_through_panetiere() {
 fn cover_clients_do_not_consume_capacity() {
     let mut rng = ChaCha20Rng::from_seed([0x5Au8; 32]);
     let (n_active, n_cover) = (4, 8);
-    let params = PronyParams::new(n_active, 1);
+    let params = NgParams::new(n_active, 1);
 
     let elements: Vec<i64> = (0..n_active).map(|i| 7 * i as i64 + 3).collect();
     let mut client_polys: Vec<Vec<KahePoly>> = elements
         .iter()
-        .map(|&x| {
-            let mut sk = PronySketch::new(params.clone());
-            sk.insert(&mut rng, &[x]);
-            sk.pack()
-        })
+        .map(|&x| NgEncoding::encode(&params, &mut rng, &[x]))
         .collect();
-    client_polys.extend((0..n_cover).map(|_| PronySketch::cover(&params)));
+    client_polys.extend((0..n_cover).map(|_| NgEncoding::cover(&params)));
 
     let recovered = round_trip(&mut rng, 3, &client_polys);
-    let mut got: Vec<i64> = PronySketch::unpack(&params, &recovered)
+    let mut got: Vec<i64> = NgEncoding::unpack(&params, &recovered)
         .decode()
-        .expect("prony decode")
+        .expect("NG decode")
         .into_iter()
         .map(|t| t[0])
         .collect();
