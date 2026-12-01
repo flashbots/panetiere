@@ -638,12 +638,18 @@ mod tests {
     #[test]
     fn fresh_key_is_a_gaussian_poly() {
         let mut rng = ChaCha20Rng::from_seed([44u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = Kahe::setup_with_dims(
+            &mut rng,
+            1,
+            SIGMA_S_DEFAULT,
+            SIGMA_E_DEFAULT,
+            PLAINTEXT_MODULUS,
+        );
         let keys: Vec<KaheKey> = (0..32).map(|_| Kahe::gen(&mut rng, &pp)).collect();
         let mut coeffs = Vec::new();
         for k in &keys {
             let mut p = *k.inner();
-            p.normalize();
+            p.center();
             coeffs.extend_from_slice(p.coeffs());
         }
         assert_gaussian(&coeffs, pp.sigma_s, 0.1);
@@ -656,7 +662,7 @@ mod tests {
         let mut noise = Vec::new();
         for poly in unmasked {
             let mut p = *poly;
-            p.normalize();
+            p.center();
             for &x in p.coeffs() {
                 assert_eq!(x % t, 0, "not a multiple of t");
                 noise.push(x / t);
@@ -675,7 +681,7 @@ mod tests {
             16,
             SIGMA_S_DEFAULT,
             SIGMA_E_DEFAULT,
-            T_MODULUS_DEFAULT,
+            PLAINTEXT_MODULUS,
         );
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
@@ -684,7 +690,7 @@ mod tests {
         let c = Kahe::enc(&mut rng, &pp, &k, &m);
         for i in 0..pp.mu_kahe {
             let mut masked = c[i] - m[i];
-            masked.normalize();
+            masked.center();
             let far = masked
                 .coeffs()
                 .iter()
@@ -709,7 +715,13 @@ mod tests {
     #[test]
     fn encryption_noise_is_fresh() {
         let mut rng = ChaCha20Rng::from_seed([47u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = Kahe::setup_with_dims(
+            &mut rng,
+            1,
+            SIGMA_S_DEFAULT,
+            SIGMA_E_DEFAULT,
+            PLAINTEXT_MODULUS,
+        );
         let k = Kahe::gen(&mut rng, &pp);
         let m = vec![rand_message_poly(&mut rng, pp.t_modulus)];
         let first = Kahe::enc(&mut rng, &pp, &k, &m);

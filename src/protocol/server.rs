@@ -311,7 +311,7 @@ mod tests {
     #[test]
     fn opening_for_another_position_names_the_client() {
         let mut rng = ChaCha20Rng::from_seed([84u8; 32]);
-        let pp = ProtocolParams::setup(&mut rng, SERVERS);
+        let pp = setup_one_poly(&mut rng, SERVERS);
         let (canonical, commitments, inbox) = round(&mut rng, &pp.cs, 5);
 
         let mut wrong_server = ServerInbox {
@@ -339,7 +339,7 @@ mod tests {
     #[test]
     fn missing_client_is_named() {
         let mut rng = ChaCha20Rng::from_seed([85u8; 32]);
-        let pp = ProtocolParams::setup(&mut rng, SERVERS);
+        let pp = setup_one_poly(&mut rng, SERVERS);
         let (canonical, mut commitments, mut inbox) = round(&mut rng, &pp.cs, 4);
         let (cid, comm) = commitments.remove(2);
         assert_eq!(

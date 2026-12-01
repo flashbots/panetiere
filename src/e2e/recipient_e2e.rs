@@ -585,7 +585,7 @@ fn unseal_openings_matches_one_at_a_time() {
     use crate::protocol::server::unseal_openings;
 
     let mut rng = ChaCha20Rng::from_seed([19u8; 32]);
-    let pp = ProtocolParams::setup(&mut rng, 3);
+    let pp = setup_one_poly(&mut rng, 3);
     let keys: Vec<pke::PrivateKey> = (0..3)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();
