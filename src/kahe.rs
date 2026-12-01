@@ -638,13 +638,7 @@ mod tests {
     #[test]
     fn fresh_key_is_a_gaussian_poly() {
         let mut rng = ChaCha20Rng::from_seed([44u8; 32]);
-        let pp = Kahe::setup_with_dims(
-            &mut rng,
-            1,
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            PLAINTEXT_MODULUS,
-        );
+        let pp = one_poly(&mut rng);
         let keys: Vec<KaheKey> = (0..32).map(|_| Kahe::gen(&mut rng, &pp)).collect();
         let mut coeffs = Vec::new();
         for k in &keys {
@@ -715,13 +709,7 @@ mod tests {
     #[test]
     fn encryption_noise_is_fresh() {
         let mut rng = ChaCha20Rng::from_seed([47u8; 32]);
-        let pp = Kahe::setup_with_dims(
-            &mut rng,
-            1,
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            PLAINTEXT_MODULUS,
-        );
+        let pp = one_poly(&mut rng);
         let k = Kahe::gen(&mut rng, &pp);
         let m = vec![rand_message_poly(&mut rng, pp.t_modulus)];
         let first = Kahe::enc(&mut rng, &pp, &k, &m);
