@@ -51,7 +51,9 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: cargo llvm-cov --lcov --output-path lcov.info
+      # The ignored tests only check something under Valgrind (scripts/ct_check.py),
+      # but they also run without it, so their code counts as covered.
+      - run: cargo llvm-cov --lcov --output-path lcov.info -- --include-ignored
       - uses: codecov/codecov-action@v5
         with:
           files: lcov.info
@@ -73,15 +75,18 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
-  # The discrete Gaussian sampler must compile without branches on the sample,
-  # and what the compiler emits depends on the toolchain and the target.
-  dgauss-branches:
-    runs-on: ubuntu-latest
+  # The discrete Gaussian sampler must compile to constant-time code, and what
+  # the compiler emits depends on the toolchain and the target.
+  constant-time:
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
-      - run: rustup target add aarch64-unknown-linux-gnu
-      - run: python3 scripts/dgauss_branches.py
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - run: python3 scripts/ct_check.py
 
   params:
     runs-on: ubuntu-latest

@@ -12,10 +12,11 @@
 //! arithmetically. An AVX2 kernel is chosen at run time where the CPU has it, and
 //! a scalar kernel otherwise. The scalar kernel is written with masks, but Rust
 //! doesn't guarantee that the compiler keeps it free of branches, and what it
-//! does depends on the target (see [`opaque`]). `scripts/dgauss_branches.py`
-//! checks the compiled kernels for branches on the sample. The kernels,
-//! `count` and `with_signs` are never inlined, so that the checked code is the
-//! code that runs.
+//! does depends on the target (see [`opaque`]). `scripts/ct_check.py` checks the
+//! compiled code: the tests in `ct` under Valgrind, for branches and memory
+//! accesses that depend on the sample, and the kernels, `count` and `with_signs`
+//! for divisions. These functions are never inlined, so that the checked code is
+//! the code that runs.
 //!
 //! The kernels compare 192-bit numbers as words `(hi, mid, lo)`, using the
 //! table's three tiers:
