@@ -17,6 +17,9 @@
 #   2. Divisions: the functions in FUNCTIONS must not contain a division or a
 #      square root, whose time depends on the operands on many CPUs, and may
 #      only call each other or the functions in ALLOWED_CALLS.
+#      On aarch64, the linker may move a load or store into a stub that branches
+#      back (the workaround for Cortex-A53 erratum 843419, `e843419@...`); such a
+#      stub is checked as part of the function.
 #   3. Inlining: the functions in FUNCTIONS must be `#[inline(never)]` (LLVM's
 #      `noinline`). Otherwise the copy that runs may be inlined into its caller
 #      and optimized differently from the one checked.
@@ -56,6 +59,8 @@ DENY = {
 }
 # The compiler's division routines for integers wider than a register.
 DENY_CALLS = re.compile(r"__(u?(div|mod)|udivmod|divmod)[dt]i[34]")
+# Symbol prefix of the linker's stubs for Cortex-A53 erratum 843419.
+ERRATUM_STUB = "e843419@"
 # Valgrind's exit code when it reports errors, distinct from a failing test (101).
 # It takes precedence over the test's own exit code, so a test that is reported
 # and also fails counts as reported; its output, printed with the failure, shows
@@ -150,6 +155,23 @@ def call_target(mnemonic, operands, current, by_addr, got):
   return ""
 
 
+def check_stub(body, name, arch, by_addr, got):
+  """Checks a linker stub that the function `name` branches to: it may only
+  hold instructions that aren't denied and must end with a branch back into
+  `name`. Returns the problems."""
+  bad = []
+  for i, (mnemonic, operands) in enumerate(body):
+    if DENY[arch].match(mnemonic):
+      bad.append(f"{mnemonic} {operands} (in a linker stub)")
+    elif call_target(mnemonic, operands, name, by_addr, got) != "":
+      bad.append(f"{mnemonic} {operands} (a branch out of a linker stub)")
+    elif re.match(r"^(b|br|ret)\b", mnemonic) and i != len(body) - 1:
+      bad.append(f"{mnemonic} {operands} (a linker stub that continues after a branch)")
+  if not body or body[-1][0] != "b":
+    bad.append("a linker stub that doesn't end with a branch back into the function")
+  return bad
+
+
 def check_functions(exe, arch):
   """Checks the listed functions for divisions, calls and noinline; returns the
   failures."""
@@ -176,6 +198,9 @@ def check_functions(exe, arch):
         continue
       target = call_target(mnemonic, operands, name, by_addr, got)
       if target == "":
+        continue
+      if target is not None and target.startswith(ERRATUM_STUB) and target in funcs:
+        bad += check_stub(funcs[target]["body"], name, arch, by_addr, got)
         continue
       if target is None:
         bad.append(f"{mnemonic} {operands} (target unknown)")
