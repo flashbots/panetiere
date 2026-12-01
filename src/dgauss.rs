@@ -68,9 +68,14 @@ pub(crate) fn sample<R: CryptoRng + RngCore>(rng: &mut R, out: &mut [i64]) {
         let (samples, _) = bytes.as_chunks::<BYTES>();
         let mut u = Words::default();
         for (k, b) in samples.iter().enumerate() {
-            u.lo[k] = u64::from_le_bytes(b[0..8].try_into().unwrap());
-            u.mid[k] = u64::from_le_bytes(b[8..16].try_into().unwrap());
-            u.hi[k] = u64::from_le_bytes(b[16..24].try_into().unwrap());
+            let word = |i: usize| {
+                u64::from_le_bytes(
+                    b[8 * i..8 * i + 8]
+                        .try_into()
+                        .expect("8 bytes should convert to [u8; 8]"),
+                )
+            };
+            (u.lo[k], u.mid[k], u.hi[k]) = (word(0), word(1), word(2));
         }
         let mut signs = [0u8; LANES];
         for (s, b) in signs.iter_mut().zip(samples) {
