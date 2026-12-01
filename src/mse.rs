@@ -8,6 +8,7 @@
 
 use rand::Rng;
 
+use crate::crs::Seed;
 use crate::iblt::{Iblt, IbltError};
 use crate::ng::{Ng, NgError};
 use crate::rings::RHO_MAX;
@@ -38,6 +39,11 @@ pub(crate) trait MultisetEncoding {
     fn decode(&self, sum: &[i64]) -> Result<Vec<Vec<u8>>, MseError>;
 }
 
+/// The setup of a multiset encoding, the paper's `MSE.Setup`.
+pub(crate) trait MultisetEncodingSetup: MultisetEncoding + Sized {
+    fn setup(seed: &Seed, capacity: usize, element_bytes: usize) -> Self;
+}
+
 /// Why a sum of encodings could not be decoded.
 #[derive(Debug, PartialEq)]
 pub enum MseError {
@@ -60,6 +66,17 @@ pub enum Encoding {
     NewtonGirard,
 }
 
+impl Encoding {
+    /// The encoding's number in the derivation of the CRS (see
+    /// [`crate::crs`]): changing it changes the CRS.
+    pub(crate) fn code(self) -> u32 {
+        match self {
+            Encoding::Iblt => 0,
+            Encoding::NewtonGirard => 1,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Mse {
     Iblt(Iblt),
@@ -67,21 +84,21 @@ pub(crate) enum Mse {
 }
 
 impl Mse {
-    /// `encoding` for up to `capacity` elements of `element_bytes` bytes. The
-    /// IBLT takes `key` as its PRF key; NG has no key and ignores it.
-    pub(crate) fn new(
+    /// `encoding` for up to `capacity` elements of `element_bytes` bytes, set
+    /// up from `seed`. Only the IBLT has a part in the CRS; NG has none.
+    pub(crate) fn setup(
+        seed: &Seed,
         encoding: Encoding,
         capacity: usize,
         element_bytes: usize,
-        key: [u8; KEY_BYTES],
     ) -> Self {
         assert!(
             (1..=RHO_MAX as usize).contains(&capacity),
             "the capacity must be between 1 and RHO_MAX"
         );
         match encoding {
-            Encoding::Iblt => Self::Iblt(Iblt::new(capacity, element_bytes, key)),
-            Encoding::NewtonGirard => Self::Ng(Ng::new(capacity, element_bytes)),
+            Encoding::Iblt => Self::Iblt(Iblt::setup(seed, capacity, element_bytes)),
+            Encoding::NewtonGirard => Self::Ng(Ng::setup(seed, capacity, element_bytes)),
         }
     }
 }
@@ -130,17 +147,12 @@ mod tests {
     #[test]
     #[should_panic(expected = "between 1 and RHO_MAX")]
     fn capacity_above_rho_max_rejected() {
-        Mse::new(
-            Encoding::NewtonGirard,
-            RHO_MAX as usize + 1,
-            8,
-            [0; KEY_BYTES],
-        );
+        Mse::setup(&[0; 32], Encoding::NewtonGirard, RHO_MAX as usize + 1, 8);
     }
 
     #[test]
     #[should_panic(expected = "between 1 and RHO_MAX")]
     fn capacity_zero_rejected() {
-        Mse::new(Encoding::Iblt, 0, 8, [0; KEY_BYTES]);
+        Mse::setup(&[0; 32], Encoding::Iblt, 0, 8);
     }
 }

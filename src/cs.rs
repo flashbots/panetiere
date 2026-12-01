@@ -40,9 +40,10 @@
 
 use std::borrow::Borrow;
 
+use crate::crs::{derive, CrsExpander, Seed};
 use crate::hvc_stream::StreamingHvcDot;
 use crate::hvc_sum::sum_hvc_polys;
-use crate::rings::{center_i32, center_i64, RHO_MAX};
+use crate::rings::{center_i32, center_i64, uniform_hvc_poly, RHO_MAX};
 use crate::{pointwise_dot_cs, CsNTTPoly, CsPoly, CS_MODULUS, KAHE_MODULUS, N as POLY_N};
 use chipmunk_code::{HVCHash, HVCPoly, Tree, HVC_MODULUS, HVC_WIDTH, TWO_ZETA_PLUS_ONE};
 use negacyclic_rings::arithmetic;
@@ -91,9 +92,15 @@ pub struct LeafHash {
 }
 
 impl LeafHash {
-    fn init<R: Rng>(rng: &mut R, xi: usize) -> Self {
+    /// The hash for `ξ = xi` elements, from the vector commitment's seed. The
+    /// input `u` holds the `κ′ = HVC_WIDTH` digits of each element in turn, so
+    /// `g_i` multiplies digit `d` of element `k` for `i = k·κ′ + d`.
+    fn setup(seed: &Seed, xi: usize) -> Self {
+        let g: Vec<HVCPoly> = (0..xi * HVC_WIDTH)
+            .map(|i| uniform_hvc_poly(&mut CrsExpander::new(seed, b"g", i)))
+            .collect();
         LeafHash {
-            dot: StreamingHvcDot::init(rng, xi * HVC_WIDTH),
+            dot: StreamingHvcDot::new(&g),
         }
     }
 
@@ -343,28 +350,31 @@ impl HidingMerkleCommitment {
         }
     }
 
-    /// Inherent variant accepting `μ_cs` and `κ_cs` directly.
-    pub fn setup_with_dims<R: Rng>(
-        rng: &mut R,
-        num_servers: usize,
-        mu_cs: usize,
-        kappa_cs: usize,
-    ) -> CsParams {
+    /// Parameters for `num_servers` servers, with `μ_cs = mu_cs` and
+    /// `κ_cs = kappa_cs`, derived from `seed` (see [`crate::crs`]). As in the
+    /// paper, the hiding vector commitment consists of the leaf commitment and
+    /// the vector commitment, and each gets its own child of `seed`.
+    pub fn setup(seed: &Seed, num_servers: usize, mu_cs: usize, kappa_cs: usize) -> CsParams {
         assert!(mu_cs >= 1, "μ_cs must be ≥ 1");
         assert!(kappa_cs >= 1, "κ_cs must be ≥ 1");
         let (beta_cs, r_bound, beta_agg_hvc) = (BETA_CS, R_BOUND, beta_agg_hvc());
-        let a_ntt: Vec<CsNTTPoly> = (0..kappa_cs)
-            .map(|_| CsNTTPoly::from(&CsPoly::rand_poly(rng)))
-            .collect();
+        let (leaf, vcom) = (derive(seed, b"leaf"), derive(seed, b"vcom"));
+        let uniform = |label: &[u8], index: usize| {
+            let mut expander = CrsExpander::new(&leaf, label, index);
+            CsNTTPoly::from(&CsPoly::uniform(&mut expander))
+        };
+        let a_ntt: Vec<CsNTTPoly> = (0..kappa_cs).map(|j| uniform(b"a", j)).collect();
         let b_matrix_ntt: Vec<Vec<CsNTTPoly>> = (0..mu_cs)
-            .map(|_| {
+            .map(|k| {
                 (0..kappa_cs)
-                    .map(|_| CsNTTPoly::from(&CsPoly::rand_poly(rng)))
+                    .map(|j| uniform(b"b", k * kappa_cs + j))
                     .collect()
             })
             .collect();
-        let leaf_hash = LeafHash::init(rng, 1 + mu_cs);
-        let hasher = HVCHash::init(rng);
+        let leaf_hash = LeafHash::setup(&vcom, 1 + mu_cs);
+        let hasher = HVCHash::from_polys(core::array::from_fn(|i| {
+            uniform_hvc_poly(&mut CrsExpander::new(&vcom, b"h", i))
+        }));
         // Chipmunk tree is over the per-server leaf labels.
         let n_leaves = num_servers.next_power_of_two().max(2);
         CsParams {
@@ -1711,7 +1721,7 @@ mod tests {
     #[test]
     fn batched_fresh_check_accepts_honest_and_catches_one_bad_member() {
         let mut rng = ChaCha20Rng::from_seed([77u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, 1, 5);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, 1, 5);
         let position = 2;
         let rounds: Vec<(Commitment, Opening)> = (0..12)
             .map(|_| {
@@ -1817,7 +1827,7 @@ mod tests {
     fn commit_verify_mu_1() {
         let mut rng = ChaCha20Rng::from_seed([1u8; 32]);
         for n_servers in [1usize, 2, 3, 4, 7] {
-            let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, MU_CS, KAPPA_CS);
+            let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, MU_CS, KAPPA_CS);
             assert_eq!(pp.mu_cs, 1);
             let shares = rand_shares(&mut rng, n_servers, pp.mu_cs);
             let (comm, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
@@ -1835,7 +1845,7 @@ mod tests {
     fn commit_verify_mu_3() {
         let mut rng = ChaCha20Rng::from_seed([10u8; 32]);
         for n_servers in [1usize, 2, 3, 5, 7] {
-            let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, 3, 5);
+            let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, 3, 5);
             assert_eq!(pp.mu_cs, 3);
             assert_eq!(pp.xi(), 4);
             let shares = rand_shares(&mut rng, n_servers, pp.mu_cs);
@@ -1854,7 +1864,7 @@ mod tests {
     #[test]
     fn commit_verify_mu_4() {
         let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, 4, 5);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, 4, 5);
         assert_eq!(pp.xi(), 5);
         let shares = rand_shares(&mut rng, 4, 4);
         let (comm, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
@@ -1869,7 +1879,7 @@ mod tests {
     #[test]
     fn high_norm_r_rejected() {
         let mut rng = ChaCha20Rng::from_seed([2u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, MU_CS, KAPPA_CS);
         let shares = rand_shares(&mut rng, 4, pp.mu_cs);
         let (comm, mut openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         // A uniform CS poly has ‖·‖∞ ≈ q_cs/2 = 75206 ≫ r_bound = 36000.
@@ -1880,7 +1890,7 @@ mod tests {
     #[test]
     fn high_norm_hvc_digit_rejected() {
         let mut rng = ChaCha20Rng::from_seed([12u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, MU_CS, KAPPA_CS);
         let shares = rand_shares(&mut rng, 4, pp.mu_cs);
         let (comm, mut openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         assert!(HidingMerkleCommitment::verify(&pp, &comm, &openings[0]).is_some());
@@ -1894,7 +1904,7 @@ mod tests {
     #[test]
     fn fresh_verify_rejects_oversized_randomness() {
         let mut rng = ChaCha20Rng::from_seed([13u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, MU_CS, KAPPA_CS);
         let shares = rand_shares(&mut rng, 4, pp.mu_cs);
         let (comm, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         assert!(HidingMerkleCommitment::verify_fresh(
@@ -1953,7 +1963,7 @@ mod tests {
     #[test]
     fn wrong_share_digits_or_r_rejected() {
         let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, MU_CS, KAPPA_CS);
         let shares = rand_shares(&mut rng, 4, pp.mu_cs);
         let (comm, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         let mut digits = openings[0].clone();
@@ -1968,7 +1978,7 @@ mod tests {
     fn sum_homomorphism_mu_1() {
         let mut rng = ChaCha20Rng::from_seed([5u8; 32]);
         let n_servers = 4;
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, MU_CS, KAPPA_CS);
         let shares_a = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let shares_b = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let (comm_a, opens_a) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares_a);
@@ -1991,7 +2001,7 @@ mod tests {
     fn sum_openings_rejects_a_mismatched_set() {
         let mut rng = ChaCha20Rng::from_seed([9u8; 32]);
         let n_servers = 4;
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, MU_CS, KAPPA_CS);
         let shares_a = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let shares_b = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let (_, opens_a) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares_a);
@@ -2061,7 +2071,7 @@ mod tests {
             (pp.mu_cs, pp.kappa_cs + 1, n_servers),
             (pp.mu_cs, pp.kappa_cs, 2 * n_servers),
         ] {
-            let other = HidingMerkleCommitment::setup_with_dims(&mut rng, servers, mu_cs, kappa_cs);
+            let other = HidingMerkleCommitment::setup(&rng.gen(), servers, mu_cs, kappa_cs);
             let shares = rand_shares(&mut rng, servers, other.mu_cs);
             let (_, opens) = HidingMerkleCommitment::commit(&mut rng, &other, &shares);
             assert_eq!(
@@ -2083,7 +2093,7 @@ mod tests {
     fn empty_sum_is_the_zero_opening() {
         let mut rng = ChaCha20Rng::from_seed([10u8; 32]);
         let n_servers = 4;
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, MU_CS, KAPPA_CS);
         for position in 0..n_servers {
             let zero = HidingMerkleCommitment::sum_openings(&pp, position, &[]).unwrap();
             assert_eq!(zero.server_index, position);
@@ -2104,7 +2114,7 @@ mod tests {
     fn sum_homomorphism_mu_4() {
         let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
         let n_servers = 4;
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, 4, 5);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, 4, 5);
         let shares_a = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let shares_b = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let (comm_a, opens_a) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares_a);
@@ -2200,7 +2210,7 @@ mod tests {
     fn pack_round_trip_fresh_opening() {
         let mut rng = ChaCha20Rng::from_seed([100u8; 32]);
         let n_servers = 4;
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, 5, 5);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, 5, 5);
         let shares = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let (_, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         for o in &openings {
@@ -2226,7 +2236,7 @@ mod tests {
     #[test]
     fn unpack_requires_the_exact_body_length() {
         let mut rng = ChaCha20Rng::from_seed([104u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, MU_CS, KAPPA_CS);
         let shares = rand_shares(&mut rng, 4, pp.mu_cs);
         let (_, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         let (r_b, t_b) = fresh_opening_pack_bounds(&pp);
@@ -2252,7 +2262,7 @@ mod tests {
     #[test]
     fn unpack_rejects_bounds_wider_than_32_bits() {
         let mut rng = ChaCha20Rng::from_seed([106u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, MU_CS, KAPPA_CS);
         let shares = rand_shares(&mut rng, 4, pp.mu_cs);
         let (_, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         let (r_b, t_b) = fresh_opening_pack_bounds(&pp);
@@ -2355,7 +2365,7 @@ mod tests {
     #[test]
     fn unpack_rejects_opening_values_outside_the_header_bounds() {
         let mut rng = ChaCha20Rng::from_seed([108u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, MU_CS, KAPPA_CS);
         let shares = rand_shares(&mut rng, 4, pp.mu_cs);
         let (_, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         let (r_b, t_b) = fresh_opening_pack_bounds(&pp);
@@ -2379,7 +2389,7 @@ mod tests {
     fn pack_round_trip_aggregated_opening() {
         let mut rng = ChaCha20Rng::from_seed([101u8; 32]);
         let n_servers = 4;
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, 5, 5);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, 5, 5);
         let shares_a = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let shares_b = rand_shares(&mut rng, n_servers, pp.mu_cs);
         let (_, opens_a) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares_a);
@@ -2395,12 +2405,73 @@ mod tests {
         }
     }
 
+    /// The leaf commitment's `a` and `B` with `μ_cs = 3`, so that `B` has
+    /// several rows, against `scripts/crs_kat.py`, for the seed 0, 1, …, 31.
+    #[test]
+    fn setup_matches_known_answers() {
+        use crate::crs::kat::{digest, KAT_LEAF_MU3_A, KAT_LEAF_MU3_B};
+        let seed: Seed = core::array::from_fn(|i| i as u8);
+        let pp = HidingMerkleCommitment::setup(&seed, 4, 3, KAPPA_CS);
+        let lifted = |p: &CsNTTPoly| -> Vec<u64> {
+            let p = CsPoly::from(p);
+            p.coeffs()
+                .iter()
+                .map(|&c| c.rem_euclid(CS_MODULUS) as u64)
+                .collect()
+        };
+        assert_eq!(digest(pp.a_ntt.iter().map(lifted)), KAT_LEAF_MU3_A);
+        assert_eq!(
+            digest(pp.b_matrix_ntt.iter().flatten().map(lifted)),
+            KAT_LEAF_MU3_B
+        );
+    }
+
+    /// `g_i` multiplies digit `d` of leaf element `k` for `i = k·κ′ + d`: the
+    /// label of an input that is 1 in that digit and 0 elsewhere is `g_i`.
+    #[test]
+    fn g_i_multiplies_digit_d_of_element_k() {
+        let seed = [9; 32];
+        let pp = HidingMerkleCommitment::setup(&seed, 4, 3, KAPPA_CS);
+        let vcom = derive(&seed, b"vcom");
+        let mut one = [0i32; POLY_N];
+        one[0] = 1;
+        for k in 0..pp.xi() {
+            for d in 0..HVC_WIDTH {
+                let i = k * HVC_WIDTH + d;
+                let mut u = vec![HVCPoly::default(); pp.xi() * HVC_WIDTH];
+                u[i] = HVCPoly::from_coeffs(one);
+                let g_i = uniform_hvc_poly(&mut CrsExpander::new(&vcom, b"g", i));
+                assert_eq!(
+                    chipmunk_code::HVCNTTPoly::from(pp.leaf_hash.hash(&u)),
+                    chipmunk_code::HVCNTTPoly::from(g_i),
+                    "k = {k}, d = {d}"
+                );
+            }
+        }
+    }
+
+    /// The leaf hash's `g` is the part labeled `g` of the vector commitment's
+    /// seed.
+    #[test]
+    fn setup_reads_g_from_the_seed() {
+        let mut rng = ChaCha20Rng::from_seed([110u8; 32]);
+        let seed = [9; 32];
+        let pp = HidingMerkleCommitment::setup(&seed, 4, MU_CS, KAPPA_CS);
+        let vcom = derive(&seed, b"vcom");
+        let g: Vec<HVCPoly> = (0..pp.xi() * HVC_WIDTH)
+            .map(|i| uniform_hvc_poly(&mut CrsExpander::new(&vcom, b"g", i)))
+            .collect();
+        let expected = StreamingHvcDot::new(&g);
+        let input: Vec<HVCPoly> = (0..g.len()).map(|_| HVCPoly::rand_poly(&mut rng)).collect();
+        assert_eq!(pp.leaf_hash.hash(&input), expected.hash(&input));
+    }
+
     /// `sum_openings` needs the label of a sum to be the sum of the labels.
     #[test]
     fn leaf_hash_is_linear() {
         let mut rng = ChaCha20Rng::from_seed([103u8; 32]);
         for xi in [1usize, 2, 5] {
-            let lh = LeafHash::init(&mut rng, xi);
+            let lh = LeafHash::setup(&rng.gen(), xi);
             let len = xi * HVC_WIDTH;
             let a: Vec<HVCPoly> = (0..len).map(|_| HVCPoly::rand_poly(&mut rng)).collect();
             let b: Vec<HVCPoly> = (0..len).map(|_| HVCPoly::rand_poly(&mut rng)).collect();
@@ -2427,7 +2498,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([104u8; 32]);
         for mu_cs in [1usize, 2, 3, 4, 5] {
             let n_servers = 4;
-            let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, mu_cs, 5);
+            let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, mu_cs, 5);
             assert_eq!(pp.xi(), 1 + mu_cs);
             let shares_a = rand_shares(&mut rng, n_servers, mu_cs);
             let shares_b = rand_shares(&mut rng, n_servers, mu_cs);
@@ -2465,7 +2536,7 @@ mod tests {
     fn pack_size_reduction() {
         let mut rng = ChaCha20Rng::from_seed([102u8; 32]);
         for mu_cs in [1usize, 5] {
-            let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, 4, mu_cs, 5);
+            let pp = HidingMerkleCommitment::setup(&rng.gen(), 4, mu_cs, 5);
             let shares = rand_shares(&mut rng, 4, pp.mu_cs);
             let (_, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
             let o = &openings[0];
@@ -2489,7 +2560,7 @@ mod tests {
     fn setup_and_commit(seed: u8, mu_cs: usize) -> (CsParams, Commitment, Vec<Opening>) {
         const SERVERS: usize = 4;
         let mut rng = ChaCha20Rng::from_seed([seed; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, SERVERS, mu_cs, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), SERVERS, mu_cs, KAPPA_CS);
         let shares = rand_shares(&mut rng, SERVERS, mu_cs);
         let (comm, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         (pp, comm, openings)
@@ -2510,8 +2581,7 @@ mod tests {
         // more than one committed value, so the loop over them runs more than once
         const TEST_MU_CS: usize = 3;
         let mut rng = ChaCha20Rng::from_seed([110u8; 32]);
-        let pp =
-            HidingMerkleCommitment::setup_with_dims(&mut rng, DUMMY_SERVERS, TEST_MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), DUMMY_SERVERS, TEST_MU_CS, KAPPA_CS);
         let r = vec![CsPoly::default(); pp.kappa_cs];
         let s = rand_share_vec(&mut rng, pp.mu_cs);
         let block = leaf_block(&pp.a_ntt, &pp.b_matrix_ntt, &r, &s);
@@ -2571,7 +2641,7 @@ mod tests {
         const POSITION: usize = 0;
         const SERVERS: usize = 4;
         let mut rng = ChaCha20Rng::from_seed([112u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, SERVERS, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), SERVERS, MU_CS, KAPPA_CS);
         let mut open_first = || {
             let shares = rand_shares(&mut rng, SERVERS, MU_CS);
             let (_, mut opens) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
@@ -2650,7 +2720,7 @@ mod tests {
         // random weightings of the batch that the batch check tries
         const COMBINATIONS: usize = 3;
         let mut rng = ChaCha20Rng::from_seed([114u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, SERVERS, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), SERVERS, MU_CS, KAPPA_CS);
         let mut rounds: Vec<(Commitment, Opening)> = Vec::new();
         let mut elsewhere: Vec<Opening> = Vec::new();
         for _ in 0..CLIENTS {
@@ -2728,8 +2798,7 @@ mod tests {
         // random weightings of the batch that the batch check tries
         const COMBINATIONS: usize = 3;
         let mut rng = ChaCha20Rng::from_seed([115u8; 32]);
-        let mut pp =
-            HidingMerkleCommitment::setup_with_dims(&mut rng, DUMMY_SERVERS, MU_CS, KAPPA_CS);
+        let mut pp = HidingMerkleCommitment::setup(&rng.gen(), DUMMY_SERVERS, MU_CS, KAPPA_CS);
         let rounds: Vec<(Commitment, Opening)> = (0..CAPACITY)
             .map(|_| {
                 let shares = rand_shares(&mut rng, DUMMY_SERVERS, MU_CS);
@@ -2879,7 +2948,7 @@ mod tests {
         // the pack bounds don't depend on the tree, so any number of servers will do
         const DUMMY_SERVERS: usize = 4;
         let mut rng = ChaCha20Rng::from_seed([118u8; 32]);
-        let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, DUMMY_SERVERS, MU_CS, KAPPA_CS);
+        let pp = HidingMerkleCommitment::setup(&rng.gen(), DUMMY_SERVERS, MU_CS, KAPPA_CS);
         let zeta = chipmunk_code::ZETA;
         assert_eq!(R_BOUND, RHO_MAX * BETA_CS);
         assert_eq!(fresh_opening_pack_bounds(&pp), (BETA_CS, zeta));
@@ -2904,7 +2973,7 @@ mod tests {
         const POSITION: usize = 0;
         let mut rng = ChaCha20Rng::from_seed([119u8; 32]);
         for (n_servers, mu_cs) in [(4usize, 1usize), (5, 2), (16, 1)] {
-            let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, n_servers, mu_cs, KAPPA_CS);
+            let pp = HidingMerkleCommitment::setup(&rng.gen(), n_servers, mu_cs, KAPPA_CS);
             let rho = 3u32;
             let openings: Vec<Opening> = (0..rho)
                 .map(|_| {

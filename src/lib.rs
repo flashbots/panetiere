@@ -5,6 +5,7 @@
 pub mod bulletin;
 pub mod channel;
 mod chunking;
+pub mod crs;
 pub(crate) mod cs;
 pub(crate) mod dgauss;
 #[cfg(test)]

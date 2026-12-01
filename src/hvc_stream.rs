@@ -3,7 +3,6 @@ use std::sync::OnceLock;
 use chipmunk_code::{HVCPoly, HVC_MODULUS};
 use negacyclic_rings::ntt32::{self, Ring32};
 use negacyclic_rings::params::{find_psi32, generate_ring32};
-use rand::Rng;
 
 use crate::rings::center_lifted_i64;
 use crate::N;
@@ -58,19 +57,21 @@ unsafe fn accumulate_product_neon(accumulator: &mut [u64], left: &[u32; N], righ
 
 #[derive(Clone)]
 pub struct StreamingHvcDot {
-    bases_ntt: Vec<[u32; N]>,
+    g_ntt: Vec<[u32; N]>,
 }
 
 impl StreamingHvcDot {
-    pub fn init<R: Rng>(rng: &mut R, len: usize) -> Self {
+    /// The dot product with `g`.
+    pub fn new(g: &[HVCPoly]) -> Self {
         let mut scratch = [0u32; N];
-        let bases_ntt = (0..len)
-            .map(|_| {
-                forward(&HVCPoly::rand_poly(rng), &mut scratch);
+        let g_ntt = g
+            .iter()
+            .map(|g_i| {
+                forward(g_i, &mut scratch);
                 scratch
             })
             .collect();
-        Self { bases_ntt }
+        Self { g_ntt }
     }
 
     pub fn hash(&self, inputs: &[HVCPoly]) -> HVCPoly {
@@ -79,12 +80,12 @@ impl StreamingHvcDot {
         assert!(inputs.len() as u64 <= u64::MAX / max_product);
         let mut scratch = [0u32; N];
         let mut accumulator = [0u64; N];
-        assert_eq!(inputs.len(), self.bases_ntt.len());
+        assert_eq!(inputs.len(), self.g_ntt.len());
 
         accumulator.fill(0);
-        for (base, input) in self.bases_ntt.iter().zip(inputs) {
+        for (g_i, input) in self.g_ntt.iter().zip(inputs) {
             forward(input, &mut scratch);
-            accumulate_product(&mut accumulator, base, &scratch);
+            accumulate_product(&mut accumulator, g_i, &scratch);
         }
 
         for (coefficient, &sum) in scratch.iter_mut().zip(accumulator.iter()) {
@@ -110,17 +111,16 @@ mod tests {
         for width in [6, 24, 30, 63] {
             let mut basis_rng = StdRng::seed_from_u64(0x4856_4300 + width as u64);
             let mut input_rng = StdRng::seed_from_u64(0x494e_5000 + width as u64);
-            let streaming = StreamingHvcDot::init(&mut basis_rng, width);
-
-            let mut reference_rng = StdRng::seed_from_u64(0x4856_4300 + width as u64);
-            let reference_bases: Vec<_> = (0..width)
-                .map(|_| HVCNTTPoly::from(HVCPoly::rand_poly(&mut reference_rng)))
+            let g: Vec<_> = (0..width)
+                .map(|_| HVCPoly::rand_poly(&mut basis_rng))
                 .collect();
+            let streaming = StreamingHvcDot::new(&g);
+            let reference_g: Vec<_> = g.iter().map(HVCNTTPoly::from).collect();
             let inputs: Vec<_> = (0..width)
                 .map(|_| HVCPoly::rand_poly(&mut input_rng))
                 .collect();
             let materialized_inputs: Vec<_> = inputs.iter().map(HVCNTTPoly::from).collect();
-            let expected = HVCPoly::from(pointwise_dot(&reference_bases, &materialized_inputs));
+            let expected = HVCPoly::from(pointwise_dot(&reference_g, &materialized_inputs));
             assert_eq!(streaming.hash(&inputs), expected, "width {width}");
         }
     }

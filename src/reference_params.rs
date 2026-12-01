@@ -59,12 +59,7 @@ fn constants_match_reference() {
     assert_eq!(int(&r, "/chipmunk/beta_agg"), u64::from(beta_agg_hvc()));
 
     let gamma = int(&r, "/setting/gamma") as usize;
-    let cs = HidingMerkleCommitment::setup_with_dims(
-        &mut ChaCha20Rng::from_seed([0; 32]),
-        gamma,
-        MU_CS,
-        KAPPA_CS,
-    );
+    let cs = HidingMerkleCommitment::setup(&[0; 32], gamma, MU_CS, KAPPA_CS);
     assert_eq!(int(&r, "/chipmunk/xi"), cs.xi() as u64);
     assert_eq!(int(&r, "/chipmunk/tau"), cs.total_path_len() as u64);
 }

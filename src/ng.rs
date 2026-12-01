@@ -37,7 +37,8 @@
 //! the capacity.
 
 use crate::chunking;
-use crate::mse::{MseError, MultisetEncoding, EPS_MSE};
+use crate::crs::Seed;
+use crate::mse::{MseError, MultisetEncoding, MultisetEncodingSetup, EPS_MSE};
 use crate::rings::{
     center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS, RHO_MAX,
 };
@@ -1057,6 +1058,12 @@ impl<'a> NgEncoding<'a> {
             a: lift_centered_i64(self.v[NG_OMEGA * idx], t as i64) as u64,
             b: lift_centered_i64(self.v[NG_OMEGA * idx + 1], t as i64) as u64,
         }
+    }
+}
+
+impl MultisetEncodingSetup for Ng {
+    fn setup(_seed: &Seed, capacity: usize, element_bytes: usize) -> Self {
+        Self::new(capacity, element_bytes)
     }
 }
 
