@@ -5,7 +5,7 @@ use negacyclic_rings::ntt32::{self, Ring32};
 use negacyclic_rings::params::{find_psi32, generate_ring32};
 use rand::Rng;
 
-use crate::rings::center_canonical_i64;
+use crate::rings::center_lifted_i64;
 use crate::N;
 
 fn ring() -> &'static Ring32<N> {
@@ -25,7 +25,6 @@ fn accumulate_product(accumulator: &mut [u64], left: &[u32; N], right: &[u32; N]
     #[cfg(target_arch = "aarch64")]
     unsafe {
         accumulate_product_neon(accumulator, left, right);
-        return;
     }
     #[cfg(not(target_arch = "aarch64"))]
     for ((sum, &left), &right) in accumulator.iter_mut().zip(left).zip(right) {
@@ -94,7 +93,7 @@ impl StreamingHvcDot {
         ntt32::inv_ntt(ring(), &mut scratch);
         let mut output = [0i32; N];
         for (coefficient, &value) in output.iter_mut().zip(scratch.iter()) {
-            *coefficient = center_canonical_i64(value as i64, HVC_MODULUS as i64) as i32;
+            *coefficient = center_lifted_i64(value as i64, HVC_MODULUS as i64) as i32;
         }
         HVCPoly::from_coeffs(output)
     }

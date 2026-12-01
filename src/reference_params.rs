@@ -8,10 +8,10 @@ use rand_chacha::ChaCha20Rng;
 use serde_json::Value;
 
 use crate::cs::{beta_agg_hvc, HidingMerkleCommitment, BETA_CS, KAPPA_CS, MU_CS, R_BOUND};
-use crate::kahe::{SIGMA_E_DEFAULT, SIGMA_S_DEFAULT, T_MODULUS_DEFAULT};
-use crate::mse::{BITS_PER_SYMBOL, K_LIMBS};
-use crate::protocol::ProtocolParams;
-use crate::rings::{CS_MODULUS, KAHE_MODULUS, MU_MAX, RHO_MAX};
+use crate::kahe::{SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
+use crate::ng::NG_OMEGA;
+use crate::protocol::setup_one_poly;
+use crate::rings::{BITS_PER_CHUNK, CS_MODULUS, KAHE_MODULUS, MU_MAX, PLAINTEXT_MODULUS, RHO_MAX};
 use crate::N;
 
 pub(crate) fn reference() -> Value {
@@ -34,17 +34,16 @@ fn constants_match_reference() {
     assert_eq!(int(&r, "/setting/rho"), u64::from(RHO_MAX));
     assert_eq!(int(&r, "/setting/n"), N as u64);
 
-    assert_eq!(int(&r, "/kahe/t"), T_MODULUS_DEFAULT);
+    assert_eq!(int(&r, "/kahe/t"), PLAINTEXT_MODULUS);
     assert_eq!(int(&r, "/kahe/q"), KAHE_MODULUS as u64);
     assert_eq!(int(&r, "/kahe/mu"), MU_MAX as u64);
     let sigma = r.pointer("/kahe/sigma").and_then(Value::as_f64);
     assert_eq!(sigma, Some(SIGMA_S_DEFAULT));
     assert_eq!(sigma, Some(SIGMA_E_DEFAULT));
     assert_eq!(int(&r, "/kahe/mse/rho"), u64::from(RHO_MAX));
-    assert_eq!(int(&r, "/kahe/mse/chunk_bits"), BITS_PER_SYMBOL as u64);
-    // the IBLT key takes ω symbols; the sketch's keys are still single
-    // symbols (issue #27)
-    assert_eq!(int(&r, "/kahe/mse/omega"), K_LIMBS as u64);
+    assert_eq!(int(&r, "/kahe/mse/chunk_bits"), BITS_PER_CHUNK as u64);
+    // the reference set's encoding is Newton–Girard over F_{t^ω}
+    assert_eq!(int(&r, "/kahe/mse/omega"), NG_OMEGA as u64);
 
     assert_eq!(int(&r, "/leaf/p"), CS_MODULUS as u64);
     assert_eq!(int(&r, "/leaf/beta"), u64::from(BETA_CS));
@@ -75,7 +74,7 @@ fn constants_match_reference() {
 #[test]
 fn protocol_params_report_the_reference_values() {
     let r = reference();
-    let pp = ProtocolParams::setup(&mut ChaCha20Rng::from_seed([0; 32]), 8);
+    let pp = setup_one_poly(&mut ChaCha20Rng::from_seed([0; 32]), 8);
     assert_eq!(pp.plaintext_modulus(), int(&r, "/kahe/t"));
     assert_eq!(pp.ciphertext_modulus(), int(&r, "/kahe/q"));
     let sigma = r.pointer("/kahe/sigma").and_then(Value::as_f64);

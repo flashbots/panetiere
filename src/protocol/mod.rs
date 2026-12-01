@@ -4,15 +4,50 @@ pub mod server;
 pub mod verify;
 
 pub use crate::cs::{Commitment, Opening};
+pub use crate::mse::Encoding;
 
-use crate::KahePoly;
-use rand::Rng;
+use crate::{KahePoly, N};
+use rand::{CryptoRng, Rng};
+use rayon::prelude::*;
 
 use crate::cs::{Cs, HidingMerkleCommitment, KAPPA_CS, MU_CS};
-use crate::kahe::{
-    Kahe, KaheParams, KaheScheme, SIGMA_E_DEFAULT, SIGMA_S_DEFAULT, T_MODULUS_DEFAULT,
-};
+use crate::kahe::{Kahe, KaheParams, SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
+use crate::mse::{Mse, MseError, MultisetEncoding, KEY_BYTES};
+use crate::rings::{PLAINTEXT_MODULUS, RHO_MAX};
 use crate::sss::ShamirParams;
+
+/// The paper's statistical security target for nonce collisions.
+pub(crate) const SECURITY_BITS: usize = 128;
+
+/// `log₂ Q`, the attacker's budget of random oracle queries.
+const ORACLE_QUERY_BITS: u32 = 64;
+
+/// The nonce `s`, `ℓ = 208` bits.
+pub(crate) const NONCE_BYTES: usize = 26;
+
+// `ρ(Q + ρ) / 2^ℓ ≤ 2^-SECURITY_BITS` for `ρ = RHO_MAX`.
+const _: () = {
+    let rho = RHO_MAX as u128;
+    assert!(
+        rho * ((1u128 << ORACLE_QUERY_BITS) + rho) <= 1u128 << (8 * NONCE_BYTES - SECURITY_BITS)
+    );
+};
+
+/// The message's length, a little-endian `u32` at the start of the frame.
+pub(crate) const LENGTH_BYTES: usize = 4;
+
+/// Bytes of an element for frames of `frame_bytes`: the nonce and the frame.
+pub(crate) fn element_bytes(frame_bytes: usize) -> usize {
+    assert!(
+        frame_bytes >= LENGTH_BYTES,
+        "a frame must hold the message's length"
+    );
+    assert!(
+        u32::try_from(frame_bytes - LENGTH_BYTES).is_ok(),
+        "a message's length must fit its 4-byte prefix"
+    );
+    NONCE_BYTES + frame_bytes
+}
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub struct ClientId(pub(crate) u32);
@@ -61,9 +96,24 @@ pub(crate) fn opening_aad(sid: &SessionId, client: ClientId, server: ServerId) -
     aad
 }
 
-/// All-zero KAHE message (cover)
-pub(crate) fn zero_message(pp: &ProtocolParams) -> Vec<KahePoly> {
-    vec![KahePoly::default(); pp.message_polys()]
+/// The plaintext of an encoding of `scalars` scalars: `⌈scalars/N⌉`
+/// polynomials holding the scalars in order, the last one padded with zeros.
+/// `encode` writes the scalars into a zeroed slice.
+pub(crate) fn plaintext_of(scalars: usize, encode: impl FnOnce(&mut [i64])) -> Vec<KahePoly> {
+    let mut coeffs = vec![[0i64; N]; scalars.div_ceil(N)];
+    encode(&mut coeffs.as_flattened_mut()[..scalars]);
+    coeffs.into_iter().map(KahePoly::from_coeffs).collect()
+}
+
+/// The first `scalars` scalars of a plaintext, the reverse of [`plaintext_of`].
+pub(crate) fn scalars_of(plaintext: &[KahePoly], scalars: usize) -> Vec<i64> {
+    let mut out = plaintext
+        .par_iter()
+        .map(|poly| *poly.coeffs())
+        .collect::<Vec<_>>()
+        .into_flattened();
+    out.truncate(scalars);
+    out
 }
 
 /// The Shamir threshold `⌊γ/2⌋ + 1` for `γ = n_servers`, under which both
@@ -87,71 +137,97 @@ pub struct ProtocolParams {
     pub(crate) min_clients: usize,
     /// Aggregate capacity derived at setup from commitment and KAHE bounds.
     pub(crate) max_clients: usize,
+    pub(crate) mse: Mse,
 }
 
 impl ProtocolParams {
-    /// Build params with `n_servers` servers and the honest-majority threshold
-    /// ([`honest_majority_threshold`]).
-    pub fn setup<R: Rng>(rng: &mut R, n_servers: usize) -> Self {
-        Self::setup_with_threshold(rng, n_servers, honest_majority_threshold(n_servers))
-    }
-
-    fn setup_with_threshold<R: Rng>(rng: &mut R, n_servers: usize, t: usize) -> Self {
-        let kahe = Kahe::setup(rng);
-        let cs = HidingMerkleCommitment::setup_with_dims(rng, n_servers, MU_CS, KAPPA_CS);
-        let shamir = ShamirParams::new(t, n_servers);
-        Self {
-            max_clients: aggregate_capacity(&kahe, &cs),
-            kahe,
-            cs,
-            shamir,
-            min_clients: 1,
-        }
-    }
-
-    pub fn setup_with_kahe_dims<R: Rng>(rng: &mut R, n_servers: usize, mu_kahe: usize) -> Self {
-        Self::setup_with_kahe_dims_full(
-            rng,
-            n_servers,
-            mu_kahe,
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            T_MODULUS_DEFAULT,
-        )
-    }
-
-    pub(crate) fn setup_with_kahe_dims_full<R: Rng>(
+    /// Parameters for `n_servers` servers and rounds of up to `capacity`
+    /// messages in frames of `frame_bytes`, the paper's `L`, under `encoding`,
+    /// with the honest-majority threshold ([`honest_majority_threshold`]). A
+    /// frame holds the message's length in 4 bytes, so messages have up to
+    /// `frame_bytes - 4` bytes. The capacity is the most
+    /// senders in one round; with cover traffic that is fewer than the number
+    /// of clients.
+    ///
+    /// # Panics
+    ///
+    /// If the capacity is not between 1 and `RHO_MAX`, or above the most
+    /// clients a round can decode; if the frame is shorter than its 4-byte
+    /// length, or a message's length does not fit those 4 bytes; or if the
+    /// encoding takes more than `MU_MAX` polynomials, i.e. the frame is too
+    /// long for the capacity.
+    pub fn setup<R: CryptoRng + Rng>(
         rng: &mut R,
         n_servers: usize,
-        mu_kahe: usize,
-        sigma_s: f64,
-        sigma_e: f64,
-        t_modulus: u64,
+        encoding: Encoding,
+        capacity: usize,
+        frame_bytes: usize,
     ) -> Self {
-        let t = honest_majority_threshold(n_servers);
-        let kahe = Kahe::setup_with_dims(rng, mu_kahe, sigma_s, sigma_e, t_modulus);
+        let mut mse_key = [0u8; KEY_BYTES];
+        rng.fill(&mut mse_key);
+        let mse = Mse::new(encoding, capacity, element_bytes(frame_bytes), mse_key);
+        let kahe = Kahe::setup_with_dims(
+            rng,
+            mse.scalars().div_ceil(N),
+            SIGMA_S_DEFAULT,
+            SIGMA_E_DEFAULT,
+            PLAINTEXT_MODULUS,
+        );
         let cs = HidingMerkleCommitment::setup_with_dims(rng, n_servers, MU_CS, KAPPA_CS);
-        let shamir = ShamirParams::new(t, n_servers);
+        let shamir = ShamirParams::new(honest_majority_threshold(n_servers), n_servers);
+        let max_clients = aggregate_capacity(&kahe, &cs);
+        assert!(
+            capacity <= max_clients,
+            "the capacity must not exceed the most clients a round can decode"
+        );
         Self {
-            max_clients: aggregate_capacity(&kahe, &cs),
+            max_clients,
             kahe,
             cs,
             shamir,
             min_clients: 1,
+            mse,
         }
+    }
+
+    pub(crate) fn encode_plaintext<R: Rng>(&self, rng: &mut R, element: &[u8]) -> Vec<KahePoly> {
+        plaintext_of(self.mse.scalars(), |out| {
+            self.mse.encode_into(rng, element, out)
+        })
+    }
+
+    /// The multiset of elements from a round's plaintext, as decryption
+    /// returns it.
+    pub(crate) fn decode_plaintext(
+        &self,
+        plaintext: &[KahePoly],
+    ) -> Result<Vec<Vec<u8>>, MseError> {
+        debug_assert_eq!(plaintext.len(), self.message_polys());
+        self.mse.decode(&scalars_of(plaintext, self.mse.scalars()))
+    }
+
+    /// The plaintext of the encoding of the empty multiset, which a client
+    /// without a message sends.
+    pub fn empty_plaintext(&self) -> Vec<KahePoly> {
+        plaintext_of(self.mse.scalars(), |out| self.mse.encode_empty_into(out))
+    }
+
+    /// Largest message [`crate::channel::encode_message`] accepts.
+    pub fn max_message_bytes(&self) -> usize {
+        self.mse.element_bytes() - NONCE_BYTES - LENGTH_BYTES
     }
 }
 
 impl ProtocolParams {
-    /// Replace the Shamir threshold, keeping everything else. Every `setup*`
-    /// uses [`honest_majority_threshold`]; this sets any other `1 ≤ t ≤ n_servers`.
+    /// Replace the Shamir threshold, keeping everything else. The setup uses
+    /// [`honest_majority_threshold`]; this sets any other `1 ≤ t ≤ n_servers`.
     pub fn with_threshold(mut self, t: usize) -> Self {
         self.shamir = ShamirParams::new(t, self.shamir.n);
         self
     }
 
     /// Replace the smallest client set a round decodes over (the anonymity
-    /// floor). Every `setup*` uses 1.
+    /// floor). The setup uses 1.
     pub fn with_min_clients(mut self, min_clients: usize) -> Self {
         self.min_clients = min_clients;
         self
@@ -243,9 +319,23 @@ pub fn round_wire_sizes(n_servers: usize, ctxt_polys: usize, rho: u32) -> RoundW
     }
 }
 
+/// Parameters whose encoding fits one polynomial: NG for 8 messages of one
+/// byte. For the tests of what lies below the encoding, which encrypt
+/// arbitrary plaintexts of that width.
+#[cfg(test)]
+pub(crate) fn setup_one_poly<R: CryptoRng + Rng>(rng: &mut R, n_servers: usize) -> ProtocolParams {
+    let pp = ProtocolParams::setup(rng, n_servers, Encoding::NewtonGirard, 8, LENGTH_BYTES + 1);
+    assert_eq!(pp.message_polys(), 1);
+    pp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mse::EPS_MSE;
+    use crate::ng::Ng;
+    use crate::reference_params::{int, reference};
+    use crate::rings::MU_MAX;
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
@@ -266,15 +356,7 @@ mod tests {
         }
         for gamma in [7, 8] {
             let t = honest_majority_threshold(gamma);
-            assert_eq!(ProtocolParams::setup(&mut rng, gamma).shamir.t, t);
-            let pp = ProtocolParams::setup_with_kahe_dims_full(
-                &mut rng,
-                gamma,
-                1,
-                SIGMA_S_DEFAULT,
-                SIGMA_E_DEFAULT,
-                T_MODULUS_DEFAULT,
-            );
+            let pp = setup_one_poly(&mut rng, gamma);
             assert_eq!(pp.shamir.t, t);
             let pp = pp.with_threshold(gamma - 1);
             assert_eq!((pp.shamir.t, pp.shamir.n), (gamma - 1, gamma));
@@ -284,7 +366,7 @@ mod tests {
     #[test]
     fn aggregate_capacity_tracks_parameter_bounds() {
         let mut rng = ChaCha20Rng::from_seed([91; 32]);
-        let pp = ProtocolParams::setup(&mut rng, 4);
+        let pp = setup_one_poly(&mut rng, 4);
         assert_eq!(pp.max_clients, 300);
         let at_cap: Vec<_> = (0..300).map(ClientId).collect();
         assert_eq!(verify::check_client_count(&pp, &at_cap), Ok(()));
@@ -294,22 +376,78 @@ mod tests {
             Err(verify::VerifyError::TooManyClients { got: 301, max: 300 })
         );
 
-        let pp = ProtocolParams::setup_with_kahe_dims_full(
+        let kahe = Kahe::setup_with_dims(
             &mut rng,
-            4,
             1,
             SIGMA_S_DEFAULT,
             SIGMA_E_DEFAULT,
-            T_MODULUS_DEFAULT * 2,
+            PLAINTEXT_MODULUS * 2,
         );
-        assert!(pp.max_clients > 0 && pp.max_clients < 300);
+        let max_clients = aggregate_capacity(&kahe, &pp.cs);
+        assert!(max_clients > 0 && max_clients < 300);
         let budget = |rho: usize| {
-            pp.kahe.t_modulus as f64
-                * (8.0 * pp.kahe.sigma_e * (rho as f64).sqrt() + rho as f64 / 2.0)
+            kahe.t_modulus as f64 * (8.0 * kahe.sigma_e * (rho as f64).sqrt() + rho as f64 / 2.0)
         };
         let half_q = crate::rings::KAHE_MODULUS as f64 / 2.0;
-        assert!(budget(pp.max_clients) < half_q);
-        assert!(budget(pp.max_clients + 1) >= half_q);
+        assert!(budget(max_clients) < half_q);
+        assert!(budget(max_clients + 1) >= half_q);
+    }
+
+    #[test]
+    fn plaintext_holds_the_scalars_in_order() {
+        for scalars in [1, N - 1, N, N + 1, 3 * N] {
+            let plain = plaintext_of(scalars, |out| {
+                for (i, x) in out.iter_mut().enumerate() {
+                    *x = i as i64 - 7;
+                }
+            });
+            assert_eq!(plain.len(), scalars.div_ceil(N));
+            let padding = plain.last().unwrap().coeffs()[(scalars - 1) % N + 1..].to_vec();
+            assert!(padding.iter().all(|&x| x == 0), "scalars = {scalars}");
+            let want: Vec<i64> = (0..scalars).map(|i| i as i64 - 7).collect();
+            assert_eq!(scalars_of(&plain, scalars), want);
+        }
+    }
+
+    /// NG for the reference setting fits the width `q` is chosen for: frames
+    /// of the reference length at the largest capacity.
+    #[test]
+    fn reference_frame_fits_the_reference_width() {
+        let frame = int(&reference(), "/setting/msg_bytes") as usize;
+        let ng = Ng::new(RHO_MAX as usize, element_bytes(frame));
+        let polys = ng.scalars().div_ceil(N);
+        assert!(polys <= MU_MAX, "{polys}");
+    }
+
+    #[test]
+    fn security_targets_match_reference() {
+        let r = reference();
+        assert_eq!(int(&r, "/setting/eps_mse"), u64::from(EPS_MSE));
+        assert_eq!(int(&r, "/setting/secpar"), SECURITY_BITS as u64);
+        assert_eq!(int(&r, "/kahe/mse/nonce_bits"), 8 * NONCE_BYTES as u64);
+    }
+
+    /// The reference set's element is `⌈(ℓ + L)/(ω·b)⌉` elements of `F` for
+    /// its frame length `L`.
+    #[test]
+    fn element_length_matches_reference() {
+        let r = reference();
+        let frame = int(&r, "/setting/msg_bytes") as usize;
+        let ng = Ng::new(RHO_MAX as usize, element_bytes(frame));
+        let xi = int(&r, "/kahe/mse/xi") as usize;
+        assert_eq!(ng.xi(), xi);
+    }
+
+    #[test]
+    #[should_panic(expected = "must hold the message's length")]
+    fn frame_must_hold_the_length() {
+        element_bytes(LENGTH_BYTES - 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "must fit its 4-byte prefix")]
+    fn message_length_must_fit_the_prefix() {
+        element_bytes(LENGTH_BYTES + u32::MAX as usize + 1);
     }
 
     // with noise to spare, the commitment bounds alone cap the set

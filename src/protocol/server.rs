@@ -157,6 +157,7 @@ pub fn run_server_round(
 mod tests {
     use super::*;
     use crate::cs::CsParams;
+    use crate::protocol::setup_one_poly;
     use crate::CsPoly;
 
     const SERVERS: usize = 4;
@@ -195,7 +196,7 @@ mod tests {
     #[test]
     fn server_entry_round_trips_through_its_wire_form() {
         let mut rng = ChaCha20Rng::from_seed([80u8; 32]);
-        let pp = ProtocolParams::setup(&mut rng, SERVERS);
+        let pp = setup_one_poly(&mut rng, SERVERS);
         for clients in [1u32, 5] {
             let (canonical, commitments, inbox) = round(&mut rng, &pp.cs, clients);
             let entry = run_server_round(&pp, &inbox, &canonical, &commitments).unwrap();
@@ -231,7 +232,7 @@ mod tests {
     #[test]
     fn failed_batch_names_the_bad_opening() {
         let mut rng = ChaCha20Rng::from_seed([81u8; 32]);
-        let pp = ProtocolParams::setup(&mut rng, SERVERS);
+        let pp = setup_one_poly(&mut rng, SERVERS);
         let (canonical, commitments, mut inbox) = round(&mut rng, &pp.cs, 5);
         assert!(run_server_round(&pp, &inbox, &canonical, &commitments).is_ok());
 
@@ -248,7 +249,7 @@ mod tests {
     #[test]
     fn oversized_randomness_is_turned_away_before_the_batch() {
         let mut rng = ChaCha20Rng::from_seed([82u8; 32]);
-        let mut pp = ProtocolParams::setup(&mut rng, SERVERS);
+        let mut pp = setup_one_poly(&mut rng, SERVERS);
         let (canonical, mut commitments, mut inbox) = round(&mut rng, &pp.cs, 5);
 
         let fresh_bound = pp.cs.beta_cs;
@@ -269,7 +270,7 @@ mod tests {
     #[test]
     fn empty_round_posts_the_zero_opening() {
         let mut rng = ChaCha20Rng::from_seed([84u8; 32]);
-        let pp = ProtocolParams::setup(&mut rng, SERVERS);
+        let pp = setup_one_poly(&mut rng, SERVERS);
         let inbox = ServerInbox::new(ServerId(POSITION), Vec::new());
         let entry = run_server_round(&pp, &inbox, &[], &[]).expect("an empty round is valid");
         assert!(entry.clients.is_empty());
@@ -289,7 +290,7 @@ mod tests {
     #[test]
     fn round_larger_than_a_batch() {
         let mut rng = ChaCha20Rng::from_seed([83u8; 32]);
-        let mut pp = ProtocolParams::setup(&mut rng, SERVERS);
+        let mut pp = setup_one_poly(&mut rng, SERVERS);
         let (canonical, commitments, mut inbox) = round(&mut rng, &pp.cs, 5);
         // a looser fresh bound still accepts these openings but leaves room
         // for only two per batch
