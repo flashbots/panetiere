@@ -13,7 +13,9 @@
 //! a scalar kernel otherwise. The scalar kernel is written with masks, but Rust
 //! doesn't guarantee that the compiler keeps it free of branches, and what it
 //! does depends on the target (see [`opaque`]). `scripts/dgauss_branches.py`
-//! checks the compiled kernels for branches on the sample.
+//! checks the compiled kernels for branches on the sample. The kernels,
+//! `count` and `with_signs` are never inlined, so that the checked code is the
+//! code that runs.
 //!
 //! The kernels compare 192-bit numbers as words `(hi, mid, lo)`, using the
 //! table's three tiers:
@@ -87,7 +89,7 @@ pub(crate) fn sample<R: CryptoRng + RngCore>(rng: &mut R, out: &mut [i64]) {
 }
 
 /// `abs[k]` or `−abs[k]`, by bit 0 of `signs[k]`, without a branch: `(a ⊕ s) − s`
-/// with `s` = 0 or −1. Not inlined, so `scripts/dgauss_branches.py` can check it.
+/// with `s` = 0 or −1.
 #[inline(never)]
 fn with_signs(abs: [i64; LANES], signs: [u8; LANES]) -> [i64; LANES] {
     let mut out = [0i64; LANES];
@@ -99,6 +101,7 @@ fn with_signs(abs: [i64; LANES], signs: [u8; LANES]) -> [i64; LANES] {
 }
 
 /// For each lane, the number of thresholds `≤ u`.
+#[inline(never)]
 fn count(u: &Words) -> [i64; LANES] {
     #[cfg(target_arch = "x86_64")]
     {
@@ -148,6 +151,7 @@ fn opaque(x: u64) -> u64 {
     x
 }
 
+#[inline(never)]
 fn count_scalar(u: &Words) -> [i64; LANES] {
     let mut out = [0i64; LANES];
     for (k, o) in out.iter_mut().enumerate() {
@@ -210,6 +214,7 @@ const FLIPPED: [[i64; 3]; TABLE.len()] = {
 /// [`count_scalar`] with AVX2, as two groups of four lanes.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
+#[inline(never)]
 unsafe fn count_avx2(u: &Words) -> [i64; LANES] {
     use std::arch::x86_64::*;
 
