@@ -15,6 +15,7 @@ pub mod hvc_sum;
 pub(crate) mod iblt;
 mod iblt_shape;
 pub(crate) mod kahe;
+pub(crate) mod mse;
 pub(crate) mod ng;
 pub mod pke;
 pub mod protocol;

@@ -5,18 +5,20 @@
 use std::collections::HashMap;
 
 use panetiere::bulletin::{ClientBulletinEntry, ServerBulletinEntry};
-use panetiere::channel::{self, ChannelParams};
+use panetiere::channel;
 use panetiere::pke;
 use panetiere::protocol::client::run_client_round;
 use panetiere::protocol::recipient::{recover_unverified_direct, SetPolicy};
 use panetiere::protocol::server::{run_server_round, unseal_opening, ServerInbox};
-use panetiere::protocol::{round_wire_sizes, ClientId, Commitment, ServerId, SessionId};
+use panetiere::protocol::{
+    round_wire_sizes, ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId,
+};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
 const N_SERVERS: usize = 4;
 const N_COVER: usize = 1;
-const MESSAGE_BYTES: usize = 16;
+const FRAME_BYTES: usize = 16;
 
 #[test]
 fn round_over_the_wire() {
@@ -24,10 +26,14 @@ fn round_over_the_wire() {
     let messages: &[&[u8]] = &[b"first", b"second", b"third"];
     let n_clients = messages.len() + N_COVER;
 
-    let ch = ChannelParams::for_messages(&mut rng, messages.len() as u32, MESSAGE_BYTES);
-    let pp = ch
-        .protocol_params(&mut rng, N_SERVERS)
-        .with_min_clients(n_clients);
+    let pp = ProtocolParams::setup(
+        &mut rng,
+        N_SERVERS,
+        Encoding::Iblt,
+        messages.len(),
+        FRAME_BYTES,
+    )
+    .with_min_clients(n_clients);
     let sizes = round_wire_sizes(pp.n_servers(), pp.message_polys(), n_clients as u32);
     let session = SessionId::new([0x5A; 32]);
 
@@ -53,8 +59,8 @@ fn round_over_the_wire() {
     for i in 0..n_clients {
         let cid = ClientId::new(i as u32);
         let contribution = match messages.get(i) {
-            Some(m) => channel::encode_message(&mut rng, &ch, &session, m).expect("message fits"),
-            None => channel::cover(&ch),
+            Some(m) => channel::encode_message(&mut rng, &pp, &session, m).expect("message fits"),
+            None => pp.empty_plaintext(),
         };
         let (post, sealed) =
             run_client_round(&mut rng, &pp, &session, cid, contribution, &servers).into_parts();
@@ -112,11 +118,11 @@ fn round_over_the_wire() {
     assert_eq!(recovered.canonical(), canonical.as_slice());
     assert!(recovered.culprits().is_empty());
 
-    let payloads =
-        channel::decode_messages(&ch, &session, recovered.plaintext(), Some(messages.len()))
+    let decoded =
+        channel::decode_messages(&pp, &session, recovered.plaintext(), Some(messages.len()))
             .expect("messages decode");
     let mut want: Vec<&[u8]> = messages.to_vec();
     want.sort();
-    let got: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
+    let got: Vec<&[u8]> = decoded.iter().map(Vec::as_slice).collect();
     assert_eq!(got, want);
 }

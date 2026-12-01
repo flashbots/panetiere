@@ -14,7 +14,11 @@
 //!   PROFILE_S=8         server count (default 8)
 //!   PROFILE_N=16        canonical client count (default 16)
 //!   PROFILE_ITERS=10    iterations of the timed inner loop (default 10)
-//!   PROFILE_MU=0        KAHE width in polys (0 = the default parameter set)
+//!   PROFILE_ENCODING=ng multiset encoding, `ng` or `iblt` (default ng)
+//!   PROFILE_CAPACITY=0  messages per round (0 = PROFILE_N)
+//!   PROFILE_FRAME_BYTES=5 bytes per frame, a message of up to 4 bytes less
+//!                       (default 5); with the capacity and encoding, this
+//!                       sets the KAHE width
 //!   PROFILE_THRESHOLD=0 Shamir threshold (0 = honest majority, ⌊S/2⌋ + 1)
 //!   PROFILE_ROLE=all    which party's work the timed loop repeats:
 //!                       `all` runs the whole round per iteration;
@@ -24,9 +28,9 @@
 //!
 //! Each role is parallelised the way a deployment is: client rounds run
 //! concurrently across clients, every server unseals and sums its inbox in
-//! parallel with the others, and the recipient runs alone. Messages are all
-//! zero: the protocol's cost does not depend on their values, so the profile
-//! is the protocol and not the RNG.
+//! parallel with the others, and the recipient runs alone. Every client sends
+//! the empty encoding: the protocol's cost does not depend on the plaintext,
+//! so the profile is the protocol and not the encoding.
 //!
 //! Tip: keep ITERS low under callgrind (it adds ~50× overhead). For perf
 //! sampling, push ITERS to 100+ to dilute startup noise.
@@ -36,7 +40,7 @@ use panetiere::pke;
 use panetiere::protocol::client::ClientRound;
 use panetiere::protocol::recipient::recover_unverified_once;
 use panetiere::protocol::server::{run_server_round, unseal_openings, ServerInbox};
-use panetiere::protocol::{ClientId, Commitment, ProtocolParams, ServerId, SessionId};
+use panetiere::protocol::{ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId};
 use panetiere::KahePoly;
 use rand::Rng;
 use rand::SeedableRng;
@@ -174,15 +178,20 @@ fn main() {
     let s = env_usize("PROFILE_S", 8);
     let n = env_usize("PROFILE_N", 16);
     let iters = env_usize("PROFILE_ITERS", 10);
-    let mu = env_usize("PROFILE_MU", 0);
+    let encoding = match std::env::var("PROFILE_ENCODING").as_deref() {
+        Ok("iblt") => Encoding::Iblt,
+        Ok("ng") | Err(_) => Encoding::NewtonGirard,
+        Ok(other) => panic!("PROFILE_ENCODING must be `ng` or `iblt`, not `{other}`"),
+    };
+    let capacity = match env_usize("PROFILE_CAPACITY", 0) {
+        0 => n,
+        c => c,
+    };
+    let frame_bytes = env_usize("PROFILE_FRAME_BYTES", 5);
     let role = Role::from_env();
 
     let mut rng = ChaCha20Rng::from_seed([(s as u8).wrapping_mul(7) ^ n as u8; 32]);
-    let pp = if mu > 0 {
-        ProtocolParams::setup_with_kahe_dims(&mut rng, s, mu)
-    } else {
-        ProtocolParams::setup(&mut rng, s)
-    };
+    let pp = ProtocolParams::setup(&mut rng, s, encoding, capacity, frame_bytes);
     // PROFILE_THRESHOLD = 0 keeps the honest-majority ⌊S/2⌋ + 1.
     let pp = match env_usize("PROFILE_THRESHOLD", 0) {
         0 => pp,
@@ -208,7 +217,7 @@ fn main() {
         .map(|(idx, key)| (ServerId::new(idx as u32), key.public()))
         .collect();
     let client_ids: Vec<ClientId> = (0..n as u32).map(ClientId::new).collect();
-    let messages = vec![vec![KahePoly::default(); pp.message_polys()]; n];
+    let messages = vec![pp.empty_plaintext(); n];
     let cell = Cell {
         pp,
         servers,

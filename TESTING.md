@@ -21,8 +21,8 @@ field arithmetic.
 
 The end-to-end tests in `src/e2e/` are the executable spec: `end_to_end.rs` (canonical round,
 *t*-of-*n*, replay/tamper/norm rejection, anonymity floor, thread
-invariance), `iblt_e2e.rs` and `ng_e2e.rs` (each encoding carried end-to-end,
-with cover traffic), `recipient_e2e.rs` (anchor admission, culprit exclusion, every `RejectReason`).
+invariance), `mse_e2e.rs` (both encodings through every role, with cover
+traffic beyond the capacity), `recipient_e2e.rs` (anchor admission, culprit exclusion, every `RejectReason`).
 `tests/smoke.rs` runs one round through the public API only, with every
 wire item sent as bytes.
 
@@ -116,7 +116,7 @@ The settings are environment variables, all optional:
 | `PAPER_ENCODINGS` | `ng,iblt` | multiset encodings |
 | `PAPER_CLIENTS` | `100,300,300x100` | client counts: `ρ`, or `ρxC` for ρ clients of which C send a message and ρ − C send cover traffic |
 | `PAPER_SERVERS` | `8,16,32` | server counts γ |
-| `PAPER_MSG_BYTES` | `4096,16384` | message sizes in bytes |
+| `PAPER_MSG_BYTES` | `4096,16384` | frame sizes `L` in bytes (messages of up to `L` − 4 bytes) |
 | `PAPER_REPS` | `5` | timed repetitions per role; odd, so the median is a measured value |
 | `PAPER_SEED` | `0` | seed, hashed into every setting's inputs |
 | `PAPER_CSV` | `paper_bench.csv` | output file |

@@ -37,13 +37,13 @@ use std::time::Instant;
 
 use cpu_time::ProcessTime;
 use panetiere::bulletin::{ClientBulletinEntry, ServerBulletinEntry};
-use panetiere::channel::{self, ChannelParams};
+use panetiere::channel;
 use panetiere::pke;
 use panetiere::protocol::client::run_client_round;
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
 use panetiere::protocol::server::{run_server_round, unseal_openings, ServerInbox};
 use panetiere::protocol::{
-    round_wire_sizes, ClientId, Commitment, ProtocolParams, ServerId, SessionId,
+    round_wire_sizes, ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId,
 };
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -52,26 +52,10 @@ use sha2::{Digest, Sha256};
 
 // ── settings ────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Copy, PartialEq)]
-enum Encoding {
-    NewtonGirard,
-    Iblt,
-}
-
-impl Encoding {
-    fn label(self) -> &'static str {
-        match self {
-            Self::NewtonGirard => "ng",
-            Self::Iblt => "iblt",
-        }
-    }
-
-    fn channel(self, rng: &mut ChaCha20Rng, capacity: usize, msg_bytes: usize) -> ChannelParams {
-        let capacity = u32::try_from(capacity).expect("the capacity should fit in a u32");
-        match self {
-            Self::NewtonGirard => ChannelParams::prony_for_messages(capacity, msg_bytes),
-            Self::Iblt => ChannelParams::for_messages(rng, capacity, msg_bytes),
-        }
+fn label(encoding: Encoding) -> &'static str {
+    match encoding {
+        Encoding::NewtonGirard => "ng",
+        Encoding::Iblt => "iblt",
     }
 }
 
@@ -80,6 +64,8 @@ struct Cell {
     rho: usize,
     capacity: usize,
     gamma: usize,
+    /// The paper's `L`: bytes per frame, which holds a message of up to
+    /// `L − 4` bytes and its length.
     msg_bytes: usize,
 }
 
@@ -217,7 +203,6 @@ struct CellResult {
     t: u64,
     q: u64,
     sigma: f64,
-    payload_symbols: usize,
     // bytes
     post_b: usize,
     opening_b: usize,
@@ -248,7 +233,7 @@ fn cell_seed(c: &Cell, seed: u64) -> [u8; 32] {
         h.update((v as u64).to_le_bytes());
     }
     h.update(seed.to_le_bytes());
-    h.update(c.encoding.label());
+    h.update(label(c.encoding));
     h.finalize().into()
 }
 
@@ -272,14 +257,8 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     let seed = cell_seed(c, run_seed);
     let mut rng = ChaCha20Rng::from_seed(seed);
 
-    // Setup: channel, CRS, server keys, session.
-    let ch = c.encoding.channel(&mut rng, c.capacity, c.msg_bytes);
-    assert!(
-        ch.max_payload_bytes() >= c.msg_bytes,
-        "the encoding should fit {}-byte messages",
-        c.msg_bytes
-    );
-    let pp: ProtocolParams = ch.protocol_params(&mut rng, c.gamma);
+    // Setup: CRS with the encoding, server keys, session.
+    let pp = ProtocolParams::setup(&mut rng, c.gamma, c.encoding, c.capacity, c.msg_bytes);
     let server_keys: Vec<pke::PrivateKey> = (0..c.gamma)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();
@@ -291,15 +270,15 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     let sid = SessionId::new(rng.gen());
     let canonical: Vec<ClientId> = (0..c.rho as u32).map(ClientId::new).collect();
     let messages: Vec<Vec<u8>> = (0..c.capacity)
-        .map(|_| (0..c.msg_bytes).map(|_| rng.gen()).collect())
+        .map(|_| (0..pp.max_message_bytes()).map(|_| rng.gen()).collect())
         .collect();
 
     // A client's work, from its message (or none, for cover) to its post and
     // sealed openings as bytes.
     let client = |r: &mut ChaCha20Rng, cid: ClientId, message: Option<&Vec<u8>>| -> ClientWire {
         let plain = match message {
-            Some(m) => channel::encode_message(r, &ch, &sid, m).expect("the message should fit"),
-            None => channel::cover(&ch),
+            Some(m) => channel::encode_message(r, &pp, &sid, m).expect("the message should fit"),
+            None => pp.empty_plaintext(),
         };
         let (post, sealed) = run_client_round(r, &pp, &sid, cid, plain, &servers).into_parts();
         ClientWire {
@@ -403,7 +382,7 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
                 &entries,
             )
             .expect("recovery should succeed");
-            channel::decode_messages(&ch, &sid, recovered.plaintext(), None)
+            channel::decode_messages(&pp, &sid, recovered.plaintext(), None)
                 .expect("decoding should succeed")
         });
         assert_eq!(
@@ -423,7 +402,6 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
         t: pp.plaintext_modulus(),
         q: pp.ciphertext_modulus(),
         sigma: pp.key_sigma(),
-        payload_symbols: ch.payload_symbols(),
         post_b,
         opening_b,
         comm_b,
@@ -476,15 +454,14 @@ fn link_bytes(r: &CellResult) -> [(&'static str, usize); 6] {
 
 fn print_result(r: &CellResult) {
     println!(
-        "{} | ρ = {}, C = {}, γ = {}, {} B messages | t_s = {}, µ = {}, ξ = {} | t = {}, q = {}, σ = {}",
-        r.encoding.label(),
+        "{} | ρ = {}, C = {}, γ = {}, {} B frames | t_s = {}, µ = {} | t = {}, q = {}, σ = {}",
+        label(r.encoding),
         r.rho,
         r.capacity,
         r.gamma,
         r.msg_bytes,
         r.threshold,
         r.mu,
-        r.payload_symbols,
         r.t,
         r.q,
         r.sigma,
@@ -515,7 +492,7 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# {header_note}");
     out.push_str(
-        "encoding,rho,capacity,gamma,msg_bytes,threshold,mu,t,q,sigma,payload_symbols,\
+        "encoding,rho,capacity,gamma,msg_bytes,threshold,mu,t,q,sigma,\
          post_b,opening_b,comm_b,server_entry_b,client_upload_b,server_download_b,recipient_download_b",
     );
     for role in ROLES {
@@ -529,8 +506,8 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
         let links = link_bytes(r);
         let _ = write!(
             out,
-            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
-            r.encoding.label(),
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+            label(r.encoding),
             r.rho,
             r.capacity,
             r.gamma,
@@ -540,7 +517,6 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
             r.t,
             r.q,
             r.sigma,
-            r.payload_symbols,
             r.post_b,
             r.opening_b,
             r.comm_b,

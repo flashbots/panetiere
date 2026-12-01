@@ -1,4 +1,4 @@
-//! End-to-end demo over the path the README recommends: a `channel` payload
+//! End-to-end demo over the path the README recommends: the `channel` message
 //! layer, one client round each, the servers' aggregate, and the recipient's
 //! canonical-set policy.
 //!
@@ -9,12 +9,12 @@
 use std::collections::HashMap;
 
 use panetiere::bulletin::{ClientBulletinEntry, InMemoryBulletin};
-use panetiere::channel::{self, ChannelParams};
+use panetiere::channel;
 use panetiere::pke;
 use panetiere::protocol::client::run_client_round;
 use panetiere::protocol::recipient::{recover_unverified_direct, SetPolicy};
 use panetiere::protocol::server::{run_server_round, unseal_opening, ServerInbox};
-use panetiere::protocol::{ClientId, Commitment, ServerId, SessionId};
+use panetiere::protocol::{ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
@@ -22,7 +22,7 @@ const N_SERVERS: usize = 4;
 const N_COVER: usize = 2;
 /// Anonymity floor: never decrypt over fewer clients than this.
 const MIN_CLIENTS: usize = 4;
-const MESSAGE_BYTES: usize = 32;
+const FRAME_BYTES: usize = 32;
 
 fn main() {
     let mut rng = ChaCha20Rng::from_seed([0u8; 32]);
@@ -37,13 +37,16 @@ fn main() {
     ];
     let n_clients = messages.len() + N_COVER;
 
-    // The payload layer comes first: it sizes the multiset encoding for "this
-    // many messages of this many bytes", and that fixes the KAHE width every
-    // client must contribute.
-    let ch = ChannelParams::for_messages(&mut rng, messages.len() as u32, MESSAGE_BYTES);
-    let pp = ch
-        .protocol_params(&mut rng, N_SERVERS)
-        .with_min_clients(MIN_CLIENTS);
+    // The setup sizes the multiset encoding for "this many messages of this
+    // many bytes", and that fixes the KAHE width every client must contribute.
+    let pp = ProtocolParams::setup(
+        &mut rng,
+        N_SERVERS,
+        Encoding::Iblt,
+        messages.len(),
+        FRAME_BYTES,
+    )
+    .with_min_clients(MIN_CLIENTS);
 
     println!(
         "Panetière demo: {} clients ({} messages + {} cover), {} servers, t = {}",
@@ -54,9 +57,9 @@ fn main() {
         pp.threshold(),
     );
     println!(
-        "  payload width {} KahePoly, up to {} bytes per message",
-        ch.n_polys(),
-        ch.max_payload_bytes(),
+        "  plaintext width {} KahePoly, up to {} bytes per message",
+        pp.message_polys(),
+        pp.max_message_bytes(),
     );
 
     // Long-lived server keys, plus a session id unique to this execution.
@@ -76,8 +79,8 @@ fn main() {
     for i in 0..n_clients {
         let cid = ClientId::new(i as u32);
         let contribution = match messages.get(i) {
-            Some(m) => channel::encode_message(&mut rng, &ch, &session, m).expect("payload fits"),
-            None => channel::cover(&ch),
+            Some(m) => channel::encode_message(&mut rng, &pp, &session, m).expect("message fits"),
+            None => pp.empty_plaintext(),
         };
         let round = run_client_round(&mut rng, &pp, &session, cid, contribution, &servers);
 
@@ -126,8 +129,8 @@ fn main() {
     )
     .expect("recover");
 
-    let payloads =
-        channel::decode_messages(&ch, &session, recovered.plaintext(), Some(messages.len()))
+    let decoded =
+        channel::decode_messages(&pp, &session, recovered.plaintext(), Some(messages.len()))
             .expect("peel");
 
     println!(
@@ -137,13 +140,13 @@ fn main() {
     );
     println!(
         "recovered {} messages, sorted — the order says nothing about who sent what:",
-        payloads.len(),
+        decoded.len(),
     );
-    for p in &payloads {
+    for p in &decoded {
         println!("  {:?}", std::str::from_utf8(p).unwrap_or("<non-utf8>"));
     }
 
-    let got: Vec<&[u8]> = payloads.iter().map(Vec::as_slice).collect();
+    let got: Vec<&[u8]> = decoded.iter().map(Vec::as_slice).collect();
     let mut want: Vec<&[u8]> = messages.to_vec();
     want.sort();
     assert_eq!(got, want);

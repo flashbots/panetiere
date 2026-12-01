@@ -37,6 +37,11 @@ pub const KAHE_MODULUS_OVER_TWO: i64 = (KAHE_MODULUS - 1) / 2;
 /// `⌊log₂ t⌋ = 34` bits per coordinate.
 pub const PLAINTEXT_MODULUS: u64 = 17_183_014_913;
 
+/// Bits per symbol of `Z_t`, `⌊log₂ t⌋`, so every chunk is a distinct residue
+/// mod `t`. Both multiset encodings chunk their elements this way.
+pub(crate) const BITS_PER_CHUNK: usize = PLAINTEXT_MODULUS.ilog2() as usize;
+const _: () = assert!((1u64 << BITS_PER_CHUNK) <= PLAINTEXT_MODULUS);
+
 const CS_AUX_RNS_MODULI: [u32; 2] = [1_073_692_673, 1_073_668_097];
 
 fn kahe_ring() -> &'static Ring64<N> {
@@ -94,6 +99,13 @@ pub(crate) fn center_lifted_i64(value: i64, modulus: i64) -> i64 {
     debug_assert!(modulus % 2 == 1);
     debug_assert!((0..modulus).contains(&value));
     value - (modulus & -((value > modulus / 2) as i64))
+}
+
+/// The lifted representative of a centered `value`, without a division.
+#[inline]
+pub(crate) fn lift_centered_i64(value: i64, modulus: i64) -> i64 {
+    debug_assert!((-(modulus / 2)..=modulus / 2).contains(&value));
+    value + (modulus & (value >> 63))
 }
 
 #[inline]
@@ -647,6 +659,9 @@ mod tests {
             }
             assert_eq!(center_i64(h, m), h);
             assert_eq!(center_i64(h + 1, m), -h);
+            for x in [0, 1, -1, 2, -2, h - 1, -(h - 1), h, -h] {
+                assert_eq!(lift_centered_i64(x, m), x.rem_euclid(m), "x = {x}");
+            }
         }
         for m in [CS_MODULUS, HVC_MODULUS] {
             let h = m / 2;
