@@ -24,6 +24,8 @@ pub mod protocol;
 mod reference_params;
 pub(crate) mod rings;
 pub(crate) mod sss;
+#[cfg(test)]
+mod valgrind;
 
 pub use rings::{KahePoly, N};
 

@@ -427,3 +427,127 @@ mod tests {
     }
     const KNOWN: [i64; 16] = [1, -4, -7, 1, -1, -4, 3, -3, -6, 11, 1, -1, 6, 0, 4, -5];
 }
+
+/// Tests that the code doesn't branch or access memory depending on secrets, run
+/// under Valgrind by `scripts/ct_check.py`, which reports both for data marked
+/// secret: here the sample's random bits. Each kernel is called directly, since
+/// `count` only runs one of them on a given CPU.
+#[cfg(test)]
+mod ct {
+    use super::*;
+    use crate::valgrind::{public, secret};
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha20Rng;
+
+    /// Random words, with `hi` or `mid` at `u64::MAX` in some lanes, where the
+    /// kernels use their second and third tiers.
+    fn inputs() -> Vec<Words> {
+        let mut rng = ChaCha20Rng::from_seed([7; 32]);
+        (0..64)
+            .map(|i| {
+                let mut u = Words::default();
+                for k in 0..LANES {
+                    u.hi[k] = if (i + k) % 3 == 0 {
+                        u64::MAX
+                    } else {
+                        rng.next_u64()
+                    };
+                    u.mid[k] = if (i + k) % 5 == 0 {
+                        u64::MAX
+                    } else {
+                        rng.next_u64()
+                    };
+                    u.lo[k] = rng.next_u64();
+                }
+                u
+            })
+            .collect()
+    }
+
+    fn check(kernel: impl Fn(&Words) -> [i64; LANES]) {
+        for u in inputs() {
+            secret(&u);
+            let out = std::hint::black_box(kernel(std::hint::black_box(&u)));
+            public(&out);
+            assert!(out.iter().all(|&x| (0..=MAX_ABS).contains(&x)));
+        }
+    }
+
+    #[test]
+    #[ignore = "run under Valgrind by scripts/ct_check.py"]
+    fn count_scalar_does_not_branch_or_index_on_secrets() {
+        check(count_scalar);
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    #[ignore = "run under Valgrind by scripts/ct_check.py"]
+    fn count_avx2_does_not_branch_or_index_on_secrets() {
+        assert!(
+            is_x86_feature_detected!("avx2"),
+            "the CPU should have AVX2, as Valgrind reports it"
+        );
+        // SAFETY: the CPU has AVX2.
+        check(|u| unsafe { count_avx2(u) });
+    }
+
+    /// An RNG whose output is secret. The sampler only draws with `fill_bytes`.
+    struct SecretRng(ChaCha20Rng);
+
+    impl RngCore for SecretRng {
+        fn next_u32(&mut self) -> u32 {
+            unreachable!("the sampler should only call fill_bytes")
+        }
+        fn next_u64(&mut self) -> u64 {
+            unreachable!("the sampler should only call fill_bytes")
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            self.0.fill_bytes(dest);
+            secret(dest);
+        }
+        fn try_fill_bytes(&mut self, _dest: &mut [u8]) -> Result<(), rand::Error> {
+            unreachable!("the sampler should only call fill_bytes")
+        }
+    }
+
+    impl CryptoRng for SecretRng {}
+
+    #[test]
+    #[ignore = "run under Valgrind by scripts/ct_check.py"]
+    fn sample_poly_does_not_branch_or_index_on_secrets() {
+        let mut rng = SecretRng(ChaCha20Rng::from_seed([9; 32]));
+        let p = std::hint::black_box(sample_poly(&mut rng));
+        public(&p);
+        assert!(p.coeffs().iter().all(|x| x.abs() <= MAX_ABS));
+    }
+
+    #[test]
+    #[ignore = "control: Valgrind should report it"]
+    fn control_branch() {
+        for u in inputs() {
+            secret(&u);
+            let mut n = 0u64;
+            for &h in &u.hi {
+                if std::hint::black_box(h) > 1 << 63 {
+                    n = std::hint::black_box(n + 1);
+                }
+            }
+            public(&n);
+            std::hint::black_box(n);
+        }
+    }
+
+    #[test]
+    #[ignore = "control: Valgrind should report it"]
+    fn control_index() {
+        for u in inputs() {
+            secret(&u);
+            let i = (u.lo[0] % 64) as usize;
+            // SAFETY: i < 64 ≤ TABLE.len(). Without a bounds check, only the
+            // address depends on i.
+            let x = unsafe { std::hint::black_box(&TABLE).get_unchecked(i)[0] };
+            public(&x);
+            std::hint::black_box(x);
+        }
+    }
+}
