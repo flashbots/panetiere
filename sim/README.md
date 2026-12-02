@@ -57,6 +57,37 @@ containers. So the host's glibc must not be newer than trixie's (2.41), or the
 binary will not start in the containers. If your cargo config builds with
 `target-cpu=native`, the containers must also run on the same kind of CPU.
 
+## Several machines
+
+`deploy.sh` runs the same deployment over several machines reached by ssh.
+Each node still gets its own container with its own shaped link, but nodes
+reach each other at `<host>:<port>`, and the coordinator runs on the
+bulletin's host. It takes every `run.sh` setting, plus a file naming the hosts
+for each role:
+
+```
+bulletin  sim-a
+recipient sim-b
+server    sim-c sim-d sim-e sim-f
+client    sim-g
+```
+
+Servers and clients are spread over their hosts in turn.
+
+```bash
+SIM_HOSTS=hosts.txt sim/deploy.sh check          # docker, kernel modules, clock
+SIM_HOSTS=hosts.txt SIM_ROUNDS=2 sim/deploy.sh
+```
+
+Every host needs Docker (run with `sudo`), the `ifb` and `sch_netem` kernel
+modules, a synced clock, and must reach the others on ports 8080, 8081,
+8100+ (servers) and 9000+ (clients). The binary is built here and shipped
+inside the image, so the hosts need no checkout. If the hosts reach each
+other by a short name but this machine needs a longer one for ssh, set
+`SIM_SSH_DOMAIN` (for example `.coat-trench.ts.net`).
+
+Spans from different machines only line up as well as their clocks agree.
+
 ## Roles
 
 | Role | Does |
