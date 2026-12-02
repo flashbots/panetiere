@@ -2,7 +2,7 @@ use std::future::Future;
 
 use tokio::net::TcpListener;
 
-use crate::setup::Setup;
+use crate::setup::{Encoding, Setup};
 use crate::{bulletin, client, coordinator, recipient, server};
 
 async fn spawn<F>(start: impl FnOnce(TcpListener) -> F) -> eyre::Result<String>
@@ -16,13 +16,23 @@ where
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn every_role_over_localhost_recovers_the_messages() -> eyre::Result<()> {
+async fn every_role_over_localhost_recovers_the_messages_with_iblt() -> eyre::Result<()> {
+    round_over_localhost(Encoding::Iblt).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_role_over_localhost_recovers_the_messages_with_ng() -> eyre::Result<()> {
+    round_over_localhost(Encoding::Ng).await
+}
+
+async fn round_over_localhost(encoding: Encoding) -> eyre::Result<()> {
     let setup = Setup {
         seed: 7,
         servers: 3,
         clients: 4,
         messages: 3,
         message_bytes: 32,
+        encoding,
         min_clients: 4,
     };
     let any = "127.0.0.1:0".parse()?;

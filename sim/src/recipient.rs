@@ -113,7 +113,7 @@ async fn round(
                 .filter(|c| worker.setup.message(c.get()).is_some())
                 .count();
             let messages = channel::decode_messages(
-                &worker.params.channel,
+                &worker.params.protocol,
                 &sid,
                 recovered.plaintext(),
                 Some(expected),

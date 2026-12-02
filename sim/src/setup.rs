@@ -1,7 +1,6 @@
-use clap::Args;
-use eyre::{ensure, eyre};
-use panetiere::channel::ChannelParams;
-use panetiere::protocol::ProtocolParams;
+use clap::{Args, ValueEnum};
+use eyre::ensure;
+use panetiere::protocol::{self, ProtocolParams};
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Serialize};
@@ -20,15 +19,34 @@ pub(crate) struct Setup {
     /// Clients `0..messages` send a real message, the rest send cover traffic.
     #[arg(long, env = "SIM_MESSAGES", default_value_t = 6)]
     pub(crate) messages: usize,
+    /// Length of every message. Each one is padded to this length with zeros.
     #[arg(long, env = "SIM_MESSAGE_BYTES", default_value_t = 32)]
     pub(crate) message_bytes: usize,
+    #[arg(long, env = "SIM_ENCODING", value_enum, default_value_t = Encoding::Iblt)]
+    pub(crate) encoding: Encoding,
     /// Smallest client set the recipient will decrypt over.
     #[arg(long, env = "SIM_MIN_CLIENTS", default_value_t = 1)]
     pub(crate) min_clients: usize,
 }
 
+/// How messages are packed into the sum.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Encoding {
+    Iblt,
+    Ng,
+}
+
+impl From<Encoding> for protocol::Encoding {
+    fn from(encoding: Encoding) -> Self {
+        match encoding {
+            Encoding::Iblt => Self::Iblt,
+            Encoding::Ng => Self::NewtonGirard,
+        }
+    }
+}
+
 pub(crate) struct Params {
-    pub(crate) channel: ChannelParams,
     pub(crate) protocol: ProtocolParams,
 }
 
@@ -42,27 +60,43 @@ impl Setup {
             self.messages,
             self.clients,
         );
-        let capacity = u32::try_from(self.messages).map_err(|_| eyre!("too many messages"))?;
+        let longest = Self::text(self.clients.saturating_sub(1)).len();
+        ensure!(
+            longest <= self.message_bytes,
+            "messages need at least {longest} bytes to fit the client's text",
+        );
 
         let mut seed = [0u8; 32];
         seed[..8].copy_from_slice(&self.seed.to_le_bytes());
         let mut rng = ChaCha20Rng::from_seed(seed);
-        let channel = ChannelParams::for_messages(&mut rng, capacity, self.message_bytes);
-        let protocol = channel
-            .protocol_params(&mut rng, self.servers)
-            .with_min_clients(self.min_clients);
+        // a frame also holds the message's length in 4 bytes.
+        let protocol = ProtocolParams::setup(
+            &mut rng,
+            self.servers,
+            self.encoding.into(),
+            self.messages,
+            self.message_bytes + 4,
+        )
+        .with_min_clients(self.min_clients);
         ensure!(
             self.clients <= protocol.max_clients(),
             "{} clients is more than the {} these parameters can sum",
             self.clients,
             protocol.max_clients(),
         );
-        Ok(Params { channel, protocol })
+        Ok(Params { protocol })
     }
 
     /// The payload client `index` sends, or `None` if it only sends cover.
     pub(crate) fn message(&self, index: u32) -> Option<Vec<u8>> {
-        ((index as usize) < self.messages)
-            .then(|| format!("message from client {index}").into_bytes())
+        ((index as usize) < self.messages).then(|| {
+            let mut message = Self::text(index as usize).into_bytes();
+            message.resize(self.message_bytes, 0);
+            message
+        })
+    }
+
+    fn text(index: usize) -> String {
+        format!("message from client {index}")
     }
 }

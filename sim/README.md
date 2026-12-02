@@ -52,6 +52,11 @@ so idle time and the critical path are visible at a glance.
 Needs Docker with Compose, and `jq` for `analyze.sh`. The containers need `NET_ADMIN`, and the host needs
 the `ifb` and `sch_netem` kernel modules for download shaping.
 
+`run.sh` builds the binary on the host and runs it in `debian:trixie-slim`
+containers. So the host's glibc must not be newer than trixie's (2.41), or the
+binary will not start in the containers. If your cargo config builds with
+`target-cpu=native`, the containers must also run on the same kind of CPU.
+
 ## Roles
 
 | Role | Does |
@@ -72,8 +77,9 @@ All settings are environment variables.
 | Variable | Default | |
 |---|---|---|
 | `SIM_SERVERS` / `SIM_CLIENTS` | 4 / 8 | |
-| `SIM_MESSAGES` | `SIM_CLIENTS` | clients `0..SIM_MESSAGES` send a message, the rest send cover. Every post has room for this many messages, so a post grows with `messages × message bytes` (measured: about 16–18× that payload at 8 messages, about 5.5× at 64), and the recipient downloads every post |
-| `SIM_MESSAGE_BYTES` | 32 | |
+| `SIM_MESSAGES` | `SIM_CLIENTS` | clients `0..SIM_MESSAGES` send a message, the rest send cover. Every post has room for this many messages, so a post grows with `messages × message bytes` (measured with `iblt`: about 16–18× that payload at 8 messages, about 5.5× at 64; with `ng`: about 1.5–2× at 8 messages, about 1.4× at 64), and the recipient downloads every post |
+| `SIM_MESSAGE_BYTES` | 32 | length of every message. Client `i` sends `message from client i` padded with zeros to this length, so it must be at least 21–24 bytes depending on the client count. A frame adds 4 bytes for the length |
+| `SIM_ENCODING` | `iblt` | how messages are packed into the sum: `iblt` or `ng` (Newton–Girard) |
 | `SIM_ROUNDS` | 1 | the first round includes connection setup, so use 2 or more and compare |
 | `SIM_LABEL` | none | copied into every report; `sweep.sh` sets it |
 | `SIM_RESULTS` | `target/sim/results.jsonl` | |
@@ -111,9 +117,10 @@ empty string to leave that part of the link unshaped.
 - **Host packet queue.** Each address lookup is copied to every container, so
   big runs send bursts of packets that overflow the host's incoming queue
   (`net.core.netdev_max_backlog`, 1000 by default). Dropped packets act like
-  extra loss, and at 64 clients and 16 servers nodes fail to connect.
-  `run.sh` warns when the host dropped packets during a run; raise the queue
-  with `sudo sysctl -w net.core.netdev_max_backlog=30000`.
+  extra loss. `run.sh` warns when the host dropped packets during a run; raise
+  the queue with `sudo sysctl -w net.core.netdev_max_backlog=30000`.
+- **64 clients and 16 servers** does not run yet, even with no dropped
+  packets: some connections stop for minutes. The cause is not found.
 - **Memory.** About 55 MB per client at 8 messages of 16 kB. The bulletin keeps
   every post in memory.
 - **Docker.** A bridge network takes at most about 1000 containers.

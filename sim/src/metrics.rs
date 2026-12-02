@@ -177,8 +177,11 @@ pub(crate) fn take_usage() -> Usage {
     usage
 }
 
+/// The network interface Docker gives each container on its bridge network.
+const INTERFACE: &str = "eth0";
+
 fn interface_counter(name: &str) -> Option<u64> {
-    let path = format!("/sys/class/net/eth0/statistics/{name}");
+    let path = format!("/sys/class/net/{INTERFACE}/statistics/{name}");
     std::fs::read_to_string(path).ok()?.trim().parse().ok()
 }
 

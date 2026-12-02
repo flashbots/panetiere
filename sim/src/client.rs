@@ -85,13 +85,12 @@ async fn round(
     let worker = node.clone();
     let output = tokio::task::spawn_blocking(move || -> eyre::Result<_> {
         let mut rng = ChaCha20Rng::from_entropy();
-        let ch = &worker.params.channel;
-        let contribution = match worker.setup.message(index) {
-            Some(m) => channel::encode_message(&mut rng, ch, &sid, &m)
-                .map_err(|e| eyre::eyre!("failed to encode message: {e:?}"))?,
-            None => channel::cover(ch),
-        };
         let pp = &worker.params.protocol;
+        let contribution = match worker.setup.message(index) {
+            Some(m) => channel::encode_message(&mut rng, pp, &sid, &m)
+                .map_err(|e| eyre::eyre!("failed to encode message: {e:?}"))?,
+            None => pp.empty_plaintext(),
+        };
         Ok(run_client_round(
             &mut rng,
             pp,

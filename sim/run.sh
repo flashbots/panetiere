@@ -16,6 +16,7 @@ cd "$(dirname "$0")/.."
 : "${SIM_MESSAGES:=$SIM_CLIENTS}"
 : "${SIM_MESSAGE_BYTES:=32}"
 : "${SIM_MIN_CLIENTS:=1}"
+: "${SIM_ENCODING:=iblt}"
 : "${SIM_ROUNDS:=1}"
 : "${SIM_LABEL:=}"
 
@@ -113,6 +114,7 @@ x-setup: &setup
   SIM_MESSAGES: "$SIM_MESSAGES"
   SIM_MESSAGE_BYTES: "$SIM_MESSAGE_BYTES"
   SIM_MIN_CLIENTS: "$SIM_MIN_CLIENTS"
+  SIM_ENCODING: "$SIM_ENCODING"
   RUST_LOG: "\${RUST_LOG:-info}"
 x-node: &node
   image: panetiere-sim

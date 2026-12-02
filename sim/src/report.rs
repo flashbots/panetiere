@@ -28,6 +28,6 @@ pub(crate) struct RoundReport {
     pub(crate) setup: Setup,
     /// The coordinator's own view of each phase, control requests included.
     pub(crate) phases: Vec<Span>,
-    /// Every node's report: clients, then servers, then the recipient.
+    /// Every node's report: clients, then servers, then the recipient, then the bulletin.
     pub(crate) nodes: Vec<NodeReport>,
 }
