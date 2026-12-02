@@ -18,10 +18,10 @@ The other files in this directory:
 The implementation uses one fixed parameter set, `reference.json`, generated with
 
 ```sh
-python3 generate_params.py --rho 300 --gamma 8192 --msg-bytes 1048576 --json reference.json
+python3 generate_params.py --rho 300 --gamma 8192 --msg-bytes 1048580 --json reference.json
 ```
 
-(ε_KAHE = 2^-100, ε_MSE = 2^-40, Newton–Girard encoding). Every condition of the paper only gets easier for fewer clients, fewer servers, smaller messages and a smaller capacity, so the fixed values stay valid for every setting with
+(ε_KAHE = 2^-100, ε_MSE = 2^-40, Newton–Girard encoding). `--msg-bytes` is the paper's L, the frame the implementation masks: a message of up to 1 MiB and its 4-byte length. Every condition of the paper only gets easier for fewer clients, fewer servers, smaller messages and a smaller capacity, so the fixed values stay valid for every setting with
 
 - at most ρ = 300 clients and a capacity C ≤ ρ,
 - at most γ = 150,412 servers (Shamir sharing over Z_p needs p > γ),
@@ -33,8 +33,8 @@ at the same ε. Compared to parameters optimized for 300 clients, 32 servers and
 
 **Derived from the concrete setting** (ρ clients, C ≤ ρ senders, γ servers, message length |m|):
 
-- Newton–Girard encoding: ξ = ξ_nonce + ⌈|m| / (ω · b)⌉ elements of F_{t^ω} per message, and µ = ⌈ω · C · (1 + ξ) / n⌉ ring elements per ciphertext.
-- IBLT encoding: the shape θ × δ for capacity C at ε_MSE (from the shape search; there is no closed formula), the key length ω = 2, ξ = ξ_nonce + ⌈|m| / b⌉ with ξ_nonce = 6, and µ = ⌈θ · δ · (1 + ω + ξ) / n⌉. The IBLT encoding is larger, so the maximum message size depends on C, e.g. about 384 KiB for C = 300 and 900 KiB for C = 100.
+- Newton–Girard encoding: ξ = ⌈(ℓ + |m|) / (ω · b)⌉ elements of F_{t^ω} per message, with the nonce length ℓ = 208 bits, and µ = ⌈ω · C · (1 + ξ) / n⌉ ring elements per ciphertext.
+- IBLT encoding: the shape θ × δ for capacity C at ε_MSE (from the shape search; there is no closed formula), the key length ω = 2, ξ = ⌈(ℓ + |m|) / b⌉, and µ = ⌈θ · δ · (1 + ω + ξ) / n⌉. The IBLT encoding is larger, so the maximum message size depends on C, e.g. about 384 KiB for C = 300 and 900 KiB for C = 100.
 - Chipmunk tree depth τ = ⌈log₂ γ⌉ and the Shamir threshold ⌊γ/2⌋ + 1.
 - The aggregated norm bounds β_agg = ρ·β (leaf commitment) and ρ·η (Chipmunk), which also set the packing width of the aggregated openings.
 
@@ -94,15 +94,15 @@ A file written by `--json` looks as follows. `generated` and `command` are optio
 
 ```json
 {
-  "generated": "2026-11-05T11:36:18",
+  "generated": "2026-11-30T12:08:36",
   "command": "generate_params.py --rho 100 --msg-bytes 20 --eps-mse 100 --mse IBLT --json params.json",
   "setting": {
     "rho": 100, "gamma": 8, "n": 2048, "secpar": 128,
     "msg_bytes": 20, "eps_kahe": 100, "eps_mse": 100, "mse": "IBLT"
   },
   "kahe": {
-    "t": 1073741827, "q": 1979283251201, "mu": 6, "sigma": 6.51, "nu": 949,
-    "mse": {"theta": 24, "delta": 28, "omega": 4, "xi": 13, "chunk_bits": 30, "xi_nonce": 7}
+    "t": 576716801, "q": 1063091617793, "mu": 6, "sigma": 6.51, "nu": 949,
+    "mse": {"theta": 24, "delta": 28, "omega": 4, "xi": 13, "chunk_bits": 29, "nonce_bits": 200}
   },
   "leaf": {"p": 38149, "beta": 69, "beta_agg": 6900, "kappa": 5, "mu": 1},
   "chipmunk": {"q": 65537, "eta": 128, "kappa": 2, "kappa_prime": 2,
@@ -113,13 +113,15 @@ A file written by `--json` looks as follows. `generated` and `command` are optio
 `params.schema.json` describes every field. In short:
 
 - `setting` is the setting the parameters are for. `setting.mse` (`"IBLT"` or `"NG"`) determines the fields of `kahe.mse`:
-  - IBLT: `theta` (rows), `delta` (cells per row), `omega` (key length), `xi` (element length), `chunk_bits`, `xi_nonce`.
-  - NG: `rho` (capacity, must equal `setting.capacity`, or `setting.rho` if it is omitted), `omega` (extension degree), `xi`, `chunk_bits`, `xi_nonce`.
+  - IBLT: `theta` (rows), `delta` (cells per row), `omega` (key length), `xi` (element length), `chunk_bits`, `nonce_bits`.
+  - NG: `rho` (capacity, must equal `setting.capacity`, or `setting.rho` if it is omitted), `omega` (extension degree), `xi`, `chunk_bits`, `nonce_bits`.
 - `kahe` holds the KAHE moduli t and q, the number of ring elements µ per ciphertext, the Gaussian parameter σ and the key norm bound ν.
 - `leaf` holds the leaf commitment: the modulus p (also the Shamir field and the VC message space R_p), the norm bounds β and β_agg, and the randomness and message lengths κ and µ.
 - `chipmunk` holds the Chipmunk vector commitment: the modulus q, the decomposition parameter η (base 2η+1), the limb counts κ and κ', the norm bound β_agg, the tree depth τ and the leaf length ξ.
 
 All values are JSON integers (`5.0` is rejected), except `sigma`, which must be a positive multiple of 0.01. Two consistency conditions cannot be expressed in the schema and are checked by the script: σ is a multiple of 0.01, and `chipmunk.tau` is the smallest τ with 2^τ ≥ γ.
+
+The script picks `nonce_bits` as the smallest whole number of bytes that meets the nonce bound ρ(Q + ρ)/2^ℓ ≤ 2^-λ for the setting. `--check-only` accepts any ℓ that meets it: the implementation fixes ℓ = 208, the smallest for ρ = 300, which also passes for every smaller ρ.
 
 ## Verifying parameters used elsewhere
 

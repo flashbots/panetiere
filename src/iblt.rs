@@ -1,35 +1,36 @@
-//! Additive Multi-Set Encoding
+//! The IBLT multiset encoding.
 //!
 //! ```text
-//!   r ← Z_{t^L}                            (per-element randomness)
-//!   r_ℓ := (r / t^ℓ) mod t                 (ℓ ∈ [L])
-//!   for i ∈ [γ]:
+//!   r ← Z_{t^ω}                            (per-element key)
+//!   r_k := (r / t^k) mod t                 (k ∈ [ω])
+//!   for i ∈ [θ]:
 //!     j := AES-128_{prf_key}(i ‖ r) mod δ
-//!     C[i,j] += 1; K_ℓ[i,j] += r_ℓ
+//!     C[i,j] += 1; K_k[i,j] += r_k
 //!     V_s[i,j] += x_s                      (s ∈ [ξ])
 //! ```
 
-use crate::{KahePoly, N};
 use aes::cipher::{BlockEncrypt as _, KeyInit as _};
 use aes::Aes128;
 use rand::Rng;
+use rayon::prelude::*;
 
-use crate::rings::PLAINTEXT_MODULUS;
+use crate::chunking;
+use crate::iblt_shape::iblt_shape;
+use crate::mse::{MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
+use crate::rings::{center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
 
-const T: i64 = PLAINTEXT_MODULUS as i64;
-const T_OVER_TWO: i64 = T / 2;
-/// Number of base-`t` limbs for `r`: fixed at 2. `r ∈ Z_{t^2}`.
-pub const K_LIMBS: usize = 2;
-/// AES-128 key length for the position PRF.
-pub const PRF_KEY_BYTES: usize = 16;
+/// The key length `ω`: a key `r ∈ Z_{t^ω}` has `ω` base-`t` limbs.
+pub const IBLT_OMEGA: usize = 2;
+// AES-128 takes the encoding's whole key as its key.
+const _: () = assert!(KEY_BYTES == 16);
 /// Bytes of the AES block that carry the row index; `r` takes the rest.
 const ROW_BYTES: usize = 4;
-/// `t^K_LIMBS`, the size of the randomness space. `t^2 ≈ 2^68`, so u128.
+/// `t^ω`, the number of keys. `t^2 ≈ 2^68`, so u128.
 const R_SPACE: u128 = {
     let t = PLAINTEXT_MODULUS as u128;
     let mut p: u128 = 1;
     let mut i = 0;
-    while i < K_LIMBS {
+    while i < IBLT_OMEGA {
         p *= t;
         i += 1;
     }
@@ -40,121 +41,41 @@ const R_SPACE: u128 = {
 const _: () = assert!(R_SPACE <= 1u128 << ((16 - ROW_BYTES) * 8));
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct IbltParams {
-    pub gamma: usize,
+pub struct Iblt {
+    /// Rows.
+    theta: usize,
     /// Buckets per row.
-    pub delta: usize,
-    /// The paper's ρ: `decode` emits at most this many elements, which bounds
-    /// its work on a forged table.
-    pub capacity: usize,
-    pub payload_symbols: usize,
+    delta: usize,
+    /// The most elements one sum holds: `decode` emits at most this many,
+    /// which bounds its work on a forged table.
+    capacity: usize,
+    /// Bytes per element; an element is chunked into
+    /// [`Self::element_symbols`] symbols of `Z_t`.
+    element_bytes: usize,
     /// AES-128 key for the bucket positions. Sampled uniformly at setup and
     /// shared with every client and the recipient; it may be public but must
     /// not be chosen by anyone.
-    pub prf_key: [u8; PRF_KEY_BYTES],
+    prf_key: [u8; KEY_BYTES],
 }
 
-impl IbltParams {
-    /// Uniform `γ × δ` layout (standard IBLT shape) for up to `capacity`
-    /// elements, with a freshly sampled PRF key. For whoever sets up the
-    /// session; the key then travels to the other parties with the rest of
-    /// the parameters.
-    #[cfg(test)]
-    pub fn new<R: rand::CryptoRng + Rng>(
-        rng: &mut R,
-        gamma: usize,
-        delta: usize,
-        capacity: usize,
-        payload_symbols: usize,
-    ) -> Self {
-        let mut prf_key = [0u8; PRF_KEY_BYTES];
-        rng.fill(&mut prf_key);
-        Self::with_key(gamma, delta, capacity, payload_symbols, prf_key)
-    }
-
-    /// Same layout under a PRF key received from the session's setup. Every
-    /// party must hold the same key or their bucket positions disagree.
-    pub fn with_key(
-        gamma: usize,
-        delta: usize,
-        capacity: usize,
-        payload_symbols: usize,
-        prf_key: [u8; PRF_KEY_BYTES],
-    ) -> Self {
-        assert!(gamma >= 2, "γ must be ≥ 2 (Theorem 3 needs γ ≥ 2)");
-        assert!(delta >= 1, "δ must be ≥ 1");
-        assert!(capacity >= 1, "capacity must be ≥ 1");
-        assert!(
-            (capacity as u64) < PLAINTEXT_MODULUS,
-            "capacity must be below the modulus t"
-        );
-        assert!(payload_symbols >= 1, "payload_symbols must be ≥ 1");
-        Self {
-            gamma,
-            delta,
-            capacity,
-            payload_symbols,
-            prf_key,
-        }
-    }
-
-    pub fn total_cells(&self) -> usize {
-        self.gamma * self.delta
-    }
-
-    /// `(1 + K_LIMBS + payload_symbols)` scalars per cell: C, K_0…K_{L-1},
-    /// V_0…V_{ξ-1}.
-    pub fn total_scalars(&self) -> usize {
-        (1 + K_LIMBS + self.payload_symbols) * self.total_cells()
-    }
-
-    /// `t^K_LIMBS`, the size of the randomness space.
-    pub fn r_space(&self) -> u128 {
-        R_SPACE
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct IbltEncoding {
-    pub params: IbltParams,
-    /// Counters per cell; row-major `gamma × delta`.
-    pub c: Vec<i64>,
-    /// Randomness accumulator limbs. `k[ℓ]` has `gamma*delta` entries.
-    pub k: Vec<Vec<i64>>,
-    /// Payload accumulator symbols. `v[s]` has `gamma*delta` entries.
-    pub v: Vec<Vec<i64>>,
-}
-
+/// Why the IBLT could not decode a sum of encodings.
 #[derive(Debug, PartialEq)]
 pub enum IbltError {
+    /// Cells remain that peeling cannot resolve: the sum holds more elements
+    /// than the capacity, or is not a sum of encodings, or, with probability
+    /// at most `2^-EPS_MSE`, it is an honest sum within the capacity.
     PeelStalled,
     /// Peeling produced more than `capacity` elements, so the table is not an
     /// honest sum of at most `capacity` insertions.
     OverCapacity,
     /// A cell with count one holds a key that does not hash to that cell, so
-    /// the table was not produced by `insert`.
+    /// the table is not a sum of encodings.
     KeyMismatch,
-    PayloadArity,
 }
 
-#[inline]
-fn reduce(x: i64) -> i64 {
-    let mut r = x.rem_euclid(T);
-    if r > T_OVER_TWO {
-        r -= T;
-    }
-    r
-}
-
-/// Canonical unsigned rep `[0, t)` from centered `[-t/2, t/2]`.
-#[inline]
-fn to_canonical(x: i64) -> u128 {
-    x.rem_euclid(T) as u128
-}
-
-/// The position PRF with its key schedule expanded once, so the `γ` lookups
+/// The position PRF with its key schedule expanded once, so the `θ` lookups
 /// of an insertion or a peel share it.
-fn prf_cipher(key: &[u8; PRF_KEY_BYTES]) -> Aes128 {
+fn prf_cipher(key: &[u8; KEY_BYTES]) -> Aes128 {
     Aes128::new(key.as_slice().into())
 }
 
@@ -169,230 +90,231 @@ fn prf_bucket(cipher: &Aes128, row: usize, r: u128, delta: usize) -> usize {
     (u128::from_le_bytes(block) % delta as u128) as usize
 }
 
-impl IbltEncoding {
-    pub fn new(params: IbltParams) -> Self {
-        let n = params.total_cells();
-        let k = (0..K_LIMBS).map(|_| vec![0i64; n]).collect();
-        let v = (0..params.payload_symbols).map(|_| vec![0i64; n]).collect();
+impl Iblt {
+    /// The IBLT for up to `capacity` elements of `element_bytes` bytes: the
+    /// smallest `θ × δ` table whose decoding fails with probability at most
+    /// `2^-EPS_MSE`, under the PRF key `prf_key`.
+    pub(crate) fn new(capacity: usize, element_bytes: usize, prf_key: [u8; KEY_BYTES]) -> Self {
+        assert!(capacity >= 1, "capacity must be ≥ 1");
+        assert!(
+            (capacity as u64) < PLAINTEXT_MODULUS,
+            "capacity must be below the modulus t"
+        );
+        assert!(element_bytes >= 1, "element_bytes must be ≥ 1");
+        let (theta, delta) = iblt_shape(capacity, EPS_MSE);
         Self {
-            c: vec![0; n],
-            k,
-            v,
-            params,
+            theta,
+            delta,
+            capacity,
+            element_bytes,
+            prf_key,
         }
     }
 
-    fn idx(&self, row: usize, col: usize) -> usize {
-        row * self.params.delta + col
+    /// `ξ`: symbols per element.
+    pub(crate) fn element_symbols(&self) -> usize {
+        chunking::symbols(self.element_bytes, BITS_PER_CHUNK)
     }
 
-    /// May be called repeatedly; one item per client is enforced by client code,
-    /// not by this multiset encoding.
-    pub fn insert<R: Rng>(&mut self, rng: &mut R, payload: &[i64]) {
-        let r_space = self.params.r_space();
-        let r: u128 = rng.gen::<u128>() % r_space;
-        self.insert_with_r(payload, r);
+    fn cells(&self) -> usize {
+        self.theta * self.delta
     }
 
-    pub fn insert_with_r(&mut self, payload: &[i64], r: u128) {
+    /// One element takes one cell per row, so each cell is written once.
+    fn encode_with_r(&self, element: &[u8], r: u128, out: &mut [i64]) {
         assert_eq!(
-            payload.len(),
-            self.params.payload_symbols,
-            "payload arity must match params.payload_symbols",
+            element.len(),
+            self.element_bytes,
+            "element length must match params.element_bytes",
         );
-        debug_assert!(r < self.params.r_space(), "r must be in [0, t^K_LIMBS)");
+        debug_assert!(r < R_SPACE, "r must be in [0, t^ω)");
+        debug_assert_eq!(out.len(), self.scalars());
         let t = PLAINTEXT_MODULUS as u128;
-        let mut limbs = [0i64; K_LIMBS];
+        let mut limbs = [0i64; IBLT_OMEGA];
         let mut acc = r;
         for limb in limbs.iter_mut() {
-            *limb = reduce((acc % t) as i64);
+            *limb = center_lifted_i64((acc % t) as i64, PLAINTEXT_MODULUS as i64);
             acc /= t;
         }
-        let payload_reduced: Vec<i64> = payload.iter().map(|&x| reduce(x)).collect();
-        let cipher = prf_cipher(&self.params.prf_key);
-        for row in 0..self.params.gamma {
-            let col = prf_bucket(&cipher, row, r, self.params.delta);
-            let idx = self.idx(row, col);
-            self.c[idx] = reduce(self.c[idx] + 1);
-            for ell in 0..K_LIMBS {
-                self.k[ell][idx] = reduce(self.k[ell][idx] + limbs[ell]);
+        let symbols = chunking::pack(element, BITS_PER_CHUNK, self.element_symbols());
+        let cells = self.cells();
+        let cipher = prf_cipher(&self.prf_key);
+        for row in 0..self.theta {
+            let idx = row * self.delta + prf_bucket(&cipher, row, r, self.delta);
+            out[idx] = 1;
+            for (ell, &limb) in limbs.iter().enumerate() {
+                out[(1 + ell) * cells + idx] = limb;
             }
-            for s in 0..self.params.payload_symbols {
-                self.v[s][idx] = reduce(self.v[s][idx] + payload_reduced[s]);
+            for (s, &x) in symbols.iter().enumerate() {
+                out[(1 + IBLT_OMEGA + s) * cells + idx] =
+                    center_lifted_i64(x as i64, PLAINTEXT_MODULUS as i64);
             }
         }
     }
 
-    pub fn decode(&self) -> Result<Vec<Vec<i64>>, IbltError> {
-        let mut c = self.c.clone();
-        let mut k = self.k.clone();
-        let mut v = self.v.clone();
+    /// Peels `table`, a sum of encodings lifted into `[0, t)`, and returns the
+    /// elements as symbols in `[0, t)`.
+    fn peel(&self, table: &mut [u64]) -> Result<Vec<Vec<u64>>, IbltError> {
+        let cells = self.cells();
+        let n_symbols = self.element_symbols();
+        let (c, rest) = table.split_at_mut(cells);
+        let (k, v) = rest.split_at_mut(IBLT_OMEGA * cells);
 
-        let mut queue: Vec<(usize, usize)> = Vec::new();
-        for row in 0..self.params.gamma {
-            for col in 0..self.params.delta {
-                if c[row * self.params.delta + col] == 1 {
-                    queue.push((row, col));
-                }
-            }
-        }
-
-        let mut emitted: Vec<Vec<i64>> = Vec::new();
-        let mut limb_signed = [0i64; K_LIMBS];
-        let mut x_star_buf = vec![0i64; self.params.payload_symbols];
-        let t_u128 = PLAINTEXT_MODULUS as u128;
-        let cipher = prf_cipher(&self.params.prf_key);
-        while let Some((row, col)) = queue.pop() {
-            let idx = row * self.params.delta + col;
+        let mut queue: Vec<usize> = (0..cells).filter(|&idx| c[idx] == 1).collect();
+        let mut emitted: Vec<Vec<u64>> = Vec::new();
+        let mut limbs = [0u64; IBLT_OMEGA];
+        let mut x = vec![0u64; n_symbols];
+        let t = PLAINTEXT_MODULUS as u128;
+        let cipher = prf_cipher(&self.prf_key);
+        while let Some(idx) = queue.pop() {
             if c[idx] != 1 {
                 continue;
             }
-            let mut r_star: u128 = 0;
+            let (row, col) = (idx / self.delta, idx % self.delta);
+            let mut r: u128 = 0;
             let mut place: u128 = 1;
-            for ell in 0..K_LIMBS {
-                let signed = k[ell][idx];
-                limb_signed[ell] = signed;
-                r_star += to_canonical(signed) * place;
-                place *= t_u128;
+            for (ell, limb) in limbs.iter_mut().enumerate() {
+                *limb = k[ell * cells + idx];
+                r += *limb as u128 * place;
+                place *= t;
             }
             // the paper's two guards: an honest sum never trips them, and a
             // forged table cannot make peeling run past `capacity` elements
-            if emitted.len() >= self.params.capacity {
+            if emitted.len() >= self.capacity {
                 return Err(IbltError::OverCapacity);
             }
-            if prf_bucket(&cipher, row, r_star, self.params.delta) != col {
+            if prf_bucket(&cipher, row, r, self.delta) != col {
                 return Err(IbltError::KeyMismatch);
             }
-            for s in 0..self.params.payload_symbols {
-                x_star_buf[s] = v[s][idx];
+            for (s, xs) in x.iter_mut().enumerate() {
+                *xs = v[s * cells + idx];
             }
-            emitted.push(x_star_buf.iter().map(|&x| to_canonical(x) as i64).collect());
-            for i in 0..self.params.gamma {
-                let j = prf_bucket(&cipher, i, r_star, self.params.delta);
-                let cell = i * self.params.delta + j;
-                c[cell] = reduce(c[cell] - 1);
-                for ell in 0..K_LIMBS {
-                    k[ell][cell] = reduce(k[ell][cell] - limb_signed[ell]);
+            emitted.push(x.clone());
+            for i in 0..self.theta {
+                let cell = i * self.delta + prf_bucket(&cipher, i, r, self.delta);
+                c[cell] = sub_mod_t(c[cell], 1);
+                for (ell, &limb) in limbs.iter().enumerate() {
+                    k[ell * cells + cell] = sub_mod_t(k[ell * cells + cell], limb);
                 }
-                for s in 0..self.params.payload_symbols {
-                    v[s][cell] = reduce(v[s][cell] - x_star_buf[s]);
+                for (s, &xs) in x.iter().enumerate() {
+                    v[s * cells + cell] = sub_mod_t(v[s * cells + cell], xs);
                 }
                 if c[cell] == 1 {
-                    queue.push((i, j));
+                    queue.push(cell);
                 }
             }
         }
-
-        if c.iter().any(|&x| x != 0)
-            || k.iter().any(|limb| limb.iter().any(|&x| x != 0))
-            || v.iter().any(|sym| sym.iter().any(|&x| x != 0))
-        {
+        if table.iter().any(|&x| x != 0) {
             return Err(IbltError::PeelStalled);
         }
-        emitted.sort();
         Ok(emitted)
     }
+}
 
-    pub fn n_polys(params: &IbltParams) -> usize {
-        params.total_scalars().div_ceil(N)
+/// `a − b mod t` for `a, b` in `[0, t)`.
+#[inline]
+fn sub_mod_t(a: u64, b: u64) -> u64 {
+    let d = a + PLAINTEXT_MODULUS - b;
+    if d >= PLAINTEXT_MODULUS {
+        d - PLAINTEXT_MODULUS
+    } else {
+        d
+    }
+}
+
+impl MultisetEncoding for Iblt {
+    fn element_bytes(&self) -> usize {
+        self.element_bytes
     }
 
-    /// Cover-traffic message: zero polys
-    pub fn cover(params: &IbltParams) -> Vec<KahePoly> {
-        Self::new(params.clone()).pack()
+    /// `(1 + ω + ξ)` scalars per cell: C, K_0…K_{ω-1}, V_0…V_{ξ-1}, each
+    /// a block of `θ·δ` cells, row-major.
+    fn scalars(&self) -> usize {
+        (1 + IBLT_OMEGA + self.element_symbols()) * self.cells()
     }
 
-    pub fn pack(&self) -> Vec<KahePoly> {
-        let total = self.params.total_scalars();
-        let n_polys = total.div_ceil(N);
-        let mut polys = Vec::with_capacity(n_polys);
-        let mut buf = [0i64; N];
-        let mut written = 0usize;
-        let mut feed = |val: i64, polys: &mut Vec<KahePoly>| {
-            buf[written % N] = val;
-            written += 1;
-            if written.is_multiple_of(N) {
-                polys.push(KahePoly::from_coeffs(buf));
-                buf = [0i64; N];
-            }
-        };
-        for &x in &self.c {
-            feed(x, &mut polys);
-        }
-        for limb in &self.k {
-            for &x in limb {
-                feed(x, &mut polys);
-            }
-        }
-        for sym in &self.v {
-            for &x in sym {
-                feed(x, &mut polys);
-            }
-        }
-        if !written.is_multiple_of(N) {
-            polys.push(KahePoly::from_coeffs(buf));
-        }
-        debug_assert_eq!(polys.len(), n_polys);
-        polys
+    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], out: &mut [i64]) {
+        let r: u128 = rng.gen::<u128>() % R_SPACE;
+        self.encode_with_r(element, r, out);
     }
 
-    pub fn unpack(params: &IbltParams, polys: &[KahePoly]) -> Self {
-        let total = params.total_scalars();
-        assert_eq!(polys.len(), total.div_ceil(N));
-        let mut flat: Vec<i64> = Vec::with_capacity(polys.len() * N);
-        for p in polys {
-            let mut q = *p;
-            q.normalize();
-            flat.extend_from_slice(q.coeffs());
-        }
+    fn encode_empty_into(&self, _out: &mut [i64]) {}
 
-        let cells = params.total_cells();
-        let c = flat[..cells].to_vec();
-        let k: Vec<Vec<i64>> = (0..K_LIMBS)
-            .map(|ell| flat[(1 + ell) * cells..(2 + ell) * cells].to_vec())
+    fn decode(&self, sum: &[i64]) -> Result<Vec<Vec<u8>>, MseError> {
+        debug_assert_eq!(sum.len(), self.scalars());
+        let mut table: Vec<u64> = sum
+            .par_iter()
+            .map(|&x| lift_centered_i64(x, PLAINTEXT_MODULUS as i64) as u64)
             .collect();
-        let v_base = (1 + K_LIMBS) * cells;
-        let v: Vec<Vec<i64>> = (0..params.payload_symbols)
-            .map(|s| flat[v_base + s * cells..v_base + (s + 1) * cells].to_vec())
-            .collect();
-        Self {
-            params: params.clone(),
-            c,
-            k,
-            v,
-        }
+        let elements = self
+            .peel(&mut table)
+            .map_err(MseError::Iblt)?
+            .par_iter()
+            .map(|symbols| {
+                chunking::unpack(symbols, BITS_PER_CHUNK, self.element_bytes)
+                    .map_err(|_| MseError::NotAnElement)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(elements)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rings::center_i64;
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
-    fn params_for(gamma: usize, delta: usize, payload_symbols: usize, seed: u8) -> IbltParams {
-        // sized the way `channel` does: γ·δ = 3ρ cells hold ρ elements
-        let capacity = (gamma * delta).div_ceil(3);
-        let mut rng = ChaCha20Rng::from_seed([seed; 32]);
-        IbltParams::new(&mut rng, gamma, delta, capacity, payload_symbols)
+    fn params_for(capacity: usize, element_bytes: usize, seed: u8) -> Iblt {
+        Iblt::new(capacity, element_bytes, [seed; KEY_BYTES])
     }
 
-    /// An honest table with one element, whose cell keys are then moved so
+    /// `n` distinct elements of `len` bytes.
+    fn elements(n: usize, len: usize) -> Vec<Vec<u8>> {
+        (0..n)
+            .map(|i| (0..len).map(|j| (i * 31 + j * 7 + 1) as u8).collect())
+            .collect()
+    }
+
+    fn sorted(mut elements: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
+        elements.sort();
+        elements
+    }
+
+    fn sum_of<R: Rng>(pp: &Iblt, rng: &mut R, elements: &[Vec<u8>]) -> Vec<i64> {
+        let mut sum = vec![0i64; pp.scalars()];
+        for e in elements {
+            let mut out = vec![0i64; pp.scalars()];
+            pp.encode_into(rng, e, &mut out);
+            for (a, b) in sum.iter_mut().zip(out) {
+                *a = center_i64(*a + b, PLAINTEXT_MODULUS as i64);
+            }
+        }
+        sum
+    }
+
+    /// Adds `delta` to the block of scalars `block` (0 for C, 1.. for the key
+    /// limbs, then the symbols) in every cell the encoding occupies.
+    fn shift(pp: &Iblt, sum: &mut [i64], block: usize, delta: i64) {
+        let cells = pp.cells();
+        for idx in 0..cells {
+            if sum[idx] != 0 {
+                let x = &mut sum[block * cells + idx];
+                *x = center_i64(*x + delta, PLAINTEXT_MODULUS as i64);
+            }
+        }
+    }
+
+    /// An honest encoding of one element whose cell keys are then moved so
     /// the count-one cell's key no longer hashes to it.
     #[test]
     fn forged_cell_key_rejected() {
         let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
-        let pp = params_for(4, 16, 1, 3);
-        let mut enc = IbltEncoding::new(pp);
-        enc.insert(&mut rng, &[42]);
-        for limb in enc.k.iter_mut() {
-            for cell in limb.iter_mut() {
-                if *cell != 0 {
-                    *cell = reduce(*cell + 1);
-                }
-            }
-        }
-        assert_eq!(enc.decode(), Err(IbltError::KeyMismatch));
+        let pp = params_for(4, 4, 3);
+        let mut sum = sum_of(&pp, &mut rng, &[vec![42, 0, 0, 0]]);
+        shift(&pp, &mut sum, 1, 1);
+        assert_eq!(pp.decode(&sum), Err(MseError::Iblt(IbltError::KeyMismatch)));
     }
 
     /// One more honest element than the capacity peels fine but is refused,
@@ -400,147 +322,119 @@ mod tests {
     #[test]
     fn over_capacity_rejected() {
         let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
-        let pp = IbltParams::new(&mut rng, 4, 64, 3, 1);
-        let mut enc = IbltEncoding::new(pp);
-        for x in [1, 2, 3, 4] {
-            enc.insert(&mut rng, &[x]);
-        }
-        assert_eq!(enc.decode(), Err(IbltError::OverCapacity));
-    }
-
-    /// Decoded symbols are canonical in `[0, t)`, whatever the input's sign.
-    #[test]
-    fn decoded_symbols_are_canonical() {
-        let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
-        let mut enc = IbltEncoding::new(params_for(4, 16, 1, 9));
-        enc.insert(&mut rng, &[-1]);
-        assert_eq!(enc.decode(), Ok(vec![vec![T - 1]]));
+        let pp = params_for(3, 1, 8);
+        let sum = sum_of(&pp, &mut rng, &elements(4, 1));
+        assert_eq!(
+            pp.decode(&sum),
+            Err(MseError::Iblt(IbltError::OverCapacity))
+        );
     }
 
     #[test]
     fn single_element_round_trip() {
         let mut rng = ChaCha20Rng::from_seed([0u8; 32]);
-        let pp = params_for(4, 16, 1, 1);
-        let mut enc = IbltEncoding::new(pp.clone());
-        enc.insert(&mut rng, &[42]);
-        let recovered = enc.decode().expect("decode");
-        assert_eq!(recovered, vec![vec![42]]);
+        let pp = params_for(4, 1, 1);
+        assert_eq!(
+            pp.decode(&sum_of(&pp, &mut rng, &[vec![42]])),
+            Ok(vec![vec![42]])
+        );
     }
 
     #[test]
     fn multi_element_round_trip() {
         let mut rng = ChaCha20Rng::from_seed([1u8; 32]);
-        let pp = params_for(4, 64, 1, 2);
-        let mut enc = IbltEncoding::new(pp);
-        let mut elements = vec![1, 7, 13, 19, 100, 200, 300, 400];
-        for &x in &elements {
-            enc.insert(&mut rng, &[x]);
-        }
-        let mut recovered: Vec<i64> = enc
-            .decode()
-            .expect("decode")
-            .into_iter()
-            .map(|t| t[0])
-            .collect();
-        elements.sort();
-        recovered.sort();
-        assert_eq!(recovered, elements);
+        let pp = params_for(8, 2, 2);
+        let want = elements(8, 2);
+        assert_eq!(
+            pp.decode(&sum_of(&pp, &mut rng, &want)).map(sorted),
+            Ok(sorted(want))
+        );
     }
 
-    #[test]
-    fn pack_unpack_round_trip() {
-        let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
-        let pp = params_for(4, 32, 1, 5);
-        let mut enc = IbltEncoding::new(pp.clone());
-        for x in [11, 22, 33, 44, 55] {
-            enc.insert(&mut rng, &[x]);
-        }
-        let polys = enc.pack();
-        assert_eq!(polys.len(), IbltEncoding::n_polys(&pp));
-        let restored = IbltEncoding::unpack(&pp, &polys);
-        assert_eq!(restored, enc);
-        let mut got: Vec<i64> = restored
-            .decode()
-            .expect("decode")
-            .into_iter()
-            .map(|t| t[0])
-            .collect();
-        got.sort();
-        assert_eq!(got, vec![11, 22, 33, 44, 55]);
-    }
-
-    #[test]
-    fn pack_sum_unpacks_to_union() {
-        let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
-        let pp = params_for(4, 32, 1, 7);
-        let mut a = IbltEncoding::new(pp.clone());
-        let mut b = IbltEncoding::new(pp.clone());
-        for x in [100, 200, 300] {
-            a.insert(&mut rng, &[x]);
-        }
-        for x in [400, 500, 600] {
-            b.insert(&mut rng, &[x]);
-        }
-        let pa = a.pack();
-        let pb = b.pack();
-        let summed: Vec<KahePoly> = pa.iter().zip(pb.iter()).map(|(x, y)| *x + *y).collect();
-        let unioned = IbltEncoding::unpack(&pp, &summed);
-        let mut got: Vec<i64> = unioned
-            .decode()
-            .expect("decode")
-            .into_iter()
-            .map(|t| t[0])
-            .collect();
-        got.sort();
-        assert_eq!(got, vec![100, 200, 300, 400, 500, 600]);
-    }
-
-    /// 4 symbols × 18 bits ≈ 72 bits of payload per element. Verifies
-    /// multi-symbol insert/decode and confirms C/K are correctly shared
-    /// across the V matrices.
+    /// 64-byte elements take 16 symbols; the counters and keys are shared
+    /// across all of them.
     #[test]
     fn multi_symbol_round_trip() {
         let mut rng = ChaCha20Rng::from_seed([13u8; 32]);
-        let pp = params_for(4, 64, 4, 17);
-        let mut enc = IbltEncoding::new(pp);
-        let mut messages: Vec<Vec<i64>> = (0..10)
-            .map(|i| vec![i * 11, i * 13 + 1, i * 17 + 2, i * 19 + 3])
-            .collect();
-        for m in &messages {
-            enc.insert(&mut rng, m);
-        }
-        let mut recovered = enc.decode().expect("decode");
-        messages.sort();
-        recovered.sort();
-        assert_eq!(recovered, messages);
+        let pp = params_for(10, 64, 17);
+        assert_eq!(pp.element_symbols(), 16);
+        let want = elements(10, 64);
+        assert_eq!(
+            pp.decode(&sum_of(&pp, &mut rng, &want)).map(sorted),
+            Ok(sorted(want))
+        );
     }
 
-    /// 512-bit message → `⌈512 / ⌊log₂ t⌋⌉` symbols. Smaller multiset
-    /// but exercises the fat-payload code path end-to-end.
+    /// An element writes one cell per row: the counter, the key limbs and the
+    /// symbols, centered mod `t`.
     #[test]
-    fn five_hundred_twelve_bit_message_round_trip() {
-        let mut rng = ChaCha20Rng::from_seed([23u8; 32]);
-        let xi = 512usize.div_ceil(PLAINTEXT_MODULUS.ilog2() as usize);
-        let pp = params_for(4, 32, xi, 31);
-        let mut enc = IbltEncoding::new(pp);
-        let mut messages: Vec<Vec<i64>> = (0..5)
-            .map(|i| (0..xi).map(|s| (i * 7 + s * 13) as i64).collect())
+    fn encoding_layout() {
+        let pp = params_for(4, 8, 5);
+        let mut out = vec![0i64; pp.scalars()];
+        let r = 12_345_678_901_234_567_890u128 % R_SPACE;
+        let element = [0xFF; 8];
+        pp.encode_with_r(&element, r, &mut out);
+        let cells = pp.cells();
+        let cipher = prf_cipher(&pp.prf_key);
+        let t = PLAINTEXT_MODULUS as i64;
+        let limbs = (0..IBLT_OMEGA).map(|k| (r / (t as u128).pow(k as u32) % t as u128) as u64);
+        let symbols = chunking::pack(&element, BITS_PER_CHUNK, 2);
+        let want: Vec<i64> = limbs
+            .chain(symbols)
+            .map(|x| center_lifted_i64(x as i64, t))
             .collect();
-        for m in &messages {
-            enc.insert(&mut rng, m);
+        assert!(want[1] != 0, "the second limb is checked");
+        for row in 0..pp.theta {
+            let idx = row * pp.delta + prf_bucket(&cipher, row, r, pp.delta);
+            assert_eq!(out[idx], 1);
+            for (block, &x) in want.iter().enumerate() {
+                let got = out[(1 + block) * cells + idx];
+                assert_eq!(got, x, "block {block}");
+                assert!(got.abs() <= t / 2);
+            }
         }
-        let mut recovered = enc.decode().expect("decode");
-        messages.sort();
-        recovered.sort();
-        assert_eq!(recovered, messages);
+        assert_eq!(out.iter().filter(|&&x| x != 0).count(), pp.theta * 5);
     }
 
     #[test]
-    #[should_panic(expected = "payload arity must match")]
-    fn payload_arity_mismatch_panics() {
+    fn empty_encoding_decodes_empty() {
+        let pp = params_for(4, 8, 6);
+        let mut out = vec![0i64; pp.scalars()];
+        pp.encode_empty_into(&mut out);
+        assert_eq!(pp.decode(&out), Ok(vec![]));
+    }
+
+    /// An element of zero bytes is not the empty encoding: it occupies cells
+    /// and peels back out.
+    #[test]
+    fn zero_element_is_not_the_empty_encoding() {
+        let mut rng = ChaCha20Rng::from_seed([0x11; 32]);
+        let pp = params_for(2, 1, 9);
+        let sum = sum_of(&pp, &mut rng, &[vec![7], vec![0]]);
+        assert_eq!(pp.decode(&sum).map(sorted), Ok(vec![vec![0], vec![7]]));
+    }
+
+    #[test]
+    #[should_panic(expected = "element length must match")]
+    fn element_length_mismatch_panics() {
         let mut rng = ChaCha20Rng::from_seed([29u8; 32]);
-        let pp = params_for(4, 32, 3, 41);
-        let mut enc = IbltEncoding::new(pp);
-        enc.insert(&mut rng, &[1, 2]);
+        let pp = params_for(4, 3, 41);
+        pp.encode_into(&mut rng, &[1, 2], &mut vec![0; pp.scalars()]);
+    }
+
+    #[test]
+    fn sum_that_is_no_element_rejected() {
+        let mut rng = ChaCha20Rng::from_seed([37u8; 32]);
+        let pp = params_for(4, 8, 43);
+        // symbol 0 is zero, so adding 2^34 gives 2^34 < t
+        let honest = sum_of(&pp, &mut rng, &[vec![0, 0, 0, 0, 0, 6, 7, 8]]);
+        let first = 1 + IBLT_OMEGA;
+        let mut wide = honest.clone();
+        shift(&pp, &mut wide, first, 1 << BITS_PER_CHUNK);
+        assert_eq!(pp.decode(&wide), Err(MseError::NotAnElement));
+        // 8 bytes take two symbols; bit 64 of the element is padding
+        let mut padded = honest;
+        shift(&pp, &mut padded, first + 1, 1 << (64 - BITS_PER_CHUNK));
+        assert_eq!(pp.decode(&padded), Err(MseError::NotAnElement));
     }
 }

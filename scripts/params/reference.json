@@ -4,7 +4,7 @@
     "gamma": 8192,
     "n": 2048,
     "secpar": 128,
-    "msg_bytes": 1048576,
+    "msg_bytes": 1048580,
     "eps_kahe": 100,
     "eps_mse": 40,
     "mse": "NG"
@@ -18,9 +18,9 @@
     "mse": {
       "rho": 300,
       "omega": 2,
-      "xi": 123365,
+      "xi": 123366,
       "chunk_bits": 34,
-      "xi_nonce": 3
+      "nonce_bits": 208
     }
   },
   "leaf": {

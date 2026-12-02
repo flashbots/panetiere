@@ -2,6 +2,5 @@
 //! internals: tampered openings, raw ring elements, the encodings directly.
 
 mod end_to_end;
-mod iblt_e2e;
-mod ng_e2e;
+mod mse_e2e;
 mod recipient_e2e;
