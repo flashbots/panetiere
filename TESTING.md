@@ -16,13 +16,13 @@ RAYON_NUM_THREADS=8 cargo test -j 8
 
 KAHE runs on a single 64-bit NTT over its prime modulus; the CS auxiliary
 domain uses a two-prime RNS parameter set from `src/rings.rs`, whose 32-bit NTT
-channels dispatch to scalar, AVX2, or NEON. CS and Prony retain their semantic
-prime fields.
+channels dispatch to scalar, AVX2, or NEON. CS and NG retain their own
+field arithmetic.
 
 The end-to-end tests in `src/e2e/` are the executable spec: `end_to_end.rs` (canonical round,
 *t*-of-*n*, replay/tamper/norm rejection, anonymity floor, thread
-invariance), `mse_e2e.rs` and `prony_e2e.rs` (each encoding carried end-to-end,
-with cover traffic), `recipient_e2e.rs` (anchor admission, culprit exclusion, every `RejectReason`).
+invariance), `mse_e2e.rs` (both encodings through every role, with cover
+traffic beyond the capacity), `recipient_e2e.rs` (anchor admission, culprit exclusion, every `RejectReason`).
 `tests/smoke.rs` runs one round through the public API only, with every
 wire item sent as bytes.
 
@@ -96,4 +96,34 @@ runner = "qemu-riscv64 -L /usr/riscv64-linux-gnu"
 
 ```sh
 RUSTFLAGS="" cargo test --target riscv64gc-unknown-linux-gnu
+```
+
+## Paper benchmark
+
+`bench/` is a separate package in the workspace, `paper_bench`. It measures the compute time of each role at the paper's parameters, through the public API only. For each combination of encoding, number of clients, number of servers and message size, it times one client, one server and the recipient, from the bytes each receives to the bytes it sends, and reports the exact length of every message.
+
+```sh
+cargo build --release -p paper_bench
+RAYON_NUM_THREADS=8 taskset -c 0-7 target/release/paper_bench
+```
+
+It prints one table per setting and rewrites the CSV file after each one, so a run that is stopped early keeps what it measured. Both start with a line that records the revision, compiler, CPU, the CPUs the process may use, threads, repetitions and seed. Pinning with `taskset` is optional; it keeps runs comparable.
+
+The settings are environment variables, all optional:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PAPER_ENCODINGS` | `ng,iblt` | multiset encodings |
+| `PAPER_CLIENTS` | `100,300,300x100` | client counts: `ρ`, or `ρxC` for ρ clients of which C send a message and ρ − C send cover traffic |
+| `PAPER_SERVERS` | `8,16,32` | server counts γ |
+| `PAPER_MSG_BYTES` | `4096,16384` | frame sizes `L` in bytes (messages of up to `L` − 4 bytes) |
+| `PAPER_REPS` | `5` | timed repetitions per role; odd, so the median is a measured value |
+| `PAPER_SEED` | `0` | seed, hashed into every setting's inputs |
+| `PAPER_CSV` | `paper_bench.csv` | output file |
+| `RAYON_NUM_THREADS` | all CPUs | threads |
+
+The default grid is the paper's, 36 settings, and takes about 5 minutes on a laptop. For a single setting:
+
+```sh
+PAPER_ENCODINGS=ng PAPER_CLIENTS=100 PAPER_SERVERS=8 PAPER_MSG_BYTES=4096 target/release/paper_bench
 ```

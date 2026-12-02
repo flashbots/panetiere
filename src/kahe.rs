@@ -15,9 +15,10 @@
 //! - `sk ← D_{σ_s}` — a single discrete-Gaussian ring element (σ_s = 6.80).
 //! - `e ← D_{σ_e}^μ` — discrete Gaussian fresh error (single `D_σ`, σ_e = 6.80).
 //! - `t_modulus` — plaintext modulus. Plaintext lives in `R_t^μ` with centered
-//!   representatives in `[-t/2, t/2)`. Aggregate decryption returns `Σm mod t`.
+//!   representatives in `[−(t−1)/2, (t−1)/2]`. Aggregate decryption returns
+//!   `Σm mod t`.
 
-use crate::rings::{center_half_open_i64, center_i64, MU_MAX};
+use crate::rings::{center_i64, MU_MAX};
 use crate::{
     pointwise_dot_kahe, CsPoly, KaheNTTPoly, KahePoly, CS_MODULUS_OVER_TWO, KAHE_MODULUS_OVER_TWO,
     N,
@@ -35,7 +36,6 @@ pub trait KaheScheme {
     type Message: Clone;
     type Ciphertext: Clone;
 
-    fn setup<R: Rng>(rng: &mut R) -> Self::Params;
     fn gen<R: Rng>(rng: &mut R, pp: &Self::Params) -> Self::Key;
     fn enc<R: Rng>(
         rng: &mut R,
@@ -156,28 +156,19 @@ fn scale_poly(poly: &KahePoly, scale: i64) -> KahePoly {
         *out = ((c as i128) * (scale as i128) % q) as i64;
     }
     let mut p = KahePoly::from_coeffs(coeffs);
-    p.normalize();
+    p.center();
     p
 }
 
-/// Reduce one (centered) integer coefficient mod `t` to centered range
-/// `[-t/2, t/2)`.
-fn reduce_centered(x: i64, t: i64) -> i64 {
-    center_half_open_i64(x, t)
-}
-
-/// Reduce a polynomial coefficient-wise mod `t` (centered).
-///
-/// Crucially uses `normalize()` (centered `[-q/2, q/2]`) and not `lift()`
-/// (which puts coefficients in `[0, q)` and would skew the mod-t residue
-/// whenever `q ≢ 0 (mod t)`).
-fn poly_mod_t(poly: &KahePoly, t: u64) -> KahePoly {
+/// Crucially centers mod `q` first and doesn't lift into `[0, q)`, which
+/// would skew the mod-t residue whenever `q ≢ 0 (mod t)`.
+pub(crate) fn poly_mod_t(poly: &KahePoly, t: u64) -> KahePoly {
     let mut p = *poly;
-    p.normalize();
+    p.center();
     let t_i = t as i64;
     let mut coeffs = [0i64; N];
     for (out, &c) in coeffs.iter_mut().zip(p.coeffs().iter()) {
-        *out = reduce_centered(c, t_i);
+        *out = center_i64(c, t_i);
     }
     KahePoly::from_coeffs(coeffs)
 }
@@ -192,10 +183,10 @@ fn poly_mod_t(poly: &KahePoly, t: u64) -> KahePoly {
 /// Gaussian keys (`‖Σ sk‖_∞ ≪ q_cs/2` at any realistic n_clients).
 pub fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
     let mut q = *p;
-    q.normalize();
+    q.center();
     debug_assert!(
         q.coeffs().iter().all(|&c| c.abs() <= CS_MODULUS_OVER_TWO),
-        "lift_cs_to_kahe: input not centered after normalize()"
+        "lift_cs_to_kahe: input not centered after center()"
     );
     let coeffs: [i64; N] = core::array::from_fn(|i| q.coeffs()[i] as i64);
     KahePoly::from_signed_coeffs(&coeffs)
@@ -207,7 +198,7 @@ pub fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
 /// sharing, which operates over `R_{q_cs}`.
 pub fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
     let mut q = *p;
-    q.normalize();
+    q.center();
     debug_assert!(
         q.coeffs()
             .iter()
@@ -221,6 +212,12 @@ pub fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
 }
 
 pub struct Kahe;
+
+impl KaheParams {
+    pub(crate) fn zero_message(&self) -> Vec<KahePoly> {
+        vec![KahePoly::default(); self.mu_kahe]
+    }
+}
 
 impl Kahe {
     pub fn setup_with_dims<R: Rng>(
@@ -280,13 +277,6 @@ impl Kahe {
 
 pub const SIGMA_S_DEFAULT: f64 = 6.80;
 pub const SIGMA_E_DEFAULT: f64 = 6.80;
-/// Plaintext modulus of the reference parameter set: the smallest prime above
-/// `2^34` with `t ≡ 1 mod 2^20`, shared by both multiset encodings. The paper
-/// needs `t` prime and above the capacity, since the peeling counters and
-/// Newton's identities both live in `Z_t`; the congruence gives `Z_t` NTTs up
-/// to length `2^20`. Messages are chunked into `⌊log₂ t⌋ = 34` bits per
-/// coordinate.
-pub const T_MODULUS_DEFAULT: u64 = 17_183_014_913;
 
 impl KaheScheme for Kahe {
     type Params = KaheParams;
@@ -294,11 +284,6 @@ impl KaheScheme for Kahe {
     type AggKey = KaheAggKey;
     type Message = Vec<KahePoly>;
     type Ciphertext = Vec<KahePoly>;
-
-    /// `μ = 1`, σ_s=σ_e=6.80, `t = 17183014913` at q_kahe ≈ 2^46.0.
-    fn setup<R: Rng>(rng: &mut R) -> KaheParams {
-        Self::setup_with_dims(rng, 1, SIGMA_S_DEFAULT, SIGMA_E_DEFAULT, T_MODULUS_DEFAULT)
-    }
 
     fn gen<R: Rng>(rng: &mut R, pp: &KaheParams) -> KaheKey {
         KaheKey(sample_dg_poly(rng, pp.sigma_s))
@@ -361,10 +346,14 @@ const _: i64 = KAHE_MODULUS_OVER_TWO;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rings::PLAINTEXT_MODULUS;
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
-    /// Random message with coefficients centered in `[-t/2, t/2)`.
+    fn one_poly<R: Rng>(rng: &mut R) -> KaheParams {
+        Kahe::setup_with_dims(rng, 1, SIGMA_S_DEFAULT, SIGMA_E_DEFAULT, PLAINTEXT_MODULUS)
+    }
+
     fn rand_message_poly<R: Rng>(rng: &mut R, t: u64) -> KahePoly {
         let half = (t / 2) as i64;
         let mut coeffs = [0i64; N];
@@ -377,7 +366,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
@@ -388,9 +377,24 @@ mod tests {
     }
 
     #[test]
+    fn round_trip_at_the_ends_of_the_centered_range() {
+        let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
+        let pp = one_poly(&mut rng);
+        let k = Kahe::gen(&mut rng, &pp);
+        let h = (pp.t_modulus as i64 - 1) / 2;
+        let mut coeffs = [0i64; N];
+        coeffs[..4].copy_from_slice(&[h, -h, h - 1, -h + 1]);
+        let m = vec![KahePoly::from_coeffs(coeffs)];
+        let c = Kahe::enc(&mut rng, &pp, &k, &m);
+        let agg = Kahe::agg_key(std::slice::from_ref(&k));
+        let got = Kahe::dec(&pp, &c, &agg);
+        assert_eq!(got[0].coeffs()[..4], [h, -h, h - 1, -h + 1]);
+    }
+
+    #[test]
     fn additive_homomorphism() {
         let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let n = 5;
         let keys: Vec<KaheKey> = (0..n).map(|_| Kahe::gen(&mut rng, &pp)).collect();
         let msgs: Vec<Vec<KahePoly>> = (0..n)
@@ -423,7 +427,7 @@ mod tests {
         use crate::sss::{ShamirParams, ShamirSharing};
 
         let mut rng = ChaCha20Rng::from_seed([23u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let n_servers = 4;
         let t = 3;
         let shamir = ShamirParams::new(t, n_servers);
@@ -449,7 +453,7 @@ mod tests {
     #[test]
     fn aggregate_200_decrypts() {
         let mut rng = ChaCha20Rng::from_seed([29u8; 32]);
-        let pp = Kahe::setup(&mut rng);
+        let pp = one_poly(&mut rng);
         let n = 200;
         let keys: Vec<KaheKey> = (0..n).map(|_| Kahe::gen(&mut rng, &pp)).collect();
         let msgs: Vec<Vec<KahePoly>> = (0..n)
@@ -484,7 +488,7 @@ mod tests {
             20,
             SIGMA_S_DEFAULT,
             SIGMA_E_DEFAULT,
-            T_MODULUS_DEFAULT,
+            PLAINTEXT_MODULUS,
         );
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
@@ -505,7 +509,7 @@ mod tests {
             MU_MAX + 1,
             SIGMA_S_DEFAULT,
             SIGMA_E_DEFAULT,
-            T_MODULUS_DEFAULT,
+            PLAINTEXT_MODULUS,
         );
     }
 
@@ -518,7 +522,7 @@ mod tests {
             20,
             SIGMA_S_DEFAULT,
             SIGMA_E_DEFAULT,
-            T_MODULUS_DEFAULT,
+            PLAINTEXT_MODULUS,
         );
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..13)
@@ -538,7 +542,7 @@ mod tests {
             12,
             SIGMA_S_DEFAULT,
             SIGMA_E_DEFAULT,
-            T_MODULUS_DEFAULT,
+            PLAINTEXT_MODULUS,
         );
         let n = 5;
         let keys: Vec<KaheKey> = (0..n).map(|_| Kahe::gen(&mut rng, &pp)).collect();
@@ -586,5 +590,130 @@ mod tests {
                 assert_eq!(*a, *b);
             }
         }
+    }
+
+    fn mean_and_variance(samples: &[i64]) -> (f64, f64) {
+        let n = samples.len() as f64;
+        let mean = samples.iter().map(|&x| x as f64).sum::<f64>() / n;
+        let variance = samples
+            .iter()
+            .map(|&x| (x as f64 - mean).powi(2))
+            .sum::<f64>()
+            / n;
+        (mean, variance)
+    }
+
+    // a rounded gaussian of width σ has variance σ² + 1/12
+    fn assert_gaussian(samples: &[i64], sigma: f64, tolerance: f64) {
+        let (mean, variance) = mean_and_variance(samples);
+        let expected = sigma * sigma + 1.0 / 12.0;
+        assert!(mean.abs() < tolerance * sigma, "mean {mean}");
+        assert!(
+            (variance / expected - 1.0).abs() < tolerance,
+            "variance {variance}, expected {expected}"
+        );
+        let tail = (8.0 * sigma).ceil() as i64;
+        let largest = samples.iter().map(|x| x.abs()).max().unwrap_or(0);
+        assert!(largest <= tail, "sample {largest} past the tail cut {tail}");
+        assert!(
+            largest as f64 > 3.0 * sigma,
+            "no sample beyond three widths"
+        );
+    }
+
+    // the sampler is a rounded gaussian of the requested width, cut at eight
+    // widths; the seed is fixed, so this cannot flake
+    #[test]
+    fn gaussian_sampler_has_the_requested_width() {
+        // any width other than the default, so the sampler must use its argument
+        const ANOTHER_WIDTH: f64 = 3.2;
+        let mut rng = ChaCha20Rng::from_seed([43u8; 32]);
+        for sigma in [SIGMA_S_DEFAULT, ANOTHER_WIDTH] {
+            let samples: Vec<i64> = (0..200_000).map(|_| sample_dg(&mut rng, sigma)).collect();
+            assert_gaussian(&samples, sigma, 0.02);
+        }
+    }
+
+    // a fresh key is a gaussian poly of width σ_s, new on every call
+    #[test]
+    fn fresh_key_is_a_gaussian_poly() {
+        let mut rng = ChaCha20Rng::from_seed([44u8; 32]);
+        let pp = one_poly(&mut rng);
+        let keys: Vec<KaheKey> = (0..32).map(|_| Kahe::gen(&mut rng, &pp)).collect();
+        let mut coeffs = Vec::new();
+        for k in &keys {
+            let mut p = *k.inner();
+            p.center();
+            coeffs.extend_from_slice(p.coeffs());
+        }
+        assert_gaussian(&coeffs, pp.sigma_s, 0.1);
+        assert!(keys[0].inner() != keys[1].inner());
+    }
+
+    // `c − m − pad` is `t·e` for a gaussian `e` of width σ_e
+    fn assert_scaled_noise(pp: &KaheParams, unmasked: &[KahePoly]) {
+        let t = pp.t_modulus as i64;
+        let mut noise = Vec::new();
+        for poly in unmasked {
+            let mut p = *poly;
+            p.center();
+            for &x in p.coeffs() {
+                assert_eq!(x % t, 0, "not a multiple of t");
+                noise.push(x / t);
+            }
+        }
+        assert_gaussian(&noise, pp.sigma_e, 0.1);
+    }
+
+    // the paper's ciphertext is `m + a·sk + t·e`: the pad puts it far from
+    // the message, and removing the pad leaves gaussian noise scaled by t
+    #[test]
+    fn ciphertext_is_message_plus_pad_plus_scaled_noise() {
+        let mut rng = ChaCha20Rng::from_seed([45u8; 32]);
+        let pp = Kahe::setup_with_dims(
+            &mut rng,
+            16,
+            SIGMA_S_DEFAULT,
+            SIGMA_E_DEFAULT,
+            PLAINTEXT_MODULUS,
+        );
+        let k = Kahe::gen(&mut rng, &pp);
+        let m: Vec<KahePoly> = (0..pp.mu_kahe)
+            .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
+            .collect();
+        let c = Kahe::enc(&mut rng, &pp, &k, &m);
+        for i in 0..pp.mu_kahe {
+            let mut masked = c[i] - m[i];
+            masked.center();
+            let far = masked
+                .coeffs()
+                .iter()
+                .filter(|x| x.abs() > crate::KAHE_MODULUS / 8)
+                .count();
+            assert!(far > N / 2, "position {i} is not masked: {far} of {N}");
+        }
+
+        // under the key 1 the pad is `a` itself, so removing it needs no
+        // multiplication and leaves only the noise
+        let mut one = [0i64; N];
+        one[0] = 1;
+        let unit_key = KaheKey(KahePoly::from_coeffs(one));
+        let c_unit = Kahe::enc(&mut rng, &pp, &unit_key, &m);
+        let unmasked: Vec<KahePoly> = (0..pp.mu_kahe)
+            .map(|i| c_unit[i] - m[i] - KahePoly::from(&pp.a_ntt[i]))
+            .collect();
+        assert_scaled_noise(&pp, &unmasked);
+    }
+
+    // two encryptions of one message under one key differ: the noise is fresh
+    #[test]
+    fn encryption_noise_is_fresh() {
+        let mut rng = ChaCha20Rng::from_seed([47u8; 32]);
+        let pp = one_poly(&mut rng);
+        let k = Kahe::gen(&mut rng, &pp);
+        let m = vec![rand_message_poly(&mut rng, pp.t_modulus)];
+        let first = Kahe::enc(&mut rng, &pp, &k, &m);
+        let second = Kahe::enc(&mut rng, &pp, &k, &m);
+        assert!(first != second);
     }
 }

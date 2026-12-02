@@ -11,7 +11,7 @@ use crate::protocol::recipient::{
 };
 use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox};
 use crate::protocol::verify::{aggregate_and_decrypt_unverified, VerifyError};
-use crate::protocol::{ClientId, ProtocolParams, ServerId, SessionId};
+use crate::protocol::{setup_one_poly, ClientId, ProtocolParams, ServerId, SessionId};
 use crate::{KahePoly, N};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -60,7 +60,7 @@ impl Round {
 /// One honest round: `n_servers` servers all sharing over the same client set.
 fn round(seed: u8, n_servers: usize, n_clients: usize) -> Round {
     let mut rng = ChaCha20Rng::from_seed([seed; 32]);
-    let pp = ProtocolParams::setup(&mut rng, n_servers);
+    let pp = setup_one_poly(&mut rng, n_servers);
     let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
     let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
         .map(|_| pke::PrivateKey::generate(&mut rng))
@@ -480,5 +480,141 @@ fn a_fault_is_kept_past_later_valid_posts() {
             assert_eq!(reason, RejectReason::MalformedClientPost(ClientId(1)))
         }
         other => panic!("expected Rejected, got {other:?}"),
+    }
+}
+
+// a server that reports twice, or under an id outside the roster, voids the
+// attempt instead of counting towards the threshold
+#[test]
+fn duplicate_or_unknown_server_is_rejected() {
+    let r = round(14, 5, 4);
+    assert!(recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).is_ok());
+    let mut twice = r.outputs.clone();
+    twice[1] = twice[0].clone();
+    assert_eq!(
+        recover_unverified_once(&r.pp, &r.canonical, &r.publics, &twice),
+        Err(VerifyError::BadServerCoverage)
+    );
+    let mut unknown = r.outputs.clone();
+    // the first id outside the roster `0..n_servers`
+    unknown[1].server_id = ServerId(r.pp.n_servers() as u32);
+    assert_eq!(
+        recover_unverified_once(&r.pp, &r.canonical, &r.publics, &unknown),
+        Err(VerifyError::BadServerCoverage)
+    );
+}
+
+// the same roster checks on the already-summed path
+#[test]
+fn summed_recovery_checks_servers() {
+    use crate::protocol::verify::decrypt_unverified_sum;
+
+    // one client, so its own post is the sum
+    let r = round(15, 5, 1);
+    let entry = &r.publics[0].1;
+    let want = recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).unwrap();
+    assert_eq!(
+        decrypt_unverified_sum(&r.pp, &entry.ctxt, &entry.comm, &r.outputs),
+        Ok(want)
+    );
+
+    let mut twice = r.outputs.clone();
+    twice[1] = twice[0].clone();
+    assert_eq!(
+        decrypt_unverified_sum(&r.pp, &entry.ctxt, &entry.comm, &twice),
+        Err(VerifyError::BadServerCoverage)
+    );
+    let mut unknown = r.outputs.clone();
+    // the first id outside the roster `0..n_servers`
+    unknown[1].server_id = ServerId(r.pp.n_servers() as u32);
+    assert_eq!(
+        decrypt_unverified_sum(&r.pp, &entry.ctxt, &entry.comm, &unknown),
+        Err(VerifyError::BadServerCoverage)
+    );
+}
+
+// the summed ciphertext must have exactly μ elements
+#[test]
+fn summed_recovery_checks_ciphertext_length() {
+    use crate::protocol::verify::decrypt_unverified_sum;
+
+    // one client, so its own post is the sum
+    let r = round(18, 5, 1);
+    let entry = &r.publics[0].1;
+    let bad_len = Err(VerifyError::WrongAggregateLength);
+    assert_eq!(
+        decrypt_unverified_sum(&r.pp, &[], &entry.comm, &r.outputs),
+        bad_len
+    );
+    let mut long = entry.ctxt.clone();
+    long.push(entry.ctxt[0]);
+    assert!(long.len() > r.pp.kahe.mu_kahe);
+    assert_eq!(
+        decrypt_unverified_sum(&r.pp, &long, &entry.comm, &r.outputs),
+        bad_len
+    );
+}
+
+// a set exactly at the anonymity floor, served by exactly the threshold of
+// servers, decodes; one server fewer does not
+#[test]
+fn exactly_the_floor_and_the_threshold_are_enough() {
+    let mut r = round(17, 5, 4);
+    let t = r.pp.threshold();
+    let floor = r.canonical.len();
+    r.pp.min_clients = floor;
+    let want = recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).unwrap();
+    let policy = SetPolicy::anchored(&r.canonical, floor, NO_CAP);
+
+    let direct = recover_unverified_direct(&r.pp, &policy, r.lookup(), &r.outputs[..t]).unwrap();
+    assert_eq!(direct.plaintext, want);
+    assert!(direct.culprits.is_empty());
+    assert_eq!(
+        recover_unverified_direct(&r.pp, &policy, r.lookup(), &r.outputs[..t - 1]).unwrap_err(),
+        RecipientError::BelowShareThreshold {
+            have: t - 1,
+            need: t
+        }
+    );
+}
+
+// unsealing a whole inbox gives what unsealing one envelope at a time
+// gives, in order, with a damaged envelope left out rather than failing all
+#[test]
+fn unseal_openings_matches_one_at_a_time() {
+    use crate::protocol::server::unseal_openings;
+
+    let mut rng = ChaCha20Rng::from_seed([19u8; 32]);
+    let pp = setup_one_poly(&mut rng, 3);
+    let keys: Vec<pke::PrivateKey> = (0..3)
+        .map(|_| pke::PrivateKey::generate(&mut rng))
+        .collect();
+    let servers: Vec<(ServerId, pke::PublicKey)> = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (ServerId(i as u32), k.public()))
+        .collect();
+    let me = ServerId(1);
+    let mut sealed: Vec<(ClientId, Vec<u8>)> = (0..3u32)
+        .map(|c| {
+            let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
+            let mut r = run_client_round(&mut rng, &pp, &SESSION, ClientId(c), vec![m], &servers);
+            let (sid, bytes) = r.sealed_openings.swap_remove(1);
+            assert_eq!(sid, me);
+            (ClientId(c), bytes)
+        })
+        .collect();
+    let last = sealed[1].1.len() - 1;
+    sealed[1].1[last] ^= 1;
+
+    let got = unseal_openings(&keys[1], &SESSION, me, &sealed);
+    assert_eq!(got.len(), 3);
+    assert!(got[1].is_none());
+    for i in [0usize, 2] {
+        let (cid, bytes) = &sealed[i];
+        let one = unseal_opening(&keys[1], &SESSION, *cid, me, bytes).expect("unseal");
+        let batch = got[i].as_ref().expect("unseal");
+        assert_eq!(batch.r(), one.r());
+        assert_eq!(batch.server_index, 1);
     }
 }
