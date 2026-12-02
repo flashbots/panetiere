@@ -45,10 +45,11 @@ mapfile -t all_hosts < <(printf '%s\n' "$bulletin_host" "$recipient_host" \
 
 # runs a command on a host. SIM_SSH_DOMAIN is added to the name for ssh only,
 # for when the hosts reach each other by short name but this machine does not.
+# SIM_SSH_USER is the user to log in as, if not the same as here.
 on() {
     local host=$1
     shift
-    ssh -o BatchMode=yes "$host${SIM_SSH_DOMAIN:-}" "$@"
+    ssh -o BatchMode=yes "${SIM_SSH_USER:+$SIM_SSH_USER@}$host${SIM_SSH_DOMAIN:-}" "$@"
 }
 
 # waits for background jobs and fails if any of them failed

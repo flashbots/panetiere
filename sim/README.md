@@ -84,7 +84,8 @@ modules, a synced clock, and must reach the others on ports 8080, 8081,
 8100+ (servers) and 9000+ (clients). The binary is built here and shipped
 inside the image, so the hosts need no checkout. If the hosts reach each
 other by a short name but this machine needs a longer one for ssh, set
-`SIM_SSH_DOMAIN` (for example `.coat-trench.ts.net`).
+`SIM_SSH_DOMAIN` (for example `.coat-trench.ts.net`). `SIM_SSH_USER` sets the
+user to log in as.
 
 Spans from different machines only line up as well as their clocks agree.
 
