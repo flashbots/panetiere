@@ -80,23 +80,50 @@ client_port() { echo $((9000 + $1)); }
 server_host() { echo "${server_hosts[$(($1 % ${#server_hosts[@]}))]}"; }
 client_host() { echo "${client_hosts[$(($1 % ${#client_hosts[@]}))]}"; }
 
+# only the hosts this run puts a node on, so a hosts file can list spares
+mapfile -t all_hosts < <({
+    echo "$bulletin_host"
+    echo "$recipient_host"
+    for ((i = 0; i < SIM_SERVERS; i++)); do server_host "$i"; done
+    for ((i = 0; i < SIM_CLIENTS; i++)); do client_host "$i"; done
+} | sort -u)
+
+# nodes reach each other by address, not by name: a round opens hundreds of
+# connections at once, and name lookups that burst get dropped and retried
+# seconds later, which stalls the round.
+out=target/sim/deploy
+rm -rf "$out"
+mkdir -p "$out/addr"
+for host in "${all_hosts[@]}"; do
+    on "$host" "hostname -I | cut -d' ' -f1" >"$out/addr/$host" &
+done
+wait_all
+declare -A addr
+for host in "${all_hosts[@]}"; do
+    addr[$host]=$(<"$out/addr/$host")
+    if [ -z "${addr[$host]}" ]; then
+        echo "could not read the address of $host" >&2
+        exit 1
+    fi
+done
 server_urls=()
-for ((i = 0; i < SIM_SERVERS; i++)); do server_urls+=("http://$(server_host "$i"):$(server_port "$i")"); done
+for ((i = 0; i < SIM_SERVERS; i++)); do
+    server_urls+=("http://${addr[$(server_host "$i")]}:$(server_port "$i")")
+done
 client_urls=()
-for ((i = 0; i < SIM_CLIENTS; i++)); do client_urls+=("http://$(client_host "$i"):$(client_port "$i")"); done
-bulletin_url="http://$bulletin_host:$bulletin_port"
+for ((i = 0; i < SIM_CLIENTS; i++)); do
+    client_urls+=("http://${addr[$(client_host "$i")]}:$(client_port "$i")")
+done
+bulletin_url="http://${addr[$bulletin_host]}:$bulletin_port"
 # coordinator_service names nodes through url()
 url() {
     case $1 in
     bulletin) echo "$bulletin_url" ;;
-    recipient) echo "http://$recipient_host:$recipient_port" ;;
+    recipient) echo "http://${addr[$recipient_host]}:$recipient_port" ;;
     esac
 }
 
-out=target/sim/deploy
 : "${SIM_RESULTS:=target/sim/results.jsonl}"
-rm -rf "$out"
-mkdir -p "$out"
 
 # one compose file per host, holding only that host's nodes
 for host in "${all_hosts[@]}"; do compose_header >"$out/$host.yml"; done
@@ -121,12 +148,16 @@ cp sim/docker/entrypoint.sh target/release/panetiere-sim "$out/image/"
 sed 's|^ENTRYPOINT|COPY panetiere-sim /usr/local/bin/panetiere-sim\nENTRYPOINT|' \
     sim/docker/Dockerfile >"$out/image/Dockerfile"
 docker build -q -t "$SIM_IMAGE" "$out/image" >/dev/null
+image_id=$(docker image inspect -f '{{.Id}}' "$SIM_IMAGE")
 docker save "$SIM_IMAGE" | gzip >"$out/image.tar.gz"
 
-echo "copying the image to ${#all_hosts[@]} hosts" >&2
+# the image is only copied to hosts that do not have this exact build yet
+echo "setting up ${#all_hosts[@]} hosts" >&2
 for host in "${all_hosts[@]}"; do
     {
-        on "$host" 'sudo docker load -q' <"$out/image.tar.gz" >/dev/null
+        if [ "$(on "$host" "sudo docker image inspect -f '{{.Id}}' $SIM_IMAGE 2>/dev/null")" != "$image_id" ]; then
+            on "$host" 'sudo docker load -q' <"$out/image.tar.gz" >/dev/null
+        fi
         on "$host" 'mkdir -p panetiere-sim && cat > panetiere-sim/compose.yml' <"$out/$host.yml"
     } &
 done

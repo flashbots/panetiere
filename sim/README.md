@@ -79,6 +79,12 @@ SIM_HOSTS=hosts.txt sim/deploy.sh check          # docker, kernel modules, clock
 SIM_HOSTS=hosts.txt SIM_ROUNDS=2 sim/deploy.sh
 ```
 
+Nodes reach each other by IP address, looked up once at the start: name
+lookups in a burst of hundreds of connections get dropped and stall the round.
+`sim/sweep.sh` runs `deploy.sh` instead of `run.sh` with
+`SIM_RUNNER=sim/deploy.sh`. The image is only copied to hosts that do not
+have the same build yet.
+
 Every host needs Docker (run with `sudo`), the `ifb` and `sch_netem` kernel
 modules, a synced clock, and must reach the others on ports 8080, 8081,
 8100+ (servers) and 9000+ (clients). The binary is built here and shipped
@@ -151,8 +157,10 @@ empty string to leave that part of the link unshaped.
   (`net.core.netdev_max_backlog`, 1000 by default). Dropped packets act like
   extra loss. `run.sh` warns when the host dropped packets during a run; raise
   the queue with `sudo sysctl -w net.core.netdev_max_backlog=30000`.
-- **64 clients and 16 servers** does not run yet, even with no dropped
-  packets: some connections stop for minutes. The cause is not found.
+- **Open connections.** The bulletin holds one connection per request at
+  once, over a thousand at 64 clients and 16 servers. Containers get 65536
+  open files and a listen queue of 4096; Docker's default of 1024 files
+  stalled such rounds for minutes.
 - **Memory.** About 55 MB per client at 8 messages of 16 kB. The bulletin keeps
   every post in memory.
 - **Docker.** A bridge network takes at most about 1000 containers.

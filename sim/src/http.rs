@@ -8,7 +8,7 @@ use axum::Router;
 use eyre::{bail, WrapErr as _};
 use panetiere::protocol::SessionId;
 use serde::de::DeserializeOwned;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::task::JoinSet;
 
 use crate::metrics::{Span, Timer};
@@ -28,9 +28,27 @@ impl<E: Into<eyre::Report>> From<E> for Error {
     }
 }
 
-pub(crate) async fn bind(addr: SocketAddr) -> eyre::Result<TcpListener> {
-    TcpListener::bind(addr)
-        .await
+// how many new connections may wait to be accepted. many nodes connect to the
+// bulletin at once (every server fetches every client's commitment), and past
+// this queue linux drops the connection, which then retries only after seconds
+// to minutes. linux caps it at net.core.somaxconn, 4096 by default.
+const BACKLOG: u32 = 4096;
+
+pub(crate) fn bind(addr: SocketAddr) -> eyre::Result<TcpListener> {
+    let socket = if addr.is_ipv4() {
+        TcpSocket::new_v4()
+    } else {
+        TcpSocket::new_v6()
+    }
+    .wrap_err("failed to create socket")?;
+    socket
+        .set_reuseaddr(true)
+        .wrap_err("failed to set address reuse")?;
+    socket
+        .bind(addr)
+        .wrap_err_with(|| format!("failed to bind {addr}"))?;
+    socket
+        .listen(BACKLOG)
         .wrap_err_with(|| format!("failed to listen on {addr}"))
 }
 

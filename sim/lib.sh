@@ -43,6 +43,10 @@ x-setup: &setup
 x-node: &node
   image: $SIM_IMAGE
   cap_add: [NET_ADMIN]
+  # every connection is an open file, and the bulletin holds one per client
+  # and server request at once; docker's default of 1024 stalls big rounds
+  ulimits:
+    nofile: 65536
 YAML
     if [ -n "${1:-}" ]; then
         echo "  volumes:"
