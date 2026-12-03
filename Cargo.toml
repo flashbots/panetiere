@@ -1,7 +1,7 @@
 [workspace]
-members = ["bench"]
-# Plain cargo commands at the root (build, test, clippy) cover the benchmark too.
-default-members = [".", "bench"]
+members = ["bench", "sim"]
+# Plain cargo commands at the root (build, test, clippy) cover the benchmark and the sim too.
+default-members = [".", "bench", "sim"]
 
 [package]
 name = "panetiere"
