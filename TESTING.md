@@ -17,7 +17,14 @@ RAYON_NUM_THREADS=8 cargo test -j 8
 KAHE runs on a single 64-bit NTT over its prime modulus; the CS auxiliary
 domain uses a two-prime RNS parameter set from `src/rings.rs`, whose 32-bit NTT
 channels dispatch to scalar, AVX2, or NEON. CS and NG retain their own
-field arithmetic.
+field arithmetic. The discrete Gaussian sampler (`src/dgauss.rs`) has an AVX2
+and a scalar kernel; its tests compare both with a plain comparison at every
+threshold of its table. Whether the compiled sampler is constant time depends
+on the compiler and the target, so `python3 scripts/ct_check.py` checks the
+compiled code on the machine it runs on: the tests in `ct` modules run under
+Valgrind, which reports any branch or memory access that depends on the sample,
+and the kernels must contain no division. It needs Valgrind and objdump. CI
+runs it with the latest stable toolchain on x86-64 and arm64.
 
 The end-to-end tests in `src/e2e/` are the executable spec: `end_to_end.rs` (canonical round,
 *t*-of-*n*, replay/tamper/norm rejection, anonymity floor, thread
