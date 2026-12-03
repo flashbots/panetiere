@@ -445,13 +445,7 @@ mod tests {
         const SMALLEST_T_MODULUS: u64 = 2;
         let mut rng = ChaCha20Rng::from_seed([97; 32]);
         let pp = setup_one_poly(&mut rng, DUMMY_SERVERS);
-        let kahe = Kahe::setup_with_dims(
-            &mut rng,
-            DUMMY_MU_KAHE,
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            SMALLEST_T_MODULUS,
-        );
+        let kahe = Kahe::setup_with_dims(&mut rng, DUMMY_MU_KAHE, SMALLEST_T_MODULUS);
         assert_eq!(pp.cs.r_bound / pp.cs.beta_cs, RHO_MAX);
         assert_eq!(pp.cs.beta_agg_hvc / chipmunk_code::ZETA, RHO_MAX);
         assert_eq!(aggregate_capacity(&kahe, &pp.cs), RHO_MAX as usize);

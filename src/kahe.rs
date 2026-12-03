@@ -564,38 +564,27 @@ mod tests {
         (mean, variance)
     }
 
-    // a rounded gaussian of width σ has variance σ² + 1/12
+    // the discrete gaussian of width σ has variance σ², up to a negligible term
     fn assert_gaussian(samples: &[i64], sigma: f64, tolerance: f64) {
         let (mean, variance) = mean_and_variance(samples);
-        let expected = sigma * sigma + 1.0 / 12.0;
+        let expected = sigma * sigma;
         assert!(mean.abs() < tolerance * sigma, "mean {mean}");
         assert!(
             (variance / expected - 1.0).abs() < tolerance,
             "variance {variance}, expected {expected}"
         );
-        let tail = (8.0 * sigma).ceil() as i64;
         let largest = samples.iter().map(|x| x.abs()).max().unwrap_or(0);
-        assert!(largest <= tail, "sample {largest} past the tail cut {tail}");
+        assert!(
+            largest <= dgauss::MAX_ABS,
+            "sample {largest} past the table's end"
+        );
         assert!(
             largest as f64 > 3.0 * sigma,
             "no sample beyond three widths"
         );
     }
 
-    // the sampler is a rounded gaussian of the requested width, cut at eight
-    // widths; the seed is fixed, so this cannot flake
-    #[test]
-    fn gaussian_sampler_has_the_requested_width() {
-        // any width other than the default, so the sampler must use its argument
-        const ANOTHER_WIDTH: f64 = 3.2;
-        let mut rng = ChaCha20Rng::from_seed([43u8; 32]);
-        for sigma in [SIGMA_S_DEFAULT, ANOTHER_WIDTH] {
-            let samples: Vec<i64> = (0..200_000).map(|_| sample_dg(&mut rng, sigma)).collect();
-            assert_gaussian(&samples, sigma, 0.02);
-        }
-    }
-
-    // a fresh key is a gaussian poly of width σ_s, new on every call
+    // a fresh key is a gaussian poly of width σ, new on every call
     #[test]
     fn fresh_key_is_a_gaussian_poly() {
         let mut rng = ChaCha20Rng::from_seed([44u8; 32]);
@@ -607,11 +596,11 @@ mod tests {
             p.center();
             coeffs.extend_from_slice(p.coeffs());
         }
-        assert_gaussian(&coeffs, pp.sigma_s, 0.1);
+        assert_gaussian(&coeffs, SIGMA, 0.1);
         assert!(keys[0].inner() != keys[1].inner());
     }
 
-    // `c − m − pad` is `t·e` for a gaussian `e` of width σ_e
+    // `c − m − pad` is `t·e` for a gaussian `e` of width σ
     fn assert_scaled_noise(pp: &KaheParams, unmasked: &[KahePoly]) {
         let t = pp.t_modulus as i64;
         let mut noise = Vec::new();
@@ -623,7 +612,7 @@ mod tests {
                 noise.push(x / t);
             }
         }
-        assert_gaussian(&noise, pp.sigma_e, 0.1);
+        assert_gaussian(&noise, SIGMA, 0.1);
     }
 
     // the paper's ciphertext is `m + a·sk + t·e`: the pad puts it far from
@@ -631,13 +620,7 @@ mod tests {
     #[test]
     fn ciphertext_is_message_plus_pad_plus_scaled_noise() {
         let mut rng = ChaCha20Rng::from_seed([45u8; 32]);
-        let pp = Kahe::setup_with_dims(
-            &mut rng,
-            16,
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            PLAINTEXT_MODULUS,
-        );
+        let pp = Kahe::setup_with_dims(&mut rng, 16, PLAINTEXT_MODULUS);
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
