@@ -51,7 +51,7 @@ pub(crate) async fn run(setup: &Setup, args: &Args) -> eyre::Result<Vec<RoundRep
 
     let mut expected: Vec<String> = (0..setup.clients as u32)
         .filter_map(|i| setup.message(i))
-        .map(|m| String::from_utf8_lossy(&m).into_owned())
+        .map(|m| Setup::unpadded(&m))
         .collect();
     expected.sort();
 

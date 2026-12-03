@@ -96,6 +96,14 @@ impl Setup {
         })
     }
 
+    /// A message as text without its zero padding. The recipient sends messages
+    /// back in this form, since the padding would make its answer much larger
+    /// and slow down the recipient phase.
+    pub(crate) fn unpadded(message: &[u8]) -> String {
+        let end = message.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
+        String::from_utf8_lossy(&message[..end]).into_owned()
+    }
+
     fn text(index: usize) -> String {
         format!("message from client {index}")
     }

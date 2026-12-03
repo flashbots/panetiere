@@ -132,9 +132,6 @@ async fn round(
             usage: metrics::take_usage(),
             link: metrics::Link::from_env(),
         },
-        messages: messages
-            .iter()
-            .map(|m| String::from_utf8_lossy(m).into_owned())
-            .collect(),
+        messages: messages.iter().map(|m| Setup::unpadded(m)).collect(),
     }))
 }
