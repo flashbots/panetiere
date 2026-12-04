@@ -17,7 +17,7 @@ pub(crate) struct Setup {
     #[arg(long, env = "SIM_CLIENTS", default_value_t = 8)]
     pub(crate) clients: usize,
     /// Clients `0..messages` send a real message, the rest send cover traffic.
-    #[arg(long, env = "SIM_MESSAGES", default_value_t = 6)]
+    #[arg(long, env = "SIM_MESSAGES", default_value_t = 8)]
     pub(crate) messages: usize,
     /// Length of every message. Each one is padded to this length with zeros.
     #[arg(long, env = "SIM_MESSAGE_BYTES", default_value_t = 32)]
