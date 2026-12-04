@@ -149,7 +149,7 @@ impl ProtocolParams {
         let mut mse_key = [0u8; KEY_BYTES];
         rng.fill(&mut mse_key);
         let mse = Mse::new(encoding, capacity, element_bytes(frame_bytes), mse_key);
-        let kahe = Kahe::setup_with_dims(rng, mse.scalars().div_ceil(N), PLAINTEXT_MODULUS);
+        let kahe = Kahe::setup_with_dims(rng, mse.n_scalars().div_ceil(N), PLAINTEXT_MODULUS);
         let cs = HidingMerkleCommitment::setup_with_dims(rng, n_servers, MU_CS, KAPPA_CS);
         let shamir = ShamirParams::new(honest_majority_threshold(n_servers), n_servers);
         let max_clients = aggregate_capacity(&kahe, &cs);
@@ -351,7 +351,7 @@ mod tests {
     fn reference_frame_fits_the_reference_width() {
         let frame = int(&reference(), "/setting/msg_bytes") as usize;
         let ng = Ng::new(RHO_MAX as usize, element_bytes(frame));
-        let polys = ng.scalars().div_ceil(N);
+        let polys = ng.n_scalars().div_ceil(N);
         assert!(polys <= MU_MAX, "{polys}");
     }
 

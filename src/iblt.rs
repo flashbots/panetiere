@@ -128,7 +128,7 @@ impl Iblt {
             "element length must match params.element_bytes",
         );
         debug_assert!(r < R_SPACE, "r must be in [0, t^ω)");
-        debug_assert_eq!(out.len(), self.scalars());
+        debug_assert_eq!(out.len(), self.n_scalars());
         let t = PLAINTEXT_MODULUS as u128;
         let mut limbs = [0i64; IBLT_OMEGA];
         let mut acc = r;
@@ -229,7 +229,7 @@ impl MultisetEncoding for Iblt {
 
     /// `(1 + ω + ξ)` scalars per cell: C, K_0…K_{ω-1}, V_0…V_{ξ-1}, each
     /// a block of `θ·δ` cells, row-major.
-    fn scalars(&self) -> usize {
+    fn n_scalars(&self) -> usize {
         (1 + IBLT_OMEGA + self.element_symbols()) * self.cells()
     }
 
@@ -241,7 +241,7 @@ impl MultisetEncoding for Iblt {
     fn encode_empty_into(&self, _out: &mut [i64]) {}
 
     fn decode(&self, sum: &[i64]) -> Result<Vec<Vec<u8>>, MseError> {
-        debug_assert_eq!(sum.len(), self.scalars());
+        debug_assert_eq!(sum.len(), self.n_scalars());
         let mut table: Vec<u64> = sum
             .par_iter()
             .map(|&x| lift_centered_i64(x, PLAINTEXT_MODULUS as i64) as u64)
@@ -283,9 +283,9 @@ mod tests {
     }
 
     fn sum_of<R: Rng>(pp: &Iblt, rng: &mut R, elements: &[Vec<u8>]) -> Vec<i64> {
-        let mut sum = vec![0i64; pp.scalars()];
+        let mut sum = vec![0i64; pp.n_scalars()];
         for e in elements {
-            let mut out = vec![0i64; pp.scalars()];
+            let mut out = vec![0i64; pp.n_scalars()];
             pp.encode_into(rng, e, &mut out);
             for (a, b) in sum.iter_mut().zip(out) {
                 *a = center_i64(*a + b, PLAINTEXT_MODULUS as i64);
@@ -370,7 +370,7 @@ mod tests {
     #[test]
     fn encoding_layout() {
         let pp = params_for(4, 8, 5);
-        let mut out = vec![0i64; pp.scalars()];
+        let mut out = vec![0i64; pp.n_scalars()];
         let r = 12_345_678_901_234_567_890u128 % R_SPACE;
         let element = [0xFF; 8];
         pp.encode_with_r(&element, r, &mut out);
@@ -399,7 +399,7 @@ mod tests {
     #[test]
     fn empty_encoding_decodes_empty() {
         let pp = params_for(4, 8, 6);
-        let mut out = vec![0i64; pp.scalars()];
+        let mut out = vec![0i64; pp.n_scalars()];
         pp.encode_empty_into(&mut out);
         assert_eq!(pp.decode(&out), Ok(vec![]));
     }
@@ -419,7 +419,7 @@ mod tests {
     fn element_length_mismatch_panics() {
         let mut rng = ChaCha20Rng::from_seed([29u8; 32]);
         let pp = params_for(4, 3, 41);
-        pp.encode_into(&mut rng, &[1, 2], &mut vec![0; pp.scalars()]);
+        pp.encode_into(&mut rng, &[1, 2], &mut vec![0; pp.n_scalars()]);
     }
 
     #[test]

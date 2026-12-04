@@ -80,7 +80,7 @@ impl ProtocolParams {
                 });
             }
         }
-        let n_scalars = self.mse.scalars();
+        let n_scalars = self.mse.n_scalars();
         let mut coeffs = vec![[0i64; N]; n_scalars.div_ceil(N)];
         let out = &mut coeffs.as_flattened_mut()[..n_scalars];
         match message {
@@ -120,7 +120,7 @@ impl ProtocolParams {
                 need,
             });
         }
-        let n_scalars = self.mse.scalars();
+        let n_scalars = self.mse.n_scalars();
         let coeffs: Vec<[i64; N]> = plaintext.par_iter().map(|p| *p.coeffs()).collect();
         let elements = self
             .mse
@@ -206,7 +206,7 @@ mod tests {
                 .iter()
                 .map(|m| p.encode_message(&mut rng, &SID, Some(m)).unwrap())
                 .collect();
-            let n_scalars = p.mse.scalars();
+            let n_scalars = p.mse.n_scalars();
             assert!(
                 !n_scalars.is_multiple_of(N),
                 "the plaintext should be padded"
@@ -357,7 +357,7 @@ mod tests {
 
     /// The decoded elements of the encoding underneath, before unmasking.
     fn raw_elements(p: &ProtocolParams, plain: &[KahePoly]) -> Vec<Vec<u8>> {
-        let n_scalars = p.mse.scalars();
+        let n_scalars = p.mse.n_scalars();
         let coeffs: Vec<[i64; N]> = plain.iter().map(|poly| *poly.coeffs()).collect();
         p.mse.decode(&coeffs.as_flattened()[..n_scalars]).unwrap()
     }
@@ -369,7 +369,7 @@ mod tests {
         element.extend_from_slice(frame);
         let (nonce, frame) = element.split_at_mut(NONCE_BYTES);
         mask(&SID, nonce, frame);
-        let n_scalars = p.mse.scalars();
+        let n_scalars = p.mse.n_scalars();
         let mut coeffs = vec![[0i64; N]; n_scalars.div_ceil(N)];
         p.mse
             .encode_into(rng, &element, &mut coeffs.as_flattened_mut()[..n_scalars]);

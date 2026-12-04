@@ -22,11 +22,11 @@ pub(crate) const EPS_MSE: u32 = 40;
 pub(crate) trait MultisetEncoding {
     fn element_bytes(&self) -> usize;
 
-    /// Scalars per encoding.
-    fn scalars(&self) -> usize;
+    /// The number of scalars an encoding takes.
+    fn n_scalars(&self) -> usize;
 
     /// Writes the encoding of `element` into `out`, as centered
-    /// representatives mod `t`. `out` has [`Self::scalars`] entries, all zero.
+    /// representatives mod `t`. `out` has [`Self::n_scalars`] entries, all zero.
     fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], out: &mut [i64]);
 
     /// Writes the encoding of the empty multiset into `out`, as
@@ -94,10 +94,10 @@ impl MultisetEncoding for Mse {
         }
     }
 
-    fn scalars(&self) -> usize {
+    fn n_scalars(&self) -> usize {
         match self {
-            Self::Iblt(p) => p.scalars(),
-            Self::Ng(p) => p.scalars(),
+            Self::Iblt(p) => p.n_scalars(),
+            Self::Ng(p) => p.n_scalars(),
         }
     }
 

@@ -812,7 +812,7 @@ impl Ng {
     /// `chunking::pack` produces them.
     fn encode_with_key_into(&self, symbols: &[u64], r: F2, out: &mut [i64]) {
         debug_assert_eq!(symbols.len(), self.element_symbols());
-        debug_assert_eq!(out.len(), self.scalars());
+        debug_assert_eq!(out.len(), self.n_scalars());
         let t = PLAINTEXT_MODULUS;
         assert!(
             !r.is_zero() && r.a < t && r.b < t,
@@ -1031,7 +1031,7 @@ impl<'a> NgEncoding<'a> {
 
     /// The sum of encodings `sum`, centered mod `t`.
     fn from_sum(params: &'a Ng, sum: &'a [i64]) -> Self {
-        debug_assert_eq!(sum.len(), params.scalars());
+        debug_assert_eq!(sum.len(), params.n_scalars());
         let t = PLAINTEXT_MODULUS;
         let c = params.capacity;
         let k = sum[..NG_OMEGA * c]
@@ -1066,7 +1066,7 @@ impl MultisetEncoding for Ng {
     }
 
     /// `C` power sums and `C·ξ` values, `ω` scalars each.
-    fn scalars(&self) -> usize {
+    fn n_scalars(&self) -> usize {
         NG_OMEGA * self.capacity * (1 + self.xi())
     }
 
@@ -1335,9 +1335,9 @@ mod tests {
     }
 
     fn sum_of<R: Rng>(pp: &Ng, rng: &mut R, elements: &[Vec<u8>]) -> Vec<i64> {
-        let mut encodings = vec![vec![0i64; pp.scalars()]];
+        let mut encodings = vec![vec![0i64; pp.n_scalars()]];
         for e in elements {
-            let mut out = vec![0i64; pp.scalars()];
+            let mut out = vec![0i64; pp.n_scalars()];
             pp.encode_into(rng, e, &mut out);
             encodings.push(out);
         }
@@ -1345,7 +1345,7 @@ mod tests {
     }
 
     fn with_key(pp: &Ng, symbols: &[u64], r: F2) -> Vec<i64> {
-        let mut out = vec![0i64; pp.scalars()];
+        let mut out = vec![0i64; pp.n_scalars()];
         pp.encode_with_key_into(symbols, r, &mut out);
         out
     }
@@ -1406,7 +1406,7 @@ mod tests {
     fn empty_encoding_adds_nothing() {
         let mut rng = ChaCha20Rng::from_seed([3u8; 32]);
         let pp = Ng::new(8, 8);
-        let mut empty = vec![0i64; pp.scalars()];
+        let mut empty = vec![0i64; pp.n_scalars()];
         pp.encode_empty_into(&mut empty);
         let one = sum_of(&pp, &mut rng, &[vec![5; 8]]);
         assert_eq!(pp.decode(&sum(&[one, empty.clone()])), Ok(vec![vec![5; 8]]));
@@ -1421,7 +1421,7 @@ mod tests {
         let pp = Ng::new(16, 12);
         let half = (PLAINTEXT_MODULUS / 2) as i64;
         for e in elements(16, 12) {
-            let mut out = vec![0i64; pp.scalars()];
+            let mut out = vec![0i64; pp.n_scalars()];
             pp.encode_into(&mut rng, &e, &mut out);
             assert!(out.iter().all(|&c| c >= -half && c <= half));
         }
@@ -1483,7 +1483,7 @@ mod tests {
     #[test]
     fn values_without_contributors_are_detected() {
         let pp = Ng::new(8, 8);
-        let mut sum = vec![0i64; pp.scalars()];
+        let mut sum = vec![0i64; pp.n_scalars()];
         sum[NG_OMEGA * pp.capacity + NG_OMEGA * 3] = 5;
         assert_eq!(pp.decode(&sum), err(NgError::CheckFailed));
     }
@@ -1519,7 +1519,7 @@ mod tests {
     fn element_length_mismatch_panics() {
         let mut rng = ChaCha20Rng::from_seed([29u8; 32]);
         let pp = Ng::new(8, 12);
-        pp.encode_into(&mut rng, &[1, 2], &mut vec![0; pp.scalars()]);
+        pp.encode_into(&mut rng, &[1, 2], &mut vec![0; pp.n_scalars()]);
     }
 
     #[test]
