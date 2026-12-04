@@ -13,21 +13,19 @@
 //! as wire bytes; then every server runs its round once, untimed, and its entry
 //! is kept as wire bytes too. Then each role is timed as a whole:
 //! - the client, on one client's round (every client does the same work), from
-//!   its message to its post and sealed openings as bytes;
+//!   its message to its ciphertext, commitment and sealed openings as bytes;
 //! - the server, on server 0's round over all ρ clients, from its sealed
-//!   openings and the parsed commitments to its entry as bytes. A server only
-//!   needs the commitment part of each post, but the public API parses
-//!   commitments only as part of a whole post, so they are parsed once,
-//!   untimed;
+//!   openings and the parsed commitments to its entry as bytes. The
+//!   commitments are parsed once, untimed;
 //! - the recipient, from the bytes of all ρ posts and the γ server entries to
 //!   the messages.
 //!
 //! Every timed step calls the library's public API. Until the roles take and
 //! return wire bytes themselves, the benchmark also does what a caller of the
-//! current API has to: it encodes the message before the client's round, routes
-//! the sealed openings to the servers, names the client set for the servers and
-//! the recipient, and decodes the recipient's plaintext without a count check,
-//! since the API has no check for |X| ≤ |I| with cover traffic.
+//! current API has to: it routes the sealed openings to the servers, names the
+//! client set for the servers and the recipient, and decodes the recipient's
+//! plaintext without a count check, since the API has no check for |X| ≤ |I|
+//! with cover traffic.
 //!
 //! The settings are environment variables, documented in TESTING.md.
 
@@ -36,15 +34,12 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use cpu_time::ProcessTime;
-use panetiere::bulletin::{ClientBulletinEntry, ServerBulletinEntry};
-use panetiere::channel;
+use panetiere::bulletin::ServerBulletinEntry;
 use panetiere::pke;
-use panetiere::protocol::client::run_client_round;
+use panetiere::protocol::client::{Client, ClientOutput};
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
 use panetiere::protocol::server::{run_server_round, unseal_openings, ServerInbox};
-use panetiere::protocol::{
-    round_wire_sizes, ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId,
-};
+use panetiere::protocol::{ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
@@ -246,13 +241,6 @@ fn sub_seed(seed: &[u8; 32], label: &[u8], index: usize) -> [u8; 32] {
     h.finalize().into()
 }
 
-/// One client's wire output: the post, and its sealed openings with the
-/// server each one is for.
-struct ClientWire {
-    post: Vec<u8>,
-    sealed: Vec<(ServerId, Vec<u8>)>,
-}
-
 fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     let seed = cell_seed(c, run_seed);
     let mut rng = ChaCha20Rng::from_seed(seed);
@@ -273,54 +261,48 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
         .map(|_| (0..pp.max_message_bytes()).map(|_| rng.gen()).collect())
         .collect();
 
-    // A client's work, from its message (or none, for cover) to its post and
-    // sealed openings as bytes.
-    let client = |r: &mut ChaCha20Rng, cid: ClientId, message: Option<&Vec<u8>>| -> ClientWire {
-        let plain = match message {
-            Some(m) => channel::encode_message(r, &pp, &sid, m).expect("the message should fit"),
-            None => pp.empty_plaintext(),
-        };
-        let (post, sealed) = run_client_round(r, &pp, &sid, cid, plain, &servers).into_parts();
-        ClientWire {
-            post: post.to_bytes(),
-            sealed,
-        }
+    // A client's work, from its message (or none, for cover) to its
+    // ciphertext, commitment and sealed openings as bytes.
+    let client = |r: &mut ChaCha20Rng, cid: ClientId, message: Option<&Vec<u8>>| -> ClientOutput {
+        Client::new(r, &pp, &sid, cid, &servers)
+            .finalize(r, message.map(Vec::as_slice))
+            .expect("the message should fit")
     };
 
     // Untimed: every client's round, kept only as wire bytes. Clients 0..C
     // send a message, the rest send cover.
-    let wire: Vec<ClientWire> = (0..c.rho)
+    let wire: Vec<ClientOutput> = (0..c.rho)
         .into_par_iter()
         .map(|i| {
             let mut r = ChaCha20Rng::from_seed(sub_seed(&seed, b"client", i));
             client(&mut r, ClientId::new(i as u32), messages.get(i))
         })
         .collect();
-    let post_b = wire[0].post.len();
-    let opening_b = wire[0].sealed[0].1.len();
-    // The commitment part of a post, computed as a post without ciphertext,
-    // until the library can encode the commitment on its own.
-    let comm_b = round_wire_sizes(c.gamma, 0, c.rho as u32).client_post();
+    let comm_b = wire[0].commitment().len();
+    let post_b = wire[0].ciphertext().len() + comm_b;
+    let opening_b = wire[0].sealed_openings()[0].1.len();
 
-    // The bulletin's posts in client order, and each server's sealed
-    // openings, routed by the server they are for.
-    let mut posts: Vec<Vec<u8>> = Vec::with_capacity(c.rho);
+    // The bulletin's posts (ciphertext and commitment) in client order, and
+    // each server's sealed openings, routed by the server they are for.
+    let mut posts: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(c.rho);
     let mut inboxes: Vec<Vec<(ClientId, Vec<u8>)>> =
         (0..c.gamma).map(|_| Vec::with_capacity(c.rho)).collect();
     for (i, w) in wire.into_iter().enumerate() {
-        posts.push(w.post);
-        for (server, sealed) in w.sealed {
+        let (ciphertext, commitment, sealed) = w.into_parts();
+        posts.push((ciphertext, commitment));
+        for (server, sealed) in sealed {
             inboxes[server.get() as usize].push((ClientId::new(i as u32), sealed));
         }
     }
 
-    // Untimed: the commitments, parsed once from the posts.
+    // Untimed: the commitments, parsed once.
     let commitments: Vec<(ClientId, Commitment)> = posts
         .iter()
         .zip(&canonical)
-        .map(|(b, &cid)| {
-            let post = ClientBulletinEntry::try_from_bytes(b).expect("every post should parse");
-            (cid, post.commitment().clone())
+        .map(|((_, commitment), &cid)| {
+            let commitment =
+                Commitment::from_bytes(commitment).expect("every commitment should parse");
+            (cid, commitment)
         })
         .collect();
 
@@ -378,11 +360,14 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
             let recovered = recover_unverified_direct_from_bytes(
                 &pp,
                 &policy,
-                |cid: ClientId| posts.get(cid.get() as usize).map(Vec::as_slice),
+                |cid: ClientId| {
+                    let (ciphertext, commitment) = posts.get(cid.get() as usize)?;
+                    Some((ciphertext.as_slice(), commitment.as_slice()))
+                },
                 &entries,
             )
             .expect("recovery should succeed");
-            channel::decode_messages(&pp, &sid, recovered.plaintext(), None)
+            pp.decode_messages(&sid, recovered.plaintext(), None)
                 .expect("decoding should succeed")
         });
         assert_eq!(

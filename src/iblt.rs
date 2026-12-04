@@ -16,7 +16,7 @@ use rayon::prelude::*;
 
 use crate::chunking;
 use crate::iblt_shape::iblt_shape;
-use crate::mse::{MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
+use crate::mse::{keep_mask, MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
 use crate::rings::{center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
 
 /// The key length `ω`: a key `r ∈ Z_{t^ω}` has `ω` base-`t` limbs.
@@ -120,15 +120,18 @@ impl Iblt {
         self.theta * self.delta
     }
 
-    /// One element takes one cell per row, so each cell is written once.
-    fn encode_with_r(&self, element: &[u8], r: u128, out: &mut [i64]) {
+    /// One element takes one cell per row, so each cell is written once. Each
+    /// write is masked with `keep`, as [`keep_mask`] gives it. Never inlined,
+    /// so that every caller runs the one copy the constant-time test checks.
+    #[inline(never)]
+    fn encode_with_r(&self, element: &[u8], r: u128, keep: i64, out: &mut [i64]) {
         assert_eq!(
             element.len(),
             self.element_bytes,
             "element length must match params.element_bytes",
         );
         debug_assert!(r < R_SPACE, "r must be in [0, t^ω)");
-        debug_assert_eq!(out.len(), self.scalars());
+        debug_assert_eq!(out.len(), self.n_scalars());
         let t = PLAINTEXT_MODULUS as u128;
         let mut limbs = [0i64; IBLT_OMEGA];
         let mut acc = r;
@@ -141,13 +144,13 @@ impl Iblt {
         let cipher = prf_cipher(&self.prf_key);
         for row in 0..self.theta {
             let idx = row * self.delta + prf_bucket(&cipher, row, r, self.delta);
-            out[idx] = 1;
+            out[idx] = 1 & keep;
             for (ell, &limb) in limbs.iter().enumerate() {
-                out[(1 + ell) * cells + idx] = limb;
+                out[(1 + ell) * cells + idx] = limb & keep;
             }
             for (s, &x) in symbols.iter().enumerate() {
                 out[(1 + IBLT_OMEGA + s) * cells + idx] =
-                    center_lifted_i64(x as i64, PLAINTEXT_MODULUS as i64);
+                    center_lifted_i64(x as i64, PLAINTEXT_MODULUS as i64) & keep;
             }
         }
     }
@@ -229,19 +232,17 @@ impl MultisetEncoding for Iblt {
 
     /// `(1 + ω + ξ)` scalars per cell: C, K_0…K_{ω-1}, V_0…V_{ξ-1}, each
     /// a block of `θ·δ` cells, row-major.
-    fn scalars(&self) -> usize {
+    fn n_scalars(&self) -> usize {
         (1 + IBLT_OMEGA + self.element_symbols()) * self.cells()
     }
 
-    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], out: &mut [i64]) {
+    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], cover: bool, out: &mut [i64]) {
         let r: u128 = rng.gen::<u128>() % R_SPACE;
-        self.encode_with_r(element, r, out);
+        self.encode_with_r(element, r, keep_mask(cover), out);
     }
 
-    fn encode_empty_into(&self, _out: &mut [i64]) {}
-
     fn decode(&self, sum: &[i64]) -> Result<Vec<Vec<u8>>, MseError> {
-        debug_assert_eq!(sum.len(), self.scalars());
+        debug_assert_eq!(sum.len(), self.n_scalars());
         let mut table: Vec<u64> = sum
             .par_iter()
             .map(|&x| lift_centered_i64(x, PLAINTEXT_MODULUS as i64) as u64)
@@ -283,10 +284,10 @@ mod tests {
     }
 
     fn sum_of<R: Rng>(pp: &Iblt, rng: &mut R, elements: &[Vec<u8>]) -> Vec<i64> {
-        let mut sum = vec![0i64; pp.scalars()];
+        let mut sum = vec![0i64; pp.n_scalars()];
         for e in elements {
-            let mut out = vec![0i64; pp.scalars()];
-            pp.encode_into(rng, e, &mut out);
+            let mut out = vec![0i64; pp.n_scalars()];
+            pp.encode_into(rng, e, false, &mut out);
             for (a, b) in sum.iter_mut().zip(out) {
                 *a = center_i64(*a + b, PLAINTEXT_MODULUS as i64);
             }
@@ -370,10 +371,10 @@ mod tests {
     #[test]
     fn encoding_layout() {
         let pp = params_for(4, 8, 5);
-        let mut out = vec![0i64; pp.scalars()];
+        let mut out = vec![0i64; pp.n_scalars()];
         let r = 12_345_678_901_234_567_890u128 % R_SPACE;
         let element = [0xFF; 8];
-        pp.encode_with_r(&element, r, &mut out);
+        pp.encode_with_r(&element, r, keep_mask(false), &mut out);
         let cells = pp.cells();
         let cipher = prf_cipher(&pp.prf_key);
         let t = PLAINTEXT_MODULUS as i64;
@@ -397,10 +398,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_encoding_decodes_empty() {
+    fn cover_is_the_empty_encoding() {
+        let mut rng = ChaCha20Rng::from_seed([0x23; 32]);
         let pp = params_for(4, 8, 6);
-        let mut out = vec![0i64; pp.scalars()];
-        pp.encode_empty_into(&mut out);
+        let mut out = vec![0i64; pp.n_scalars()];
+        pp.encode_into(&mut rng, &[0xFF; 8], true, &mut out);
+        assert!(out.iter().all(|&x| x == 0));
         assert_eq!(pp.decode(&out), Ok(vec![]));
     }
 
@@ -419,7 +422,7 @@ mod tests {
     fn element_length_mismatch_panics() {
         let mut rng = ChaCha20Rng::from_seed([29u8; 32]);
         let pp = params_for(4, 3, 41);
-        pp.encode_into(&mut rng, &[1, 2], &mut vec![0; pp.scalars()]);
+        pp.encode_into(&mut rng, &[1, 2], false, &mut vec![0; pp.n_scalars()]);
     }
 
     #[test]

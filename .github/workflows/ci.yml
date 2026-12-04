@@ -75,8 +75,9 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
-  # The discrete Gaussian sampler must compile to constant-time code, and what
-  # the compiler emits depends on the toolchain and the target.
+  # The discrete Gaussian sampler and the encodings' handling of cover traffic
+  # must compile to constant-time code, and what the compiler emits depends on
+  # the toolchain and the target.
   constant-time:
     strategy:
       matrix:

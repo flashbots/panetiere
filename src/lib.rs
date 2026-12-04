@@ -3,7 +3,6 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod bulletin;
-pub mod channel;
 mod chunking;
 pub(crate) mod cs;
 pub(crate) mod dgauss;
