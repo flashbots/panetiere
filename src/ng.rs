@@ -37,7 +37,7 @@
 //! the capacity.
 
 use crate::chunking;
-use crate::mse::{MseError, MultisetEncoding, EPS_MSE};
+use crate::mse::{keep_mask, MseError, MultisetEncoding, EPS_MSE};
 use crate::rings::{
     center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS, RHO_MAX,
 };
@@ -809,8 +809,11 @@ impl Ng {
     /// `F`: `r^j` for `j ∈ [1, C]`, then `x_s · r^j` for `j ∈ [0, C)` per
     /// coordinate `s` of the element `x`, each element of `F` as its two
     /// coordinates. `symbols` holds `x` as symbols in `[0, t)`, as
-    /// `chunking::pack` produces them.
-    fn encode_with_key_into(&self, symbols: &[u64], r: F2, out: &mut [i64]) {
+    /// `chunking::pack` produces them. Each write is masked with `keep`, as
+    /// [`keep_mask`] gives it. Never inlined, so that every caller runs the one
+    /// copy the constant-time test checks.
+    #[inline(never)]
+    fn encode_with_key_into(&self, symbols: &[u64], r: F2, keep: i64, out: &mut [i64]) {
         debug_assert_eq!(symbols.len(), self.element_symbols());
         debug_assert_eq!(out.len(), self.n_scalars());
         let t = PLAINTEXT_MODULUS;
@@ -859,8 +862,8 @@ impl Ng {
                 let start = i * ENCODE_BLOCK;
                 for (slot, e) in block.as_chunks_mut::<NG_OMEGA>().0.iter_mut().zip(start..) {
                     let x = element(e);
-                    slot[0] = center_lifted_i64(x.a as i64, t as i64);
-                    slot[1] = center_lifted_i64(x.b as i64, t as i64);
+                    slot[0] = center_lifted_i64(x.a as i64, t as i64) & keep;
+                    slot[1] = center_lifted_i64(x.b as i64, t as i64) & keep;
                 }
             });
     }
@@ -1070,7 +1073,7 @@ impl MultisetEncoding for Ng {
         NG_OMEGA * self.capacity * (1 + self.xi())
     }
 
-    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], out: &mut [i64]) {
+    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], cover: bool, out: &mut [i64]) {
         assert_eq!(
             element.len(),
             self.element_bytes,
@@ -1084,10 +1087,8 @@ impl MultisetEncoding for Ng {
                 break r;
             }
         };
-        self.encode_with_key_into(&symbols, r, out);
+        self.encode_with_key_into(&symbols, r, keep_mask(cover), out);
     }
-
-    fn encode_empty_into(&self, _out: &mut [i64]) {}
 
     fn decode(&self, sum: &[i64]) -> Result<Vec<Vec<u8>>, MseError> {
         NgEncoding::from_sum(self, sum)
@@ -1338,7 +1339,7 @@ mod tests {
         let mut encodings = vec![vec![0i64; pp.n_scalars()]];
         for e in elements {
             let mut out = vec![0i64; pp.n_scalars()];
-            pp.encode_into(rng, e, &mut out);
+            pp.encode_into(rng, e, false, &mut out);
             encodings.push(out);
         }
         sum(&encodings)
@@ -1346,7 +1347,7 @@ mod tests {
 
     fn with_key(pp: &Ng, symbols: &[u64], r: F2) -> Vec<i64> {
         let mut out = vec![0i64; pp.n_scalars()];
-        pp.encode_with_key_into(symbols, r, &mut out);
+        pp.encode_with_key_into(symbols, r, keep_mask(false), &mut out);
         out
     }
 
@@ -1403,11 +1404,12 @@ mod tests {
     }
 
     #[test]
-    fn empty_encoding_adds_nothing() {
+    fn cover_is_the_empty_encoding_and_adds_nothing() {
         let mut rng = ChaCha20Rng::from_seed([3u8; 32]);
         let pp = Ng::new(8, 8);
         let mut empty = vec![0i64; pp.n_scalars()];
-        pp.encode_empty_into(&mut empty);
+        pp.encode_into(&mut rng, &[7; 8], true, &mut empty);
+        assert!(empty.iter().all(|&x| x == 0));
         let one = sum_of(&pp, &mut rng, &[vec![5; 8]]);
         assert_eq!(pp.decode(&sum(&[one, empty.clone()])), Ok(vec![vec![5; 8]]));
         assert_eq!(pp.decode(&empty), Ok(vec![]));
@@ -1422,7 +1424,7 @@ mod tests {
         let half = (PLAINTEXT_MODULUS / 2) as i64;
         for e in elements(16, 12) {
             let mut out = vec![0i64; pp.n_scalars()];
-            pp.encode_into(&mut rng, &e, &mut out);
+            pp.encode_into(&mut rng, &e, false, &mut out);
             assert!(out.iter().all(|&c| c >= -half && c <= half));
         }
     }
@@ -1519,7 +1521,7 @@ mod tests {
     fn element_length_mismatch_panics() {
         let mut rng = ChaCha20Rng::from_seed([29u8; 32]);
         let pp = Ng::new(8, 12);
-        pp.encode_into(&mut rng, &[1, 2], &mut vec![0; pp.n_scalars()]);
+        pp.encode_into(&mut rng, &[1, 2], false, &mut vec![0; pp.n_scalars()]);
     }
 
     #[test]

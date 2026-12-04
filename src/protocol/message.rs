@@ -56,6 +56,19 @@ fn mask(sid: &SessionId, nonce: &[u8], frame: &mut [u8]) {
     }
 }
 
+/// Copies `message` to the start of `frame` and zeros the rest, in time that
+/// doesn't depend on the message's length: every byte of `frame` is written
+/// with a masked read. The only branch is the bounds check, which goes the
+/// same way for every non-empty message and costs the same either way. Which
+/// bytes of `message` are read still depends on its length.
+fn copy_padded(frame: &mut [u8], message: &[u8]) {
+    let last = message.len().saturating_sub(1);
+    for (i, out) in frame.iter_mut().enumerate() {
+        let inside = ((i < message.len()) as u8).wrapping_neg();
+        *out = message.get(i.min(last)).copied().unwrap_or(0) & inside;
+    }
+}
+
 impl ProtocolParams {
     /// The plaintext of `message`'s element `s ‖ (frame ⊕ RO(s))`: a fresh
     /// nonce `s`, then the frame (the message's length, the message and zeros)
@@ -71,30 +84,27 @@ impl ProtocolParams {
         sid: &SessionId,
         message: Option<&[u8]>,
     ) -> Result<Vec<KahePoly>, EncodeError> {
-        if let Some(message) = message {
-            let max = self.max_message_bytes();
-            if message.len() > max {
-                return Err(EncodeError::MessageTooLong {
-                    got: message.len(),
-                    max,
-                });
-            }
+        // Cover traffic encodes an empty message, so that it takes as long as
+        // a message, and asks the encoding to write the empty multiset.
+        let cover = message.is_none();
+        let message = message.unwrap_or_default();
+        let max = self.max_message_bytes();
+        if message.len() > max {
+            return Err(EncodeError::MessageTooLong {
+                got: message.len(),
+                max,
+            });
         }
         let n_scalars = self.mse.n_scalars();
         let mut coeffs = vec![[0i64; N]; n_scalars.div_ceil(N)];
         let out = &mut coeffs.as_flattened_mut()[..n_scalars];
-        match message {
-            Some(message) => {
-                let mut element = vec![0u8; self.mse.element_bytes()];
-                let (nonce, frame) = element.split_at_mut(NONCE_BYTES);
-                rng.fill(nonce);
-                frame[..LENGTH_BYTES].copy_from_slice(&(message.len() as u32).to_le_bytes());
-                frame[LENGTH_BYTES..LENGTH_BYTES + message.len()].copy_from_slice(message);
-                mask(sid, nonce, frame);
-                self.mse.encode_into(rng, &element, out);
-            }
-            None => self.mse.encode_empty_into(out),
-        }
+        let mut element = vec![0u8; self.mse.element_bytes()];
+        let (nonce, frame) = element.split_at_mut(NONCE_BYTES);
+        rng.fill(nonce);
+        frame[..LENGTH_BYTES].copy_from_slice(&(message.len() as u32).to_le_bytes());
+        copy_padded(&mut frame[LENGTH_BYTES..], message);
+        mask(sid, nonce, frame);
+        self.mse.encode_into(rng, &element, cover, out);
         Ok(coeffs.into_iter().map(KahePoly::from_coeffs).collect())
     }
 
@@ -242,12 +252,37 @@ mod tests {
     }
 
     #[test]
-    fn cover_only_round_decodes_empty() {
+    fn copy_padded_copies_the_message_and_zeros_the_rest() {
+        for message in [&[][..], &[7], &[1, 2, 3], &[9; 5]] {
+            let mut frame = [0xEE; 5];
+            copy_padded(&mut frame, message);
+            assert_eq!(&frame[..message.len()], message);
+            assert!(frame[message.len()..].iter().all(|&b| b == 0));
+        }
+    }
+
+    /// Cover takes the random draws an empty message takes, the nonce and the
+    /// encoding's key, so it runs the encoding rather than skipping it.
+    #[test]
+    fn cover_draws_what_an_empty_message_draws() {
+        for p in variants(8, 32) {
+            let mut cover = ChaCha20Rng::from_seed([9u8; 32]);
+            let mut empty = cover.clone();
+            p.encode_message(&mut cover, &SID, None).unwrap();
+            p.encode_message(&mut empty, &SID, Some(&[])).unwrap();
+            assert_ne!(cover.get_word_pos(), 0);
+            assert_eq!(cover.get_word_pos(), empty.get_word_pos(), "{:?}", p.mse);
+        }
+    }
+
+    #[test]
+    fn cover_is_empty_and_a_cover_only_round_decodes_empty() {
         for p in variants(8, 32) {
             let mut rng = ChaCha20Rng::from_seed([5u8; 32]);
             let covers: Vec<Vec<KahePoly>> = (0..8)
                 .map(|_| p.encode_message(&mut rng, &SID, None).unwrap())
                 .collect();
+            assert!(covers.iter().flatten().all(|c| *c == KahePoly::default()));
             assert_eq!(
                 p.decode_messages(&SID, &sum(&covers), Some(0))
                     .unwrap()
@@ -371,8 +406,12 @@ mod tests {
         mask(&SID, nonce, frame);
         let n_scalars = p.mse.n_scalars();
         let mut coeffs = vec![[0i64; N]; n_scalars.div_ceil(N)];
-        p.mse
-            .encode_into(rng, &element, &mut coeffs.as_flattened_mut()[..n_scalars]);
+        p.mse.encode_into(
+            rng,
+            &element,
+            false,
+            &mut coeffs.as_flattened_mut()[..n_scalars],
+        );
         coeffs.into_iter().map(KahePoly::from_coeffs).collect()
     }
 

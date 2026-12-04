@@ -20,9 +20,9 @@
 #      On aarch64, the linker may move a load or store into a stub that branches
 #      back (the workaround for Cortex-A53 erratum 843419, `e843419@...`); such a
 #      stub is checked as part of the function.
-#   3. Inlining: the functions in FUNCTIONS must be `#[inline(never)]` (LLVM's
-#      `noinline`). Otherwise the copy that runs may be inlined into its caller
-#      and optimized differently from the one checked.
+#   3. Inlining: the functions in FUNCTIONS and NOINLINE must be
+#      `#[inline(never)]` (LLVM's `noinline`). Otherwise the copy that runs may
+#      be inlined into its caller and optimized differently from the one checked.
 # The functions in FUNCTIONS must not be generic: they're found by their symbol,
 # and a generic function has one per instantiation.
 
@@ -57,6 +57,12 @@ DENY = {
     "x86_64": re.compile(r"^(i?div[bwlq]?|v?(div|sqrt)[sp][sd]|f(i?div|sqrt)\w*)$"),
     "aarch64": re.compile(r"^([us]div|fdiv|fsqrt)$"),
 }
+# Methods that the Valgrind tests check, which aren't division-free, so they
+# only have to be never inlined.
+NOINLINE = [
+    "panetiere::iblt::Iblt::encode_with_r",
+    "panetiere::ng::Ng::encode_with_key_into",
+]
 # The compiler's division routines for integers wider than a register.
 DENY_CALLS = re.compile(r"__(u?(div|mod)|udivmod|divmod)[dt]i[34]")
 # Symbol prefix of the linker's stubs for Cortex-A53 erratum 843419.
@@ -76,6 +82,36 @@ def mangled(path):
     return re.compile(
         rf"_RNv(?:Nt){{{len(parts) - 2}}}Cs[0-9A-Za-z]*_{len(parts[0])}{parts[0]}{idents}$"
     )
+
+
+def mangled_method(path):
+    """A regex for the symbol of the inherent method `path`
+    (crate::module::...::Type::name) in Rust's v0 mangling, with any crate hash
+    and impl disambiguator."""
+    parts = path.split("::")
+    crate, modules, ty, name = parts[0], parts[1:-2], parts[-2], parts[-1]
+    idents = "".join(f"{len(m)}{m}" for m in modules)
+    return re.compile(
+        rf"_RNvM(?:s[0-9A-Za-z]*_)?(?:Nt){{{len(modules)}}}Cs[0-9A-Za-z]*_"
+        rf"{len(crate)}{crate}{idents}NtB[0-9A-Za-z]*_{len(ty)}{ty}{len(name)}{name}$"
+    )
+
+
+def find_methods(funcs):
+    """The symbols of the methods in NOINLINE among the disassembled `funcs`;
+    returns them and the failures."""
+    found, failures = {}, []
+    for path in NOINLINE:
+        pattern = mangled_method(path)
+        names = [n for n in funcs if pattern.match(n)]
+        found[path] = names[0] if len(names) == 1 else None
+        if not names:
+            failures.append(f"{path}: not found in the executable (inlined?)")
+        elif len(names) > 1:
+            failures.append(
+                f"{path}: found {len(names)} times in the executable: {', '.join(names)}"
+            )
+    return found, failures
 
 
 def build(root):
@@ -230,10 +266,9 @@ def check_stub(body, name, arch, by_addr, got):
     return bad
 
 
-def check_functions(exe, arch):
-    """Checks the listed functions for divisions, calls and noinline; returns the
-    failures."""
-    funcs, got = disassembly(exe)
+def check_functions(funcs, got, arch):
+    """Checks the listed functions among the disassembled `funcs` for divisions,
+    calls and noinline; returns the failures."""
     by_addr = {f["addr"]: name for name, f in funcs.items()}
     listed = {path: mangled(path) for path in FUNCTIONS[arch]}
     allowed = [mangled(p) for p in ALLOWED_CALLS]
@@ -320,10 +355,14 @@ def main():
     print("Valgrind:")
     failures = check_valgrind(exe)
     print("Divisions and calls:")
-    more, found = check_functions(exe, arch)
+    funcs, got = disassembly(exe)
+    more, found = check_functions(funcs, got, arch)
     failures += more
     print("Inlining:")
     failures += check_noinline(exe, found)
+    methods, more = find_methods(funcs)
+    failures += more
+    failures += check_noinline(exe, methods)
     if failures:
         print(f"\n{len(failures)} failure(s):")
         for f in failures:

@@ -25,17 +25,21 @@ pub(crate) trait MultisetEncoding {
     /// The number of scalars an encoding takes.
     fn n_scalars(&self) -> usize;
 
-    /// Writes the encoding of `element` into `out`, as centered
-    /// representatives mod `t`. `out` has [`Self::n_scalars`] entries, all zero.
-    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], out: &mut [i64]);
-
-    /// Writes the encoding of the empty multiset into `out`, as
-    /// [`Self::encode_into`].
-    fn encode_empty_into(&self, out: &mut [i64]);
+    /// Writes the encoding of `element` into `out`, or, if `cover`, the
+    /// encoding of the empty multiset, as centered representatives mod `t`.
+    /// `out` has [`Self::n_scalars`] entries, all zero. The time taken doesn't
+    /// depend on `cover`.
+    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], cover: bool, out: &mut [i64]);
 
     /// The multiset of elements, in no particular order, from a sum of
     /// encodings, centered mod `t` as decryption returns it.
     fn decode(&self, sum: &[i64]) -> Result<Vec<Vec<u8>>, MseError>;
+}
+
+/// A mask that keeps a write, all ones, or, for `cover`, zeroes it. Encodings
+/// apply it to every write instead of branching on `cover`.
+pub(crate) fn keep_mask(cover: bool) -> i64 {
+    std::hint::black_box(cover as i64) - 1
 }
 
 /// Why a sum of encodings could not be decoded.
@@ -101,17 +105,10 @@ impl MultisetEncoding for Mse {
         }
     }
 
-    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], out: &mut [i64]) {
+    fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], cover: bool, out: &mut [i64]) {
         match self {
-            Self::Iblt(p) => p.encode_into(rng, element, out),
-            Self::Ng(p) => p.encode_into(rng, element, out),
-        }
-    }
-
-    fn encode_empty_into(&self, out: &mut [i64]) {
-        match self {
-            Self::Iblt(p) => p.encode_empty_into(out),
-            Self::Ng(p) => p.encode_empty_into(out),
+            Self::Iblt(p) => p.encode_into(rng, element, cover, out),
+            Self::Ng(p) => p.encode_into(rng, element, cover, out),
         }
     }
 
@@ -142,5 +139,49 @@ mod tests {
     #[should_panic(expected = "between 1 and RHO_MAX")]
     fn capacity_zero_rejected() {
         Mse::new(Encoding::Iblt, 0, 8, [0; KEY_BYTES]);
+    }
+}
+
+/// Tests that the encodings don't branch or access memory depending on `cover`,
+/// run under Valgrind by `scripts/ct_check.py`, which reports both for data
+/// marked secret: here only `cover`, not the element or the key.
+#[cfg(test)]
+mod ct {
+    use super::*;
+    use crate::valgrind::{public, secret};
+    use rand::SeedableRng;
+    use rand_chacha::ChaCha20Rng;
+
+    fn encode(encoding: Encoding, cover: bool) -> Vec<i64> {
+        let mse = Mse::new(encoding, 8, 32, [3; KEY_BYTES]);
+        let mut rng = ChaCha20Rng::from_seed([5; 32]);
+        let mut out = vec![0i64; mse.n_scalars()];
+        let cover = std::hint::black_box(cover);
+        secret(&cover);
+        mse.encode_into(&mut rng, &[0xA5; 32], std::hint::black_box(cover), &mut out);
+        public(&out[..]);
+        out
+    }
+
+    #[test]
+    #[ignore = "run under Valgrind by scripts/ct_check.py"]
+    fn encode_into_does_not_branch_or_index_on_cover() {
+        for encoding in [Encoding::Iblt, Encoding::NewtonGirard] {
+            assert!(encode(encoding, true).iter().all(|&x| x == 0));
+            assert!(encode(encoding, false).iter().any(|&x| x != 0));
+        }
+    }
+
+    #[test]
+    #[ignore = "control: Valgrind should report it"]
+    fn control_branch_on_cover() {
+        let cover = std::hint::black_box(true);
+        secret(&cover);
+        let mut n = 0u64;
+        if std::hint::black_box(cover) {
+            n = std::hint::black_box(n + 1);
+        }
+        public(&n);
+        std::hint::black_box(n);
     }
 }

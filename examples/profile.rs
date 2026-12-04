@@ -29,8 +29,7 @@
 //! Each role is parallelised the way a deployment is: client rounds run
 //! concurrently across clients, every server unseals and sums its inbox in
 //! parallel with the others, and the recipient runs alone. Every client sends
-//! the empty encoding: the protocol's cost does not depend on the plaintext,
-//! so the profile is the protocol and not the encoding.
+//! cover traffic, which costs a client as much as a message.
 //!
 //! Tip: keep ITERS low under callgrind (it adds ~50× overhead). For perf
 //! sampling, push ITERS to 100+ to dilute startup noise.

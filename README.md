@@ -286,13 +286,16 @@ so they only run in the debug test profile.
 
 ## Side channels
 
-Only the sampler of KAHE keys and errors (`dgauss`) is constant time: it
+Two parts are constant time. The sampler of KAHE keys and errors (`dgauss`)
 compares every sample with its whole table, without branches or memory accesses
-that depend on the sample. The rest of the code makes no such attempt. For
-example, a client without a message (cover traffic) skips the encoding and
-finishes earlier, which is visible in when its post arrives; the IBLT encoding
-writes to cells at positions derived from the element's random key; and
-reductions with `%` on secret values compile to divisions.
+that depend on the sample. The multiset encodings neither branch nor index on
+whether a client sends a message or cover traffic, and the message is copied
+into its frame over the frame's whole length, so cover takes a client as long as
+a message of any length. The rest of the code makes no such attempt. For
+example, the IBLT encoding writes to cells at positions derived from the
+element's random key; the copy reads the message only as far as it goes, which
+someone watching the cache could see; and reductions with `%` on secret values
+compile to divisions.
 
 ## Wire formats
 
