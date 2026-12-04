@@ -11,7 +11,7 @@ use rand::{CryptoRng, Rng};
 use rayon::prelude::*;
 
 use crate::cs::{Cs, HidingMerkleCommitment, KAPPA_CS, MU_CS};
-use crate::kahe::{Kahe, KaheParams, SIGMA_E_DEFAULT, SIGMA_S_DEFAULT};
+use crate::kahe::{Kahe, KaheParams, SIGMA};
 use crate::mse::{Mse, MseError, MultisetEncoding, KEY_BYTES};
 use crate::rings::{PLAINTEXT_MODULUS, RHO_MAX};
 use crate::sss::ShamirParams;
@@ -166,13 +166,7 @@ impl ProtocolParams {
         let mut mse_key = [0u8; KEY_BYTES];
         rng.fill(&mut mse_key);
         let mse = Mse::new(encoding, capacity, element_bytes(frame_bytes), mse_key);
-        let kahe = Kahe::setup_with_dims(
-            rng,
-            mse.scalars().div_ceil(N),
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            PLAINTEXT_MODULUS,
-        );
+        let kahe = Kahe::setup_with_dims(rng, mse.scalars().div_ceil(N), PLAINTEXT_MODULUS);
         let cs = HidingMerkleCommitment::setup_with_dims(rng, n_servers, MU_CS, KAPPA_CS);
         let shamir = ShamirParams::new(honest_majority_threshold(n_servers), n_servers);
         let max_clients = aggregate_capacity(&kahe, &cs);
@@ -263,29 +257,26 @@ impl ProtocolParams {
         crate::rings::KAHE_MODULUS as u64
     }
 
-    /// The parameter `σ` of the discrete Gaussian distribution of the KAHE
-    /// key's coefficients, with probabilities proportional to `exp(−x²/(2σ²))`.
-    pub fn key_sigma(&self) -> f64 {
-        self.kahe.sigma_s
-    }
-
-    /// The parameter `σ` of the discrete Gaussian distribution of the KAHE
-    /// error's coefficients, with probabilities proportional to `exp(−x²/(2σ²))`.
-    pub fn error_sigma(&self) -> f64 {
-        self.kahe.sigma_e
+    /// The parameter `σ` of the discrete Gaussian distribution of the
+    /// coefficients of KAHE keys and errors, with probabilities proportional
+    /// to `exp(−x²/(2σ²))`.
+    pub fn sigma(&self) -> f64 {
+        SIGMA
     }
 }
 
 fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
-    let commitment_cap =
-        (cs.r_bound / cs.beta_cs).min(cs.beta_agg_hvc / chipmunk_code::ZETA) as usize;
+    // The reference parameters are generated for at most `RHO_MAX` clients, and
+    // the bridge of the summed keys back into KAHE's ring relies on it.
+    let commitment_cap = ((cs.r_bound / cs.beta_cs).min(cs.beta_agg_hvc / chipmunk_code::ZETA)
+        as usize)
+        .min(RHO_MAX as usize);
     let t = kahe.t_modulus as f64;
     // Eight-sigma aggregate noise plus the worst-case centered message sum.
     (1..=commitment_cap)
         .take_while(|&rho| {
             let rho = rho as f64;
-            t * (8.0 * kahe.sigma_e * rho.sqrt() + rho / 2.0)
-                < crate::rings::KAHE_MODULUS as f64 / 2.0
+            t * (8.0 * SIGMA * rho.sqrt() + rho / 2.0) < crate::rings::KAHE_MODULUS as f64 / 2.0
         })
         .last()
         .unwrap_or(0)
@@ -376,17 +367,11 @@ mod tests {
             Err(verify::VerifyError::TooManyClients { got: 301, max: 300 })
         );
 
-        let kahe = Kahe::setup_with_dims(
-            &mut rng,
-            1,
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            PLAINTEXT_MODULUS * 2,
-        );
+        let kahe = Kahe::setup_with_dims(&mut rng, 1, PLAINTEXT_MODULUS * 2);
         let max_clients = aggregate_capacity(&kahe, &pp.cs);
         assert!(max_clients > 0 && max_clients < 300);
         let budget = |rho: usize| {
-            kahe.t_modulus as f64 * (8.0 * kahe.sigma_e * (rho as f64).sqrt() + rho as f64 / 2.0)
+            kahe.t_modulus as f64 * (8.0 * SIGMA * (rho as f64).sqrt() + rho as f64 / 2.0)
         };
         let half_q = crate::rings::KAHE_MODULUS as f64 / 2.0;
         assert!(budget(max_clients) < half_q);
@@ -460,13 +445,7 @@ mod tests {
         const SMALLEST_T_MODULUS: u64 = 2;
         let mut rng = ChaCha20Rng::from_seed([97; 32]);
         let pp = setup_one_poly(&mut rng, DUMMY_SERVERS);
-        let kahe = Kahe::setup_with_dims(
-            &mut rng,
-            DUMMY_MU_KAHE,
-            SIGMA_S_DEFAULT,
-            SIGMA_E_DEFAULT,
-            SMALLEST_T_MODULUS,
-        );
+        let kahe = Kahe::setup_with_dims(&mut rng, DUMMY_MU_KAHE, SMALLEST_T_MODULUS);
         assert_eq!(pp.cs.r_bound / pp.cs.beta_cs, RHO_MAX);
         assert_eq!(pp.cs.beta_agg_hvc / chipmunk_code::ZETA, RHO_MAX);
         assert_eq!(aggregate_capacity(&kahe, &pp.cs), RHO_MAX as usize);

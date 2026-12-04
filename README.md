@@ -56,6 +56,7 @@ the schemes underneath are internal.
 | Module | |
 |---|---|
 | `kahe` | key-additive homomorphic encryption, plus the CS↔KAHE bridge |
+| `dgauss` | constant-time discrete Gaussian sampler for KAHE keys and errors |
 | `sss` | Shamir *t*-of-*n* sharing over the CS ring |
 | `cs` | additive vector commitment with addition hiding; `Opening` wire form |
 | `pke` | ML-KEM-768 + AES-GCM envelopes for the key shares |
@@ -284,6 +285,16 @@ multiset encodings' `MultisetEncoding::encode_into` — where a violation is a
 caller bug, not an attack. Range checks on the ring bridges are `debug_assert!`,
 so they only run in the debug test profile.
 
+## Side channels
+
+Only the sampler of KAHE keys and errors (`dgauss`) is constant time: it
+compares every sample with its whole table, without branches or memory accesses
+that depend on the sample. The rest of the code makes no such attempt. For
+example, a client without a message (cover traffic) skips the encoding and
+finishes earlier, which is visible in when its post arrives; the IBLT encoding
+writes to cells at positions derived from the element's random key; and
+reductions with `%` on secret values compile to divisions.
+
 ## Wire formats
 
 The crate serialises the crypto objects and nothing else — framing, transport,
@@ -301,3 +312,8 @@ retries and authenticated delivery are the caller's.
 
 `bulletin::InMemoryBulletin` is a `Mutex`-backed vector for tests and the demo —
 no persistence, ordering or authentication. It is not a bulletin board.
+
+## Contributing
+
+Taking part means following the [code of conduct](CODE_OF_CONDUCT.md),
+which says how to report a problem and how it is handled.
