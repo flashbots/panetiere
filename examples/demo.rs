@@ -1,6 +1,6 @@
 //! End-to-end demo over the path the README recommends: one client round each,
 //! from the message to wire bytes, the servers' aggregate, and the recipient's
-//! canonical-set policy and `channel` decoding.
+//! canonical-set policy and decoding.
 //!
 //! Eight clients take part; six carry a message and two send cover traffic, so
 //! six elements come back out of an anonymity set of eight. Recovery order
@@ -9,7 +9,6 @@
 use std::collections::HashMap;
 
 use panetiere::bulletin::InMemoryBulletin;
-use panetiere::channel;
 use panetiere::pke;
 use panetiere::protocol::client::{Client, ClientOutput};
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
@@ -141,9 +140,9 @@ fn main() {
     )
     .expect("the round should recover");
 
-    let decoded =
-        channel::decode_messages(&pp, &session, recovered.plaintext(), Some(messages.len()))
-            .expect("the messages should decode");
+    let decoded = pp
+        .decode_messages(&session, recovered.plaintext(), Some(messages.len()))
+        .expect("the messages should decode");
 
     println!(
         "\nanonymity set {}, servers excluded {:?}",

@@ -43,15 +43,15 @@ only checks that the servers it counts agree on it. `ProtocolParams::min_clients
 ## Architecture
 
 Everything over the ring arithmetic is linear in the plaintext — encryption,
-commitment and the multiset encodings all commute with summation,
-which is what makes the round work. Panetière owns its ring parameters and thin
-semantic types in `src/rings.rs`; `negacyclic-rings` provides the arithmetic.
-The layers above are, bottom-up, the schemes (`kahe`, `sss`, `cs`, `pke`), the round
-drivers under `protocol::`, the multiset encodings (`iblt`, `ng`) behind one trait
-in `mse`, chosen at setup and working on slices of scalars, and the message
-layer `channel`, which turns messages into plaintexts (`Vec<KahePoly>`) and
-back. Only `protocol`, `bulletin`, `channel` and `pke` are public;
-the schemes underneath are internal.
+commitment and the multiset encodings all commute with summation, which is what
+makes the round work. Panetière owns its ring parameters and thin semantic types
+in `src/rings.rs`; `negacyclic-rings` provides the arithmetic. The layers above
+are, bottom-up, the schemes (`kahe`, `sss`, `cs`, `pke`), the round drivers
+under `protocol::`, the multiset encodings (`iblt`, `ng`) behind one trait in
+`mse`, chosen at setup and working on slices of scalars, and the message layer
+`protocol::message`, which turns messages into plaintexts (`Vec<KahePoly>`) and
+back. Only `protocol`, `bulletin` and `pke` are public; the schemes underneath
+are internal.
 
 | Module | |
 |---|---|
@@ -62,7 +62,7 @@ the schemes underneath are internal.
 | `pke` | ML-KEM-768 + AES-GCM envelopes for the key shares |
 | `bulletin` | the server's entry and its byte encoding, an in-memory bulletin |
 | `protocol::*` | the round drivers, verifier, recipient policy |
-| `channel` | message layer: frames and masks messages over either encoding |
+| `protocol::message` | message layer: frames, masks and encodes messages |
 | `iblt` / `ng` | the two multiset encodings (IBLT with peeling; Newton–Girard, MDS) |
 
 ## Ingress
@@ -91,7 +91,7 @@ sequenceDiagram
     S->>B: summed opening (opens to the summed share)
     B-->>R: client ciphertexts and commitments + server entries
     Note over R: recover_unverified_direct_from_bytes — verify each opening, drop culprits,<br/>interpolate Σsk from t shares, decrypt Σct
-    Note over R: channel::decode_messages — Σm mod t back to messages
+    Note over R: decode_messages — Σm mod t back to messages
 ```
 
 ### Setup
@@ -130,19 +130,23 @@ probability at most $2^{-40}$ at that capacity; the setup samples its PRF key
 with the rest of the CRS.
 
 ```rust
-let msgs: Vec<Vec<u8>> = channel::decode_messages(&pp, &sid, &plaintext, Some(active))?;
+let msgs: Vec<Vec<u8>> = pp.decode_messages(&sid, &plaintext, Some(active))?;
 ```
 
-The client and `channel` implement the paper's one-shot protocol: each element
-a client inserts (`Client::finalize`) is
-the byte string $s \| (m \oplus \mathrm{RO}(s))$ for a nonce $s$ drawn from the caller's cryptographically secure RNG,
-with $\mathrm{RO}(s) = \mathrm{SHAKE256}(\texttt{"panetiere/ro-mask/v2"} \| \mathit{sid} \| s)$,
-and `channel::decode_messages` unmasks them and returns the messages sorted.
-The masked part $m$ is the frame of $L$ bytes: the message's length as a 4-byte
+The client and the recipient implement the paper's one-shot protocol: each
+element a client inserts (`Client::finalize`) is the byte string
+$s \| (m \oplus \mathrm{RO}(s))$ for a nonce $s$ drawn from the caller's
+cryptographically secure RNG, with
+$\mathrm{RO}(s) = \mathrm{SHAKE256}(\texttt{"panetiere/ro-mask/v2"} \| \mathit{sid} \| s)$,
+and `pp.decode_messages` unmasks them and returns the messages sorted. The
+masked part $m$ is the frame of $L$ bytes: the message's length as a 4-byte
 little-endian integer, the message and zeros, so messages have up to $L - 4$
-bytes and trailing zero bytes survive the padding. The masking is what allows the security proof to fix the corrupted clients' inputs before the honest messages are known. The honest messages themselves are hidden by the encryption. The nonce is sized so that $\rho(Q + \rho)/|N| \le 2^{-128}$ with
-$Q = 2^{64}$ oracle queries at the largest round of $\rho = 300$ clients: 26
-bytes. Both encodings chunk an element into 34-bit symbols of $\mathbb{Z}_t$.
+bytes and trailing zero bytes survive the padding. The masking is what allows
+the security proof to fix the corrupted clients' inputs before the honest
+messages are known. The honest messages themselves are hidden by the encryption.
+The nonce is sized so that $\rho(Q + \rho)/|N| \le 2^{-128}$ with $Q = 2^{64}$
+oracle queries at the largest round of $\rho = 300$ clients: 26 bytes. Both
+encodings chunk an element into 34-bit symbols of $\mathbb{Z}_t$.
 
 The setup takes either multiset encoding: `Encoding::Iblt` or
 `Encoding::NewtonGirard`. NG is smaller per client, hence less ciphertext to
@@ -239,7 +243,7 @@ comes back as `RecipientError::Rejected(RejectReason)`, so a caller can report
 early in a round and is worth demoting to trace level.
 
 On the message side, a sum that cannot be decoded surfaces as
-`ChannelError::Undecodable(MseError)`, with the encoding's own reason inside.
+`DecodeError::Undecodable(MseError)`, with the encoding's own reason inside.
 Even an honest sum within the capacity fails to decode with probability at most
 $2^{-40}$. An over-subscribed IBLT stalls
 (`MseError::Iblt(IbltError::PeelStalled)`). NG is the paper's Newton–Girard

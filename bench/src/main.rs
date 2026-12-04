@@ -35,7 +35,6 @@ use std::time::Instant;
 
 use cpu_time::ProcessTime;
 use panetiere::bulletin::ServerBulletinEntry;
-use panetiere::channel;
 use panetiere::pke;
 use panetiere::protocol::client::{Client, ClientOutput};
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
@@ -368,7 +367,7 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
                 &entries,
             )
             .expect("recovery should succeed");
-            channel::decode_messages(&pp, &sid, recovered.plaintext(), None)
+            pp.decode_messages(&sid, recovered.plaintext(), None)
                 .expect("decoding should succeed")
         });
         assert_eq!(

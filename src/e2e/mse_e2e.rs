@@ -3,7 +3,6 @@
 //! encoding, which takes none of it.
 
 use crate::bulletin::ClientBulletinEntry;
-use crate::channel::decode_messages;
 use crate::cs::Commitment;
 use crate::pke;
 use crate::protocol::client::Client;
@@ -95,7 +94,7 @@ fn messages_and_cover_recover_through_a_round() {
         let mut want = messages;
         want.sort();
         assert_eq!(
-            decode_messages(&pp, &SESSION, &plaintext, Some(n_active)),
+            pp.decode_messages(&SESSION, &plaintext, Some(n_active)),
             Ok(want),
             "{encoding:?}"
         );

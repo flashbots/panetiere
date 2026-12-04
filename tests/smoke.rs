@@ -5,7 +5,6 @@
 use std::collections::HashMap;
 
 use panetiere::bulletin::ServerBulletinEntry;
-use panetiere::channel;
 use panetiere::pke;
 use panetiere::protocol::client::Client;
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
@@ -121,9 +120,9 @@ fn round_over_the_wire() {
     assert_eq!(recovered.canonical(), canonical.as_slice());
     assert!(recovered.culprits().is_empty());
 
-    let decoded =
-        channel::decode_messages(&pp, &session, recovered.plaintext(), Some(messages.len()))
-            .expect("messages decode");
+    let decoded = pp
+        .decode_messages(&session, recovered.plaintext(), Some(messages.len()))
+        .expect("messages decode");
     let mut want: Vec<&[u8]> = messages.to_vec();
     want.sort();
     let got: Vec<&[u8]> = decoded.iter().map(Vec::as_slice).collect();

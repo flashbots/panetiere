@@ -4,10 +4,9 @@ use rayon::prelude::*;
 
 use crate::{CsPoly, KahePoly};
 
-use super::ProtocolParams;
 use super::{opening_aad, ClientId, ServerId, SessionId};
+use super::{EncodeError, ProtocolParams};
 use crate::bulletin::ciphertext_to_bytes;
-use crate::channel::{encode_message, EncodeError};
 use crate::cs::{fresh_opening_pack_bounds, Commitment, Cs, HidingMerkleCommitment, Opening};
 use crate::kahe::{kahe_to_cs_centered, Kahe, KaheKey, KaheScheme};
 use crate::pke;
@@ -173,10 +172,7 @@ impl<'a> Client<'a> {
         rng: &mut R,
         message: Option<&[u8]>,
     ) -> Result<ClientOutput, EncodeError> {
-        let plaintext = match message {
-            Some(m) => encode_message(rng, self.pp, &self.sid, m)?,
-            None => self.pp.empty_plaintext(),
-        };
+        let plaintext = self.pp.encode_message(rng, &self.sid, message)?;
         Ok(self.finalize_with_plaintext(&plaintext))
     }
 
