@@ -142,7 +142,7 @@ mod tests {
     fn variants(capacity: usize, frame_bytes: usize) -> Vec<ProtocolParams> {
         let mut rng = ChaCha20Rng::from_seed([0x5C; 32]);
         [Encoding::Iblt, Encoding::NewtonGirard]
-            .map(|e| ProtocolParams::setup(&mut rng, 1, e, capacity, frame_bytes))
+            .map(|e| ProtocolParams::from_seed(&rng.gen(), 1, e, capacity, frame_bytes))
             .into()
     }
 

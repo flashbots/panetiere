@@ -26,6 +26,12 @@ Valgrind, which reports any branch or memory access that depends on the sample,
 and the kernels must contain no division. It needs Valgrind and objdump. CI
 runs it with the latest stable toolchain on x86-64 and arm64.
 
+The derivation of the CRS from a seed (`src/crs.rs`) is checked against known
+answers from `scripts/crs_kat.py`, an independent implementation with Python's
+`hashlib`. If the derivation changes on purpose, update the script first and
+run it: it writes the known answers to `src/crs_kat.rs`. CI runs
+`scripts/crs_kat.py --check`, which fails if that file is out of date.
+
 The end-to-end tests in `src/e2e/` are the executable spec: `end_to_end.rs` (canonical round,
 *t*-of-*n*, replay/tamper/norm rejection, anonymity floor, thread
 invariance), `mse_e2e.rs` (both encodings through every role, with cover

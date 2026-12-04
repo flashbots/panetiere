@@ -67,7 +67,7 @@ fn messages_and_cover_recover_through_a_round() {
     let mut rng = ChaCha20Rng::from_seed([0xC1; 32]);
     let (n_active, n_cover) = (4, 8);
     for encoding in [Encoding::Iblt, Encoding::NewtonGirard] {
-        let pp = ProtocolParams::setup(&mut rng, 3, encoding, n_active, FRAME_BYTES);
+        let pp = ProtocolParams::from_seed(&rng.gen(), 3, encoding, n_active, FRAME_BYTES);
         assert!(pp.message_polys() > 1, "{encoding:?}");
         let messages: Vec<Vec<u8>> = (0..n_active)
             .map(|i| {

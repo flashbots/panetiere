@@ -191,7 +191,7 @@ fn main() {
     let role = Role::from_env();
 
     let mut rng = ChaCha20Rng::from_seed([(s as u8).wrapping_mul(7) ^ n as u8; 32]);
-    let pp = ProtocolParams::setup(&mut rng, s, encoding, capacity, frame_bytes);
+    let pp = ProtocolParams::from_seed(&rng.gen(), s, encoding, capacity, frame_bytes);
     // PROFILE_THRESHOLD = 0 keeps the honest-majority ⌊S/2⌋ + 1.
     let pp = match env_usize("PROFILE_THRESHOLD", 0) {
         0 => pp,
