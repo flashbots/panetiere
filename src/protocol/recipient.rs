@@ -1,27 +1,25 @@
 //! The recipient: decide the canonical client set, then decode over it.
 //!
-//! - [`recover_unverified_once`] is a single attempt over a set the caller names. A faulty
-//!   share fails the round and names the server; nothing is retried.
-//! - [`recover_unverified_direct`] admits the set per
-//!   [`SetPolicy`], then drop servers whose shares fail their opening until `t`
-//!   honest ones remain. Threshold decryption tolerates that; the excluded
-//!   servers come back in [`Recovered::culprits`] for the caller to attribute.
-//! - [`recover_unverified_direct_from_bytes`] is the direct flow over the posts'
-//!   wire bytes: it parses and sums them in parallel without building their
-//!   polynomials.
-//!
-//! Both direct entry points sum the posts once, with a `PostSum`, and only
-//! repeat verification and decryption while excluding culprits. They check
-//! the posts alike and name the first misbehaving client in the set's order.
+//! [`recover_unverified_direct_from_bytes`] admits the set per [`SetPolicy`],
+//! then drops servers whose shares fail their opening until `t` honest ones
+//! remain. Threshold decryption tolerates that; the excluded servers come back
+//! in [`Recovered::culprits`] for the caller to attribute. It parses and sums
+//! the posts' wire bytes once, in parallel, without building their
+//! polynomials, names the first misbehaving client in the set's order, and
+//! only repeats verification and decryption while excluding culprits.
 
 use rayon::prelude::*;
 
 use crate::KahePoly;
 
-use crate::bulletin::{ClientBulletinEntry, PostError, PostSum, ServerBulletinEntry};
+#[cfg(test)]
+use crate::bulletin::ClientBulletinEntry;
+use crate::bulletin::{PostError, PostSum, ServerBulletinEntry};
 use crate::cs::Commitment;
 
-use super::verify::{aggregate_and_decrypt_unverified, decrypt_unverified_sum, VerifyError};
+#[cfg(test)]
+use super::verify::aggregate_and_decrypt_unverified;
+use super::verify::{decrypt_unverified_sum, VerifyError};
 use super::{ClientId, ProtocolParams, ServerId};
 
 /// The canonical-set rule: decode strictly over the anchor the caller names.
@@ -100,7 +98,7 @@ pub enum RejectReason {
     MissingClientPost(ClientId),
     /// This client's post does not parse.
     MalformedClientPost(ClientId),
-    /// This client's ciphertext does not have exactly `μ` ring elements.
+    /// This client's ciphertext is not the length of exactly `μ` ring elements.
     WrongCiphertextLength(ClientId),
     ExhaustedShares {
         remaining: usize,
@@ -169,7 +167,8 @@ fn admit(
 }
 
 /// One decode attempt over a caller-named set.
-pub fn recover_unverified_once(
+#[cfg(test)]
+pub(crate) fn recover_unverified_once(
     pp: &ProtocolParams,
     canonical: &[ClientId],
     publics: &[(ClientId, ClientBulletinEntry)],
@@ -210,7 +209,8 @@ where
 /// Direct flow: clients posted their own ciphertext and commitment.
 /// Requires authentic, session-bound posts consistent with the servers' view;
 /// recovery does not authenticate the supplied ciphertexts.
-pub fn recover_unverified_direct<L>(
+#[cfg(test)]
+pub(crate) fn recover_unverified_direct<L>(
     pp: &ProtocolParams,
     policy: &SetPolicy,
     publics: L,
@@ -268,20 +268,21 @@ fn decode_over_sum(
     })
 }
 
-/// Sum the posts of the clients in `canonical`, given as wire bytes
-/// ([`ClientBulletinEntry::to_bytes`]) by `posts`, which is called once per
-/// client, from several threads. The posts are parsed in parallel and their
-/// ciphertexts unpacked straight into a [`PostSum`], so no post's polynomials
-/// are ever built. The first client in `canonical`'s order whose post is
-/// missing, does not parse or has the wrong length is named. An empty set
-/// sums to zero.
+/// Sum the posts of the clients in `canonical`, given by `posts` as the wire
+/// bytes of each client's ciphertext and commitment
+/// ([`ClientOutput`](crate::protocol::client::ClientOutput)). `posts` is
+/// called once per client, from several threads. The posts are parsed in
+/// parallel and their ciphertexts unpacked straight into a [`PostSum`], so no
+/// post's polynomials are ever built. The first client in `canonical`'s order
+/// whose post is missing, does not parse or has the wrong length is named. An
+/// empty set sums to zero.
 fn sum_client_posts<L, B>(
     pp: &ProtocolParams,
     canonical: &[ClientId],
     posts: L,
 ) -> Result<(Vec<KahePoly>, Commitment), RejectReason>
 where
-    L: Fn(ClientId) -> Option<B> + Sync,
+    L: Fn(ClientId) -> Option<(B, B)> + Sync,
     B: AsRef<[u8]>,
 {
     type Fault = Option<(usize, RejectReason)>;
@@ -303,7 +304,10 @@ where
                 }
                 let here = match posts(cid) {
                     None => Some(RejectReason::MissingClientPost(cid)),
-                    Some(post) => sum.add(post.as_ref()).err().map(|e| post_fault(e, cid)),
+                    Some((ciphertext, commitment)) => sum
+                        .add(ciphertext.as_ref(), commitment.as_ref())
+                        .err()
+                        .map(|e| post_fault(e, cid)),
                 };
                 (sum, here.map(|why| (i, why)))
             },
@@ -321,9 +325,10 @@ where
     }
 }
 
-/// Direct flow over the posts' wire bytes: as [`recover_unverified_direct`],
-/// but the posts are parsed and summed in parallel, without keeping them
-/// parsed.
+/// Direct flow: admits the set per `policy` and recovers the plaintext over it.
+/// `posts` gives each client's ciphertext and commitment as bytes, as
+/// [`ClientOutput`](crate::protocol::client::ClientOutput) does, and the posts
+/// are parsed and summed in parallel, without keeping them parsed.
 /// Requires authentic, session-bound posts consistent with the servers' view;
 /// recovery does not authenticate the supplied ciphertexts.
 pub fn recover_unverified_direct_from_bytes<L, B>(
@@ -333,7 +338,7 @@ pub fn recover_unverified_direct_from_bytes<L, B>(
     server_outputs: &[ServerBulletinEntry],
 ) -> Result<Recovered, RecipientError>
 where
-    L: Fn(ClientId) -> Option<B> + Sync,
+    L: Fn(ClientId) -> Option<(B, B)> + Sync,
     B: AsRef<[u8]>,
 {
     if server_outputs.len() < pp.shamir.t {

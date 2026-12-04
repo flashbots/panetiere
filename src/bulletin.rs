@@ -2,62 +2,82 @@
 
 use std::sync::Mutex;
 
+use rayon::prelude::*;
+
+#[cfg(test)]
+use crate::cs::unpack_poly64;
 use crate::cs::{
-    add_unpacked_poly64, aggregated_opening_pack_bounds, pack_poly64, poly_packed_len,
-    poly_packed_len64, unpack_poly64, Commitment, Opening, PackedOpening,
+    add_unpacked_poly64, aggregated_opening_pack_bounds, pack_poly64, poly_packed_len64,
+    Commitment, Opening, PackedOpening,
 };
 use crate::hvc_sum::reduce_hvc_sum;
+use crate::protocol::client::ClientOutput;
 use crate::protocol::{ClientId, ProtocolParams, ServerId};
-use crate::rings::{center_i32, center_i64};
+use crate::rings::center_i32;
+#[cfg(test)]
+use crate::rings::center_i64;
 use crate::{KahePoly, KAHE_MODULUS, N as POLY_N};
 use chipmunk_code::HVC_MODULUS;
 
+/// A client's ciphertext and commitment, parsed.
+#[cfg(test)]
 #[derive(Clone)]
-pub struct ClientBulletinEntry {
+pub(crate) struct ClientBulletinEntry {
     pub(crate) ctxt: Vec<KahePoly>,
     pub(crate) comm: Commitment,
 }
 
+#[cfg(test)]
 impl ClientBulletinEntry {
-    /// The commitment to the client's key shares, which every server checks
-    /// its opening against.
-    pub fn commitment(&self) -> &Commitment {
-        &self.comm
+    /// The post from the wire bytes of the client's ciphertext and commitment;
+    /// `None` unless both parse and the ciphertext has `mu` ring elements.
+    pub(crate) fn try_from_parts(mu: usize, ciphertext: &[u8], commitment: &[u8]) -> Option<Self> {
+        Some(ClientBulletinEntry {
+            ctxt: ciphertext_from_bytes(mu, ciphertext)?,
+            comm: Commitment::from_bytes(commitment)?,
+        })
     }
 
-    pub fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(
-            2 + self.ctxt.len() * poly_packed_len64(KAHE_MODULUS) + poly_packed_len(HVC_MODULUS),
-        );
-        out.extend_from_slice(&(self.ctxt.len() as u16).to_le_bytes());
-        for p in &self.ctxt {
-            pack_poly64(p.coeffs(), KAHE_MODULUS, &mut out);
-        }
-        out.extend_from_slice(&self.comm.to_bytes());
-        out
+    pub(crate) fn to_parts(&self) -> (Vec<u8>, Vec<u8>) {
+        (ciphertext_to_bytes(&self.ctxt), self.comm.to_bytes())
     }
+}
 
-    pub(crate) fn packed_len(mu_kahe: usize) -> usize {
-        2 + mu_kahe * poly_packed_len64(KAHE_MODULUS) + poly_packed_len(HVC_MODULUS)
-    }
+/// The wire form of a ciphertext: its ring elements, packed one after the
+/// other. Its length follows from the parameters, so it has no header.
+pub(crate) fn ciphertext_to_bytes(ctxt: &[KahePoly]) -> Vec<u8> {
+    // Each ring element packs into a whole number of bytes, so they are packed
+    // in parallel, each into its own chunk.
+    let len = poly_packed_len64(KAHE_MODULUS);
+    let mut out = vec![0u8; ciphertext_len(ctxt.len())];
+    out.par_chunks_mut(len)
+        .zip(ctxt.par_iter())
+        .for_each(|(chunk, p)| {
+            let mut packed = Vec::with_capacity(len);
+            pack_poly64(p.coeffs(), KAHE_MODULUS, &mut packed);
+            chunk.copy_from_slice(&packed);
+        });
+    out
+}
 
-    pub fn try_from_bytes(bytes: &[u8]) -> Option<Self> {
-        let n_ctxt = u16::from_le_bytes([*bytes.first()?, *bytes.get(1)?]) as usize;
-        let kahe_len = poly_packed_len64(KAHE_MODULUS);
-        let hvc_len = poly_packed_len(HVC_MODULUS);
-        if bytes.len() != 2 + n_ctxt * kahe_len + hvc_len {
-            return None;
-        }
-        let mut ctxt = Vec::with_capacity(n_ctxt);
-        let mut start = 2;
-        for _ in 0..n_ctxt {
-            let (coeffs, next) = unpack_poly64(bytes, start, KAHE_MODULUS)?;
-            start = next;
-            ctxt.push(KahePoly::from_coeffs(coeffs));
-        }
-        let comm = Commitment::from_bytes(&bytes[start..])?;
-        Some(ClientBulletinEntry { ctxt, comm })
+pub(crate) fn ciphertext_len(mu: usize) -> usize {
+    mu * poly_packed_len64(KAHE_MODULUS)
+}
+
+/// Inverse of [`ciphertext_to_bytes`]; `None` unless `bytes` are `mu` packed
+/// ring elements with every coefficient in range.
+#[cfg(test)]
+fn ciphertext_from_bytes(mu: usize, bytes: &[u8]) -> Option<Vec<KahePoly>> {
+    if bytes.len() != ciphertext_len(mu) {
+        return None;
     }
+    let len = poly_packed_len64(KAHE_MODULUS);
+    (0..mu)
+        .map(|i| {
+            let (coeffs, _) = unpack_poly64(bytes, i * len, KAHE_MODULUS)?;
+            Some(KahePoly::from_coeffs(coeffs))
+        })
+        .collect()
 }
 
 /// Why a post cannot be added to a [`PostSum`].
@@ -65,7 +85,7 @@ impl ClientBulletinEntry {
 pub(crate) enum PostError {
     /// The post does not parse.
     Malformed,
-    /// The post's ciphertext does not have exactly `μ` ring elements.
+    /// The post's ciphertext is not the length of exactly `μ` ring elements.
     WrongCiphertextLength,
 }
 
@@ -74,11 +94,11 @@ pub(crate) enum PostError {
 const MAX_POSTS: usize = (i64::MAX / (4 * KAHE_MODULUS + 2)) as usize;
 
 /// A running sum of client posts, ciphertexts and commitments alike. Both are
-/// added unreduced and reduced once, in [`PostSum::finish`]. Posts can be
-/// added from their wire bytes, without building their polynomials
-/// ([`PostSum::add`]), or already parsed ([`PostSum::add_entry`]); a post that
-/// cannot be added leaves the sum unchanged. Sums over disjoint sets of posts
-/// combine with [`PostSum::merge`], in any order.
+/// added unreduced and reduced once, in [`PostSum::finish`]. Posts are added
+/// from their wire bytes, without building their polynomials
+/// ([`PostSum::add`]); a post that cannot be added leaves the sum unchanged.
+/// Sums over disjoint sets of posts combine with [`PostSum::merge`], in any
+/// order.
 #[derive(Clone)]
 pub(crate) struct PostSum {
     mu: usize,
@@ -99,30 +119,23 @@ impl PostSum {
         }
     }
 
-    /// Add a post given as wire bytes ([`ClientBulletinEntry::to_bytes`]). The
-    /// ciphertext is unpacked straight into the sum.
-    pub fn add(&mut self, post: &[u8]) -> Result<(), PostError> {
-        let (Some(&lo), Some(&hi)) = (post.first(), post.get(1)) else {
-            return Err(PostError::Malformed);
-        };
-        if u16::from_le_bytes([lo, hi]) as usize != self.mu {
+    /// Add a post given as the wire bytes of its ciphertext and commitment.
+    /// The ciphertext is unpacked straight into the sum.
+    pub fn add(&mut self, ciphertext: &[u8], commitment: &[u8]) -> Result<(), PostError> {
+        if ciphertext.len() != ciphertext_len(self.mu) {
             return Err(PostError::WrongCiphertextLength);
         }
-        if post.len() != ClientBulletinEntry::packed_len(self.mu) {
-            return Err(PostError::Malformed);
-        }
-        let ctxt_end = 2 + self.mu * poly_packed_len64(KAHE_MODULUS);
-        let comm = Commitment::from_bytes(&post[ctxt_end..]).ok_or(PostError::Malformed)?;
+        let comm = Commitment::from_bytes(commitment).ok_or(PostError::Malformed)?;
         self.start_post();
-        let mut start = 2;
+        let mut start = 0;
         for (k, acc) in self.ctxt.iter_mut().enumerate() {
-            match add_unpacked_poly64(post, start, KAHE_MODULUS, acc) {
+            match add_unpacked_poly64(ciphertext, start, KAHE_MODULUS, acc) {
                 Some(next) => start = next,
                 None => {
                     // A field outside its bound: the decoded values of
                     // polynomials 0..=k are already in the sum. Take them
                     // out again, so a rejected post leaves the sum unchanged.
-                    self.undo_ctxt(post, k);
+                    self.undo_ctxt(ciphertext, k);
                     return Err(PostError::Malformed);
                 }
             }
@@ -131,15 +144,15 @@ impl PostSum {
         Ok(())
     }
 
-    /// Subtract the decoded values of the post's first `k + 1` ciphertext
+    /// Subtract the decoded values of the ciphertext's first `k + 1`
     /// polynomials, which [`Self::add`] added before it found a malformed
     /// one, and forget the post.
     #[cold]
-    fn undo_ctxt(&mut self, post: &[u8], k: usize) {
-        let mut start = 2;
+    fn undo_ctxt(&mut self, ciphertext: &[u8], k: usize) {
+        let mut start = 0;
         for acc in &mut self.ctxt[..=k] {
             let mut added = [0i64; POLY_N];
-            let _ = add_unpacked_poly64(post, start, KAHE_MODULUS, &mut added);
+            let _ = add_unpacked_poly64(ciphertext, start, KAHE_MODULUS, &mut added);
             for (x, y) in acc.iter_mut().zip(added) {
                 *x -= y;
             }
@@ -149,7 +162,8 @@ impl PostSum {
     }
 
     /// Add a parsed post.
-    pub fn add_entry(&mut self, post: &ClientBulletinEntry) -> Result<(), PostError> {
+    #[cfg(test)]
+    pub(crate) fn add_entry(&mut self, post: &ClientBulletinEntry) -> Result<(), PostError> {
         if post.ctxt.len() != self.mu {
             return Err(PostError::WrongCiphertextLength);
         }
@@ -306,7 +320,7 @@ pub struct InMemoryBulletin {
 
 #[derive(Default)]
 struct Inner {
-    clients: Vec<(ClientId, ClientBulletinEntry)>,
+    clients: Vec<ClientOutput>,
     servers: Vec<ServerBulletinEntry>,
     canonical: Option<Vec<ClientId>>,
 }
@@ -316,8 +330,10 @@ impl InMemoryBulletin {
         Self::default()
     }
 
-    pub fn publish_client(&self, id: ClientId, p: ClientBulletinEntry) {
-        self.inner.lock().unwrap().clients.push((id, p));
+    /// Publishes a client's output: its ciphertext, its commitment and its
+    /// sealed openings.
+    pub fn publish_client(&self, output: ClientOutput) {
+        self.inner.lock().unwrap().clients.push(output);
     }
 
     pub fn publish_server(&self, p: ServerBulletinEntry) {
@@ -328,7 +344,7 @@ impl InMemoryBulletin {
         self.inner.lock().unwrap().canonical = Some(set);
     }
 
-    pub fn clients(&self) -> Vec<(ClientId, ClientBulletinEntry)> {
+    pub fn clients(&self) -> Vec<ClientOutput> {
         self.inner.lock().unwrap().clients.clone()
     }
 
@@ -361,13 +377,68 @@ mod tests {
                     root: HVCPoly::rand_poly(&mut rng),
                 },
             };
-            let bytes = entry.to_bytes();
-            assert_eq!(bytes.len(), ClientBulletinEntry::packed_len(mu_kahe));
-            let back = ClientBulletinEntry::try_from_bytes(&bytes).unwrap();
+            let (ciphertext, commitment) = entry.to_parts();
+            assert_eq!(ciphertext.len(), ciphertext_len(mu_kahe));
+            let parse = ClientBulletinEntry::try_from_parts;
+            let back = parse(mu_kahe, &ciphertext, &commitment).unwrap();
             assert_eq!(back.ctxt, entry.ctxt);
             assert_eq!(back.comm.root, entry.comm.root);
+            assert!(parse(mu_kahe, &ciphertext[1..], &commitment).is_none());
+            assert!(parse(mu_kahe, &ciphertext, &commitment[1..]).is_none());
+            assert!(parse(mu_kahe + 1, &ciphertext, &commitment).is_none());
+            assert!(parse(mu_kahe - 1, &ciphertext, &commitment).is_none());
         }
-        assert!(ClientBulletinEntry::try_from_bytes(&[0u8]).is_none());
+    }
+
+    #[test]
+    fn in_memory_bulletin_keeps_what_is_published() {
+        use crate::protocol::client::Client;
+        use crate::protocol::{setup_one_poly, SessionId};
+        let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
+        let pp = setup_one_poly(&mut rng, 3);
+        let servers: Vec<_> = (0..3)
+            .map(|i| {
+                (
+                    ServerId(i),
+                    crate::pke::PrivateKey::generate(&mut rng).public(),
+                )
+            })
+            .collect();
+        let sid = SessionId([1; 32]);
+        let outputs: Vec<ClientOutput> = (0..2)
+            .map(|c| {
+                Client::new(&mut rng, &pp, &sid, ClientId(c), &servers)
+                    .finalize(&mut rng, None)
+                    .unwrap()
+            })
+            .collect();
+
+        let bulletin = InMemoryBulletin::new();
+        for output in &outputs {
+            bulletin.publish_client(output.clone());
+        }
+        bulletin.publish_canonical(vec![ClientId(0), ClientId(1)]);
+        let got = bulletin.clients();
+        assert_eq!(got.len(), outputs.len());
+        for (got, want) in got.iter().zip(&outputs) {
+            assert_eq!(got.client_id(), want.client_id());
+            assert_eq!(got.ciphertext(), want.ciphertext());
+            assert_eq!(got.commitment(), want.commitment());
+            assert_eq!(got.sealed_openings(), want.sealed_openings());
+        }
+        assert_eq!(bulletin.canonical(), Some(vec![ClientId(0), ClientId(1)]));
+        assert!(bulletin.servers().is_empty());
+    }
+
+    #[test]
+    fn ciphertext_is_its_ring_elements_packed_one_after_the_other() {
+        let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
+        let ctxt: Vec<KahePoly> = (0..5).map(|_| KahePoly::rand_poly(&mut rng)).collect();
+        let mut serial = Vec::new();
+        for p in &ctxt {
+            pack_poly64(p.coeffs(), KAHE_MODULUS, &mut serial);
+        }
+        assert_eq!(ciphertext_to_bytes(&ctxt), serial);
     }
 
     fn rand_entry(rng: &mut ChaCha20Rng, mu: usize) -> ClientBulletinEntry {
@@ -399,14 +470,16 @@ mod tests {
         let mut bytes = PostSum::new(3);
         let mut parsed = PostSum::new(3);
         for e in &entries {
-            bytes.add(&e.to_bytes()).unwrap();
+            let (ciphertext, commitment) = e.to_parts();
+            bytes.add(&ciphertext, &commitment).unwrap();
             parsed.add_entry(e).unwrap();
         }
         let mut front = PostSum::new(3);
         let mut back = PostSum::new(3);
         for (i, e) in entries.iter().enumerate() {
             let half = if i < 2 { &mut front } else { &mut back };
-            half.add(&e.to_bytes()).unwrap();
+            let (ciphertext, commitment) = e.to_parts();
+            half.add(&ciphertext, &commitment).unwrap();
         }
         let mut merged_ab = front.clone();
         merged_ab.merge(back.clone());
@@ -438,30 +511,45 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
         let good = rand_entry(&mut rng, 2);
         let mut sum = PostSum::new(2);
-        sum.add(&good.to_bytes()).unwrap();
+        let (ciphertext, commitment) = good.to_parts();
+        sum.add(&ciphertext, &commitment).unwrap();
         let (want_ctxt, want_comm) = sum.clone().finish();
 
-        let bytes = good.to_bytes();
         let longer = rand_entry(&mut rng, 3);
-        for (post, why) in [
-            (&bytes[..bytes.len() - 1], PostError::Malformed),
-            (&[2u8][..], PostError::Malformed),
-            (&longer.to_bytes()[..], PostError::WrongCiphertextLength),
-        ] {
-            assert_eq!(sum.add(post), Err(why));
-        }
-        let mut extended = bytes.clone();
+        let mut extended = commitment.clone();
         extended.push(0);
-        assert_eq!(sum.add(&extended), Err(PostError::Malformed));
+        for (ciphertext, commitment, why) in [
+            (
+                &ciphertext[..],
+                &commitment[..commitment.len() - 1],
+                PostError::Malformed,
+            ),
+            (&ciphertext[..], &extended[..], PostError::Malformed),
+            (
+                &ciphertext[1..],
+                &commitment[..],
+                PostError::WrongCiphertextLength,
+            ),
+            (
+                &longer.to_parts().0[..],
+                &commitment[..],
+                PostError::WrongCiphertextLength,
+            ),
+        ] {
+            assert_eq!(sum.add(ciphertext, commitment), Err(why));
+        }
         // A ciphertext field above q - 1, in the second polynomial, after the
         // first has been added: all ones in the 46 bits of its coefficient 5.
-        let mut non_canonical = bytes.clone();
+        let mut non_canonical = ciphertext.clone();
         let bits = 8 * poly_packed_len64(KAHE_MODULUS) / POLY_N;
-        let at = 8 * (2 + poly_packed_len64(KAHE_MODULUS)) + 5 * bits;
+        let at = 8 * poly_packed_len64(KAHE_MODULUS) + 5 * bits;
         for k in at..at + bits {
             non_canonical[k / 8] |= 1 << (k % 8);
         }
-        assert_eq!(sum.add(&non_canonical), Err(PostError::Malformed));
+        assert_eq!(
+            sum.add(&non_canonical, &commitment),
+            Err(PostError::Malformed)
+        );
         assert_eq!(
             sum.add_entry(&longer),
             Err(PostError::WrongCiphertextLength)

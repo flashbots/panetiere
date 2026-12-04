@@ -35,13 +35,14 @@
 //! Tip: keep ITERS low under callgrind (it adds ~50× overhead). For perf
 //! sampling, push ITERS to 100+ to dilute startup noise.
 
-use panetiere::bulletin::{ClientBulletinEntry, ServerBulletinEntry};
+use std::collections::HashMap;
+
+use panetiere::bulletin::ServerBulletinEntry;
 use panetiere::pke;
-use panetiere::protocol::client::ClientRound;
-use panetiere::protocol::recipient::recover_unverified_once;
+use panetiere::protocol::client::Client;
+use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, Recovered, SetPolicy};
 use panetiere::protocol::server::{run_server_round, unseal_openings, ServerInbox};
 use panetiere::protocol::{ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId};
-use panetiere::KahePoly;
 use rand::Rng;
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -85,45 +86,46 @@ struct Cell {
     servers: Vec<(ServerId, pke::PublicKey)>,
     server_keys: Vec<pke::PrivateKey>,
     client_ids: Vec<ClientId>,
-    messages: Vec<Vec<KahePoly>>,
 }
 
-/// What the clients publish and what each server receives, sealed.
+/// What the clients publish, ciphertext and commitment as bytes, and what
+/// each server receives, sealed.
 struct ClientPhase {
-    entries: Vec<(ClientId, ClientBulletinEntry)>,
+    posts: Vec<(ClientId, Vec<u8>, Vec<u8>)>,
     sealed_per_server: Vec<Vec<(ClientId, Vec<u8>)>>,
 }
 
 impl Cell {
-    /// Every client's round, concurrently, each on its own forked seed.
+    /// Every client's round, concurrently, each on its own forked seed. Every
+    /// client sends cover traffic.
     fn client_phase<R: Rng>(&self, rng: &mut R, sid: &SessionId) -> ClientPhase {
         let seeds: Vec<[u8; 32]> = (0..self.client_ids.len()).map(|_| rng.gen()).collect();
         let rounds: Vec<_> = self
             .client_ids
             .par_iter()
-            .zip(self.messages.par_iter())
             .zip(seeds.par_iter())
-            .map(|((&cid, message), seed)| {
+            .map(|(&cid, seed)| {
                 let mut client_rng = ChaCha20Rng::from_seed(*seed);
-                ClientRound::new(&mut client_rng, &self.pp, sid, cid, &self.servers)
-                    .finalize(message)
+                Client::new(&mut client_rng, &self.pp, sid, cid, &self.servers)
+                    .finalize(&mut client_rng, None)
+                    .expect("a cover client should not fail")
             })
             .collect();
 
-        let mut entries = Vec::with_capacity(rounds.len());
+        let mut posts = Vec::with_capacity(rounds.len());
         let mut sealed_per_server: Vec<Vec<(ClientId, Vec<u8>)>> = (0..self.servers.len())
             .map(|_| Vec::with_capacity(rounds.len()))
             .collect();
         for round in rounds {
             let cid = round.client_id();
-            let (post, sealed_openings) = round.into_parts();
-            entries.push((cid, post));
+            let (ciphertext, commitment, sealed_openings) = round.into_parts();
+            posts.push((cid, ciphertext, commitment));
             for (idx, (_, sealed)) in sealed_openings.into_iter().enumerate() {
                 sealed_per_server[idx].push((cid, sealed));
             }
         }
         ClientPhase {
-            entries,
+            posts,
             sealed_per_server,
         }
     }
@@ -159,18 +161,33 @@ impl Cell {
 
     fn recipient_phase(
         &self,
-        entries: &[(ClientId, ClientBulletinEntry)],
+        posts: &[(ClientId, Vec<u8>, Vec<u8>)],
         outputs: &[ServerBulletinEntry],
-    ) -> Vec<KahePoly> {
-        recover_unverified_once(&self.pp, &self.client_ids, entries, outputs)
-            .expect("honest round verifies")
+    ) -> Recovered {
+        let n = self.client_ids.len();
+        let policy = SetPolicy::anchored(&self.client_ids, n, n);
+        let by_client: HashMap<ClientId, (&[u8], &[u8])> = posts
+            .iter()
+            .map(|(cid, ciphertext, commitment)| (*cid, (&ciphertext[..], &commitment[..])))
+            .collect();
+        recover_unverified_direct_from_bytes(
+            &self.pp,
+            &policy,
+            |cid| by_client.get(&cid).copied(),
+            outputs,
+        )
+        .expect("an honest round should recover")
     }
 }
 
-fn commitments_of(entries: &[(ClientId, ClientBulletinEntry)]) -> Vec<(ClientId, Commitment)> {
-    entries
+fn commitments_of(posts: &[(ClientId, Vec<u8>, Vec<u8>)]) -> Vec<(ClientId, Commitment)> {
+    posts
         .iter()
-        .map(|(cid, e)| (*cid, e.commitment().clone()))
+        .map(|(cid, _, commitment)| {
+            let commitment =
+                Commitment::from_bytes(commitment).expect("every commitment should parse");
+            (*cid, commitment)
+        })
         .collect()
 }
 
@@ -217,13 +234,11 @@ fn main() {
         .map(|(idx, key)| (ServerId::new(idx as u32), key.public()))
         .collect();
     let client_ids: Vec<ClientId> = (0..n as u32).map(ClientId::new).collect();
-    let messages = vec![pp.empty_plaintext(); n];
     let cell = Cell {
         pp,
         servers,
         server_keys,
         client_ids,
-        messages,
     };
 
     match role {
@@ -232,9 +247,9 @@ fn main() {
                 // one session per iteration, as a real deployment would do per round
                 let sid = session(iter);
                 let clients = cell.client_phase(&mut rng, &sid);
-                let commitments = commitments_of(&clients.entries);
+                let commitments = commitments_of(&clients.posts);
                 let outputs = cell.server_phase(&sid, &clients.sealed_per_server, &commitments);
-                let _recovered = cell.recipient_phase(&clients.entries, &outputs);
+                let _recovered = cell.recipient_phase(&clients.posts, &outputs);
                 if iter == 0 {
                     eprintln!("profile: first iteration completed");
                 }
@@ -252,7 +267,7 @@ fn main() {
         Role::Server => {
             let sid = session(0);
             let clients = cell.client_phase(&mut rng, &sid);
-            let commitments = commitments_of(&clients.entries);
+            let commitments = commitments_of(&clients.posts);
             eprintln!("profile: server inputs ready");
             for iter in 0..iters {
                 let _outputs = cell.server_phase(&sid, &clients.sealed_per_server, &commitments);
@@ -264,11 +279,11 @@ fn main() {
         Role::Recipient => {
             let sid = session(0);
             let clients = cell.client_phase(&mut rng, &sid);
-            let commitments = commitments_of(&clients.entries);
+            let commitments = commitments_of(&clients.posts);
             let outputs = cell.server_phase(&sid, &clients.sealed_per_server, &commitments);
             eprintln!("profile: recipient inputs ready");
             for iter in 0..iters {
-                let _recovered = cell.recipient_phase(&clients.entries, &outputs);
+                let _recovered = cell.recipient_phase(&clients.posts, &outputs);
                 if iter == 0 {
                     eprintln!("profile: first iteration completed");
                 }

@@ -15,6 +15,14 @@ use crate::protocol::{ProtocolParams, SessionId, LENGTH_BYTES, NONCE_BYTES};
 /// Separates the masking oracle from every other use of SHAKE256.
 const ORACLE_DOMAIN: &[u8] = b"panetiere/ro-mask/v2";
 
+/// Why a message cannot be encoded.
+#[derive(Debug, PartialEq)]
+pub enum EncodeError {
+    /// The message is longer than a frame holds
+    /// ([`ProtocolParams::max_message_bytes`]).
+    MessageTooLong { got: usize, max: usize },
+}
+
 #[derive(Debug, PartialEq)]
 pub enum ChannelError {
     /// The sum could not be decoded: it holds more elements than the
@@ -26,10 +34,8 @@ pub enum ChannelError {
     WrongPlaintextLength { got: usize, need: usize },
     /// Recovered element count disagrees with what the caller expected.
     CountMismatch { got: usize, expected: usize },
-    /// The message is longer than a frame holds.
-    MessageTooLong { got: usize, max: usize },
-    /// A decoded frame is not one `encode_message` produces: its length is
-    /// above the maximum, or bytes after the message are not zero.
+    /// A decoded frame is not one a client produces: its length is above the
+    /// maximum, or bytes after the message are not zero.
     MalformedFrame { claimed: u32, max: usize },
 }
 
@@ -55,15 +61,15 @@ fn mask(sid: &SessionId, nonce: &[u8], frame: &mut [u8]) {
 /// `s`, then the frame (the message's length, the message and zeros) masked by
 /// a random oracle on that nonce, so no client can make its own element depend
 /// on an honest one before the round decodes.
-pub fn encode_message<R: CryptoRng + Rng>(
+pub(crate) fn encode_message<R: CryptoRng + Rng>(
     rng: &mut R,
     pp: &ProtocolParams,
     sid: &SessionId,
     message: &[u8],
-) -> Result<Vec<KahePoly>, ChannelError> {
+) -> Result<Vec<KahePoly>, EncodeError> {
     let max = pp.max_message_bytes();
     if message.len() > max {
-        return Err(ChannelError::MessageTooLong {
+        return Err(EncodeError::MessageTooLong {
             got: message.len(),
             max,
         });
@@ -193,7 +199,7 @@ mod tests {
             assert!(encode_message(&mut rng, &p, &SID, &vec![7u8; max]).is_ok());
             assert_eq!(
                 encode_message(&mut rng, &p, &SID, &vec![7u8; max + 1]),
-                Err(ChannelError::MessageTooLong { got: max + 1, max })
+                Err(EncodeError::MessageTooLong { got: max + 1, max })
             );
         }
     }

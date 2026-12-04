@@ -202,11 +202,11 @@ impl ProtocolParams {
 
     /// The plaintext of the encoding of the empty multiset, which a client
     /// without a message sends.
-    pub fn empty_plaintext(&self) -> Vec<KahePoly> {
+    pub(crate) fn empty_plaintext(&self) -> Vec<KahePoly> {
         plaintext_of(self.mse.scalars(), |out| self.mse.encode_empty_into(out))
     }
 
-    /// Largest message [`crate::channel::encode_message`] accepts.
+    /// Largest message [`Client::finalize`](client::Client::finalize) accepts.
     pub fn max_message_bytes(&self) -> usize {
         self.mse.element_bytes() - NONCE_BYTES - LENGTH_BYTES
     }
@@ -284,19 +284,24 @@ fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
 
 /// Exact crypto bytes each role puts on the wire in one round.
 pub struct RoundWireSizes {
-    /// One client's bulletin post: commitment plus its ciphertext.
-    client_post: usize,
-    /// One server's aggregated opening plus its share.
+    client_ciphertext: usize,
+    client_commitment: usize,
     server_entry: usize,
 }
 
 impl RoundWireSizes {
-    /// One client's bulletin post: commitment plus its ciphertext.
-    pub fn client_post(&self) -> usize {
-        self.client_post
+    /// One client's ciphertext.
+    pub fn client_ciphertext(&self) -> usize {
+        self.client_ciphertext
     }
 
-    /// One server's aggregated opening plus its share.
+    /// One client's commitment to its key shares.
+    pub fn client_commitment(&self) -> usize {
+        self.client_commitment
+    }
+
+    /// One server's aggregated opening, without its entry's header and client
+    /// list.
     pub fn server_entry(&self) -> usize {
         self.server_entry
     }
@@ -305,7 +310,8 @@ impl RoundWireSizes {
 /// Sizes without sampling a CRS
 pub fn round_wire_sizes(n_servers: usize, ctxt_polys: usize, rho: u32) -> RoundWireSizes {
     RoundWireSizes {
-        client_post: crate::bulletin::ClientBulletinEntry::packed_len(ctxt_polys),
+        client_ciphertext: crate::bulletin::ciphertext_len(ctxt_polys),
+        client_commitment: crate::cs::commitment_len(),
         server_entry: crate::cs::aggregated_server_crypto_len_for(n_servers, MU_CS, KAPPA_CS, rho),
     }
 }

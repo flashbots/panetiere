@@ -60,7 +60,7 @@ the schemes underneath are internal.
 | `sss` | Shamir *t*-of-*n* sharing over the CS ring |
 | `cs` | additive vector commitment with addition hiding; `Opening` wire form |
 | `pke` | ML-KEM-768 + AES-GCM envelopes for the key shares |
-| `bulletin` | published entry types and their byte encodings |
+| `bulletin` | the server's entry and its byte encoding, an in-memory bulletin |
 | `protocol::*` | the round drivers, verifier, recipient policy |
 | `channel` | message layer: frames and masks messages over either encoding |
 | `iblt` / `ng` | the two multiset encodings (IBLT with peeling; Newton–Girard, MDS) |
@@ -83,15 +83,14 @@ sequenceDiagram
     participant S as Server (×S)
     participant R as Recipient
 
-    Note over C: channel::encode_message / cover<br/>run_client_round — fresh KAHE key
-    C->>B: ClientBulletinEntry (ciphertext + commitment)
-    C->>S: sealed opening — that server's Shamir share of the KAHE key
+    Note over C: Client::new — fresh KAHE key<br/>finalize — message or cover masked, encrypted
+    C->>B: ciphertext, commitment, sealed openings (separate wire bytes)
     B-->>S: canonical client set
-    B-->>S: client commitments
+    B-->>S: client commitments, its own sealed openings (its Shamir shares)
     Note over S: unseal_opening, then run_server_round —<br/>verify each opening, all-or-nothing over the canonical set
     S->>B: summed opening (opens to the summed share)
-    B-->>R: all client posts + server entries
-    Note over R: recover_unverified_direct — verify each opening, drop culprits,<br/>interpolate Σsk from t shares, decrypt Σct
+    B-->>R: client ciphertexts and commitments + server entries
+    Note over R: recover_unverified_direct_from_bytes — verify each opening, drop culprits,<br/>interpolate Σsk from t shares, decrypt Σct
     Note over R: channel::decode_messages — Σm mod t back to messages
 ```
 
@@ -131,16 +130,15 @@ probability at most $2^{-40}$ at that capacity; the setup samples its PRF key
 with the rest of the CRS.
 
 ```rust
-let mine = channel::encode_message(&mut rng, &pp, &sid, message)?;   // or pp.empty_plaintext()
-// ... round ...
 let msgs: Vec<Vec<u8>> = channel::decode_messages(&pp, &sid, &plaintext, Some(active))?;
 ```
 
-`channel` implements the paper's one-shot protocol: each element it inserts is
+The client and `channel` implement the paper's one-shot protocol: each element
+a client inserts (`Client::finalize`) is
 the byte string $s \| (m \oplus \mathrm{RO}(s))$ for a nonce $s$ drawn from the caller's cryptographically secure RNG,
 with $\mathrm{RO}(s) = \mathrm{SHAKE256}(\texttt{"panetiere/ro-mask/v2"} \| \mathit{sid} \| s)$,
-and decoding unmasks every element and returns the messages sorted. The masked
-part $m$ is the frame of $L$ bytes: the message's length as a 4-byte
+and `channel::decode_messages` unmasks them and returns the messages sorted.
+The masked part $m$ is the frame of $L$ bytes: the message's length as a 4-byte
 little-endian integer, the message and zeros, so messages have up to $L - 4$
 bytes and trailing zero bytes survive the padding. The masking is what allows the security proof to fix the corrupted clients' inputs before the honest messages are known. The honest messages themselves are hidden by the encryption. The nonce is sized so that $\rho(Q + \rho)/|N| \le 2^{-128}$ with
 $Q = 2^{64}$ oracle queries at the largest round of $\rho = 300$ clients: 26
@@ -157,34 +155,28 @@ collide with probability at most $C^2/t^2$ (about $2^{-51.5}$ at $C = 300$).
 ### Client
 
 ```rust
-pub fn run_client_round<R: CryptoRng + Rng>(
-    rng: &mut R, pp: &ProtocolParams, sid: &SessionId, client_id: ClientId,
-    message: Vec<KahePoly>, servers: &[(ServerId, pke::PublicKey)],
-) -> ClientRoundOutput;               // client_id(), post(), sealed_openings(), into_parts()
-
-ClientRound::new(...).finalize(&message) -> ClientRoundOutput;
+// Ahead of time: key generation, zero encryption, Shamir sharing, the
+// key-share commitment and the sealed openings.
+let client = Client::new(&mut rng, &pp, &sid, client_id, &servers);
+// At the fixed emission point: Some(message), or None for cover traffic.
+let output = client.finalize(&mut rng, Some(message))?; // EncodeError
+let (ciphertext, commitment, sealed) = output.into_parts(); // all wire bytes
 ```
 
-The expensive message-independent work can run ahead using opaque client rounds:
+`Client::new` does all the work that doesn't depend on the message, so it can
+run before the message is known. `finalize` frames the message, masks it,
+encodes it with the parameters' multiset encoding and adds it to the encryption
+of zero; it consumes the client and must run at the same scheduled point for
+real messages and covers.
 
-```rust
-let round = ClientRound::new(&mut rng, &pp, &next_session, client_id, &servers);
-// At the fixed emission point, for both real and cover traffic:
-let output = round.finalize(&message);
-```
-
-This moves key generation, zero encryption, Shamir sharing, the key-share
-commitment, and sealed openings out of the message-critical path. `ClientRound`
-exposes no publishable fields; `finalize` consumes it and must run at the
-same scheduled point for real messages and covers.
-
-Publish `post()`; send `sealed_openings()[i]` to server
-`i` over any channel (already CCA2-sealed and context-bound). Each envelope holds a commitment
+All three parts go on the bulletin, and each role reads what it needs: a server
+the commitments and its own sealed openings, the recipient the ciphertexts and
+the commitments. A sealed opening may also go to its server directly; it is
+already CCA2-sealed and context-bound. Each envelope holds a commitment
 `Opening` whose committed value is that server's Shamir share of the KAHE key —
 that share is the secret, the envelope only carries it. `servers` must be
-ordered by `ServerId`, and
-`sealed_openings()` comes back in that order. The key is fresh per round — a hard
-requirement of the scheme.
+ordered by `ServerId`, and `sealed_openings()` comes back in that order. The key
+is fresh per round — a hard requirement of the scheme.
 
 ### Server
 
@@ -194,7 +186,7 @@ let entry = run_server_round(
     &pp,
     &ServerInbox::new(server_id, items),
     canonical,
-    commitments,                          // each client's post.commitment(), off the bulletin
+    commitments,  // each client's, parsed with Commitment::from_bytes
 )?;
 ```
 
@@ -219,15 +211,19 @@ instead of failing the round.
 
 ```rust
 let policy = SetPolicy::anchored(&announced, min_clients, pp.max_clients());
-let recovered =
-    recover_unverified_direct(&pp, &policy, |cid| bulletin.get(cid), &server_outputs)?;
+// posts: each client's (ciphertext, commitment) as bytes, off the bulletin
+let recovered = recover_unverified_direct_from_bytes(
+    &pp,
+    &policy,
+    |cid| posts.get(&cid).copied(),
+    &server_outputs,
+)?;
 // recovered.canonical(), recovered.plaintext(), recovered.culprits()
 ```
 
 Decoding is strictly over the canonical client set: servers that shared over
 any other set do not count towards $t$. `culprits` are the servers excluded to
-reach the threshold. `recover_unverified_once` is one attempt over a caller-named set with
-no exclusion.
+reach the threshold.
 
 The plaintext is $\sum m_i \bmod t$ as `KahePoly`s, which goes straight back
 to the message layer.
@@ -235,12 +231,12 @@ to the message layer.
 ## Errors
 
 One `VerifyError` variant is server-attributable and carries an index into
-`server_outputs`: `InvalidServerOpening(i)`. The
-`recover_*` functions act on exactly those, excluding and retrying until $t$
-remain; everything else fails the round. A rejected round comes back as
-`RecipientError::Rejected(RejectReason)`, so a caller can report *why* rather
-than "no output". `RecipientError::BelowShareThreshold` is expected early in a
-round and is worth demoting to trace level.
+`server_outputs`: `InvalidServerOpening(i)`. The recipient
+(`recover_unverified_direct_from_bytes`) acts on exactly those, excluding and
+retrying until $t$ remain; everything else fails the round. A rejected round
+comes back as `RecipientError::Rejected(RejectReason)`, so a caller can report
+*why* rather than "no output". `RecipientError::BelowShareThreshold` is expected
+early in a round and is worth demoting to trace level.
 
 On the message side, a sum that cannot be decoded surfaces as
 `ChannelError::Undecodable(MseError)`, with the encoding's own reason inside.
@@ -276,12 +272,11 @@ Nothing that arrives over the wire can panic a peer. Every remote input is
 validated and rejected by value: `PackedOpening::from_bytes` and
 `Opening::from_packed` bound the declared header before allocating,
 `Cs::sum_openings` returns `None` if the openings disagree on shape or position,
-`ShamirSharing::recover` checks index range and
-distinctness, and the verifier rejects an out-of-range or duplicated
-`ServerId` before using it. The `assert!`s that remain are on locally
-supplied arguments — parameter constructors (`ShamirParams::new`,
-`Iblt::new`, `Ng::new`) and the element length in the
-multiset encodings' `MultisetEncoding::encode_into` — where a violation is a
+`ShamirSharing::recover` checks index range and distinctness, and the verifier
+rejects an out-of-range or duplicated `ServerId` before using it. The `assert!`s
+that remain are on locally supplied arguments — parameter constructors
+(`ShamirParams::new`, `Iblt::new`, `Ng::new`) and the server keys passed to
+`Client::new`, one per server, ordered by `ServerId` — where a violation is a
 caller bug, not an attack. Range checks on the ring bridges are `debug_assert!`,
 so they only run in the debug test profile.
 
@@ -300,18 +295,21 @@ reductions with `%` on secret values compile to divisions.
 The crate serialises the crypto objects and nothing else — framing, transport,
 retries and authenticated delivery are the caller's.
 
-- `ClientBulletinEntry::{to_bytes, try_from_bytes}`.
+- A client's ciphertext and commitment come as bytes
+  (`ClientOutput::{ciphertext, commitment}`); `Commitment::from_bytes` parses a
+  commitment.
 - `ServerBulletinEntry::{to_bytes, try_from_bytes}`; encoding takes the
   `ProtocolParams`, since the aggregated opening is bit-packed against the
   bounds for its client count.
 - `pke::{PublicKey, PrivateKey}::{to_bytes, try_from_bytes}`.
-- Sealed openings are already bytes (`ClientRoundOutput::sealed_openings`), opened
+- Sealed openings are already bytes (`ClientOutput::sealed_openings`), opened
   with `unseal_opening`.
 - `round_wire_sizes(n_servers, ctxt_polys, rho)` budgets a round without
   sampling a CRS.
 
-`bulletin::InMemoryBulletin` is a `Mutex`-backed vector for tests and the demo —
-no persistence, ordering or authentication. It is not a bulletin board.
+`bulletin::InMemoryBulletin` is a `Mutex`-backed vector of client outputs and
+server entries for tests and the demo — no persistence, ordering or
+authentication. It is not a bulletin board.
 
 ## Contributing
 

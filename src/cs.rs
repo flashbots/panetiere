@@ -41,6 +41,7 @@
 use std::borrow::Borrow;
 
 use crate::hvc_stream::StreamingHvcDot;
+#[cfg(test)]
 use crate::hvc_sum::sum_hvc_polys;
 use crate::rings::{center_i32, center_i64, RHO_MAX};
 use crate::{pointwise_dot_cs, CsNTTPoly, CsPoly, CS_MODULUS, KAHE_MODULUS, N as POLY_N};
@@ -336,6 +337,7 @@ impl HidingMerkleCommitment {
             .all(|combo| acc.verify_combo(pp, combo, first.path_index))
     }
 
+    #[cfg(test)]
     pub fn sum_commitment_refs(cs: &[&Commitment]) -> Commitment {
         let roots: Vec<&HVCPoly> = cs.iter().map(|c| &c.root).collect();
         Commitment {
@@ -1197,6 +1199,7 @@ fn pack_bits64<V: Borrow<i64>>(
 }
 
 /// [`unpack_bits`] for `i64` values of up to 56 bits.
+#[cfg(test)]
 fn unpack_bits64(
     input: &[u8],
     start_byte: usize,
@@ -1222,6 +1225,7 @@ pub(crate) fn pack_poly64(coeffs: &[i64], modulus: i64, out: &mut Vec<u8>) {
 }
 
 /// [`unpack_poly`] for i64 coefficient arrays (KAHE ring).
+#[cfg(test)]
 pub(crate) fn unpack_poly64(
     input: &[u8],
     start: usize,
@@ -1282,18 +1286,23 @@ pub(crate) fn unpack_poly(
     Some((coeffs, next))
 }
 
+pub(crate) fn commitment_len() -> usize {
+    poly_packed_len(HVC_MODULUS)
+}
+
 impl Commitment {
     /// Bit-packed wire form: the single HVC root packed against `HVC_MODULUS`.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(poly_packed_len(HVC_MODULUS));
+        let mut out = Vec::with_capacity(commitment_len());
         pack_poly(self.root.coeffs(), HVC_MODULUS, &mut out);
         out
     }
 
-    /// Inverse of [`Commitment::to_bytes`]; `None` unless `bytes` is exactly one
-    /// packed HVC polynomial.
-    pub(crate) fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != poly_packed_len(HVC_MODULUS) {
+    /// The commitment from its wire form, as
+    /// [`ClientOutput::commitment`](crate::protocol::client::ClientOutput::commitment)
+    /// gives it; `None` unless `bytes` is exactly one packed HVC polynomial.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != commitment_len() {
             return None;
         }
         let (coeffs, _) = unpack_poly(bytes, 0, HVC_MODULUS)?;

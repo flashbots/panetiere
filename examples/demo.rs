@@ -1,6 +1,6 @@
-//! End-to-end demo over the path the README recommends: the `channel` message
-//! layer, one client round each, the servers' aggregate, and the recipient's
-//! canonical-set policy.
+//! End-to-end demo over the path the README recommends: one client round each,
+//! from the message to wire bytes, the servers' aggregate, and the recipient's
+//! canonical-set policy and `channel` decoding.
 //!
 //! Eight clients take part; six carry a message and two send cover traffic, so
 //! six elements come back out of an anonymity set of eight. Recovery order
@@ -8,11 +8,11 @@
 
 use std::collections::HashMap;
 
-use panetiere::bulletin::{ClientBulletinEntry, InMemoryBulletin};
+use panetiere::bulletin::InMemoryBulletin;
 use panetiere::channel;
 use panetiere::pke;
-use panetiere::protocol::client::run_client_round;
-use panetiere::protocol::recipient::{recover_unverified_direct, SetPolicy};
+use panetiere::protocol::client::{Client, ClientOutput};
+use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
 use panetiere::protocol::server::{run_server_round, unseal_opening, ServerInbox};
 use panetiere::protocol::{ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::SeedableRng;
@@ -73,65 +73,77 @@ fn main() {
         .collect();
     let session = SessionId::new([0xD1; 32]);
 
+    // Each client posts its whole output on the bulletin: the ciphertext and
+    // the commitment, and one sealed opening per server, which only that
+    // server can open. A transport carries the wire bytes.
     let bulletin = InMemoryBulletin::new();
-    let mut inbox_items: Vec<Vec<_>> = servers.iter().map(|_| Vec::new()).collect();
-
     for i in 0..n_clients {
         let cid = ClientId::new(i as u32);
-        let contribution = match messages.get(i) {
-            Some(m) => channel::encode_message(&mut rng, &pp, &session, m).expect("message fits"),
-            None => pp.empty_plaintext(),
-        };
-        let round = run_client_round(&mut rng, &pp, &session, cid, contribution, &servers);
-
-        // The public half goes on the bulletin as bytes — a transport carries
-        // the wire form, not the in-memory type.
-        let wire = round.post().to_bytes();
-        let post = ClientBulletinEntry::try_from_bytes(&wire).expect("wire round-trip");
-        bulletin.publish_client(cid, post);
-
-        // The private half is one sealed envelope per server, each holding that
-        // server's Shamir share of this client's KAHE key.
-        for (idx, (sid, sealed)) in round.sealed_openings().iter().enumerate() {
-            let share =
-                unseal_opening(&server_keys[idx], &session, cid, *sid, sealed).expect("unseal");
-            inbox_items[idx].push((cid, share));
-        }
+        let output = Client::new(&mut rng, &pp, &session, cid, &servers)
+            .finalize(&mut rng, messages.get(i).copied())
+            .expect("every message should fit");
+        bulletin.publish_client(output);
     }
 
     // Whoever fixes the canonical set announces it; here everyone took part.
     let canonical: Vec<ClientId> = (0..n_clients as u32).map(ClientId::new).collect();
     bulletin.publish_canonical(canonical.clone());
 
-    // each server checks every opening against the client's commitment on the
-    // bulletin before summing, so a bad client cannot get a server blamed.
-    let commitments: Vec<(ClientId, Commitment)> = bulletin
-        .clients()
-        .into_iter()
-        .map(|(cid, post)| (cid, post.commitment().clone()))
+    // Each server unseals its own openings, each holding its Shamir share of
+    // a client's KAHE key, and checks every opening against the client's
+    // commitment before summing, so a bad client cannot get a server blamed.
+    let posts = bulletin.clients();
+    let commitments: Vec<(ClientId, Commitment)> = posts
+        .iter()
+        .map(|post| {
+            let commitment =
+                Commitment::from_bytes(post.commitment()).expect("every commitment should parse");
+            (post.client_id(), commitment)
+        })
         .collect();
-    for ((sid, _), items) in servers.iter().zip(inbox_items) {
-        let inbox = ServerInbox::new(*sid, items);
-        let entry = run_server_round(&pp, &inbox, &canonical, &commitments)
-            .expect("canonical client missing");
+    for ((sid, _), key) in servers.iter().zip(&server_keys) {
+        let items = posts
+            .iter()
+            .map(|post| {
+                let (_, sealed) = post
+                    .sealed_openings()
+                    .iter()
+                    .find(|(s, _)| s == sid)
+                    .expect("every client should seal an opening for every server");
+                let opening = unseal_opening(key, &session, post.client_id(), *sid, sealed)
+                    .expect("every opening should unseal");
+                (post.client_id(), opening)
+            })
+            .collect();
+        let entry = run_server_round(
+            &pp,
+            &ServerInbox::new(*sid, items),
+            &canonical,
+            &commitments,
+        )
+        .expect("every canonical client should have posted");
         bulletin.publish_server(entry);
     }
 
     // The recipient holds nothing secret: it decides the set, drops servers
     // whose shares fail their opening, then decrypts.
-    let posts: HashMap<ClientId, ClientBulletinEntry> = bulletin.clients().into_iter().collect();
+    let by_client: HashMap<ClientId, &ClientOutput> =
+        posts.iter().map(|post| (post.client_id(), post)).collect();
     let policy = SetPolicy::anchored(&canonical, MIN_CLIENTS, n_clients);
-    let recovered = recover_unverified_direct(
+    let recovered = recover_unverified_direct_from_bytes(
         &pp,
         &policy,
-        |cid| posts.get(&cid).cloned(),
+        |cid| {
+            let post = by_client.get(&cid)?;
+            Some((post.ciphertext(), post.commitment()))
+        },
         &bulletin.servers(),
     )
-    .expect("recover");
+    .expect("the round should recover");
 
     let decoded =
         channel::decode_messages(&pp, &session, recovered.plaintext(), Some(messages.len()))
-            .expect("peel");
+            .expect("the messages should decode");
 
     println!(
         "\nanonymity set {}, servers excluded {:?}",

@@ -4,7 +4,7 @@ use crate::bulletin::ClientBulletinEntry;
 use crate::cs::Commitment;
 use crate::kahe::poly_mod_t;
 use crate::pke;
-use crate::protocol::client::{run_client_round, ClientRound};
+use crate::protocol::client::{client_round_from_plaintext, parse_output, Client};
 use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox, ServerRoundError};
 use crate::protocol::verify::aggregate_and_decrypt_unverified;
 use crate::protocol::{setup_one_poly, ProtocolParams};
@@ -56,11 +56,12 @@ fn run_full_round_bytes(
 
     for &cid in &client_ids {
         let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-        let round = run_client_round(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
-        ctxts.push(round.encrypted_message.ctxt.clone());
-        comm_bytes.push(round.encrypted_message.comm.to_bytes());
+        let (post, sealed_openings) =
+            client_round_from_plaintext(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
+        ctxts.push(post.ctxt.clone());
+        comm_bytes.push(post.comm.to_bytes());
         let mut sealed_for_client = Vec::with_capacity(n_servers);
-        for (idx, (sid, sealed)) in round.sealed_openings.into_iter().enumerate() {
+        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
             assert_eq!(sid, server_ids[idx]);
             let opening =
                 unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");
@@ -68,7 +69,7 @@ fn run_full_round_bytes(
             inboxes[idx].items.push((cid, opening));
         }
         sealed_all.push(sealed_for_client);
-        client_entries.push((round.client_id, round.encrypted_message));
+        client_entries.push((cid, post));
     }
 
     let canonical = client_ids.clone();
@@ -130,25 +131,10 @@ fn client_round_accepts_message_after_offline_work() {
         .map(|(i, key)| (ServerId(i as u32), key.public()))
         .collect();
     let message = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-    let mut direct_rng = rng.clone();
-    let direct = run_client_round(
-        &mut direct_rng,
-        &pp,
-        &SESSION,
-        ClientId(0),
-        vec![message],
-        &servers,
-    );
-    let round =
-        ClientRound::new(&mut rng, &pp, &SESSION, ClientId(0), &servers).finalize(&[message]);
-    assert_eq!(round.encrypted_message.ctxt, direct.encrypted_message.ctxt);
-    assert_eq!(
-        round.encrypted_message.comm.to_bytes(),
-        direct.encrypted_message.comm.to_bytes(),
-    );
-    assert_eq!(round.sealed_openings, direct.sealed_openings);
+    let client = Client::new(&mut rng, &pp, &SESSION, ClientId(0), &servers);
+    let (post, sealed_openings) = parse_output(&pp, client.finalize_with_plaintext(&[message]));
     let mut outputs = Vec::new();
-    for (i, (server_id, sealed)) in round.sealed_openings.iter().enumerate() {
+    for (i, (server_id, sealed)) in sealed_openings.iter().enumerate() {
         let opening =
             unseal_opening(&server_keys[i], &SESSION, ClientId(0), *server_id, sealed).unwrap();
         outputs.push(
@@ -159,18 +145,14 @@ fn client_round_accepts_message_after_offline_work() {
                     items: vec![(ClientId(0), opening)],
                 },
                 &[ClientId(0)],
-                &[(ClientId(0), round.encrypted_message.comm.clone())],
+                &[(ClientId(0), post.comm.clone())],
             )
             .unwrap(),
         );
     }
-    let recovered = aggregate_and_decrypt_unverified(
-        &pp,
-        &[ClientId(0)],
-        &[(ClientId(0), round.encrypted_message)],
-        &outputs,
-    )
-    .unwrap();
+    let recovered =
+        aggregate_and_decrypt_unverified(&pp, &[ClientId(0)], &[(ClientId(0), post)], &outputs)
+            .unwrap();
     assert_eq!(recovered, vec![poly_mod_t(&message, pp.kahe.t_modulus)]);
 }
 
@@ -204,9 +186,10 @@ fn run<R: rand::Rng + rand::CryptoRng>(
     for &cid in &client_ids {
         let m = rand_message_poly(rng, pp.kahe.t_modulus);
         messages.push(m);
-        let round = run_client_round(rng, &pp, &SESSION, cid, vec![m], &servers);
-        client_entries.push((round.client_id, round.encrypted_message));
-        for (idx, (sid, sealed)) in round.sealed_openings.into_iter().enumerate() {
+        let (post, sealed_openings) =
+            client_round_from_plaintext(rng, &pp, &SESSION, cid, vec![m], &servers);
+        client_entries.push((cid, post));
+        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
             assert_eq!(sid, server_ids[idx]);
             let opening =
                 unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");
@@ -266,8 +249,9 @@ fn session_binding_rejects_replay() {
     let round_b = SessionId([0xB2; 32]);
     let cid = ClientId(7);
     let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-    let round = run_client_round(&mut rng, &pp, &round_a, cid, vec![m], &servers);
-    let (target, sealed) = &round.sealed_openings[0];
+    let (_, sealed_openings) =
+        client_round_from_plaintext(&mut rng, &pp, &round_a, cid, vec![m], &servers);
+    let (target, sealed) = &sealed_openings[0];
     assert_eq!(*target, server_ids[0]);
 
     assert!(
@@ -314,9 +298,10 @@ fn tampered_server_opening_rejected() {
         .collect();
     for &cid in &client_ids {
         let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-        let round = run_client_round(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
-        client_entries.push((round.client_id, round.encrypted_message));
-        for (idx, (sid, sealed)) in round.sealed_openings.into_iter().enumerate() {
+        let (post, sealed_openings) =
+            client_round_from_plaintext(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
+        client_entries.push((cid, post));
+        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
             assert_eq!(sid, server_ids[idx]);
             let opening =
                 unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");
@@ -375,9 +360,10 @@ fn below_floor_anonymity_set_rejected() {
         .collect();
     for &cid in &client_ids {
         let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-        let round = run_client_round(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
-        client_entries.push((round.client_id, round.encrypted_message));
-        for (idx, (sid, sealed)) in round.sealed_openings.into_iter().enumerate() {
+        let (post, sealed_openings) =
+            client_round_from_plaintext(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
+        client_entries.push((cid, post));
+        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
             assert_eq!(sid, server_ids[idx]);
             let opening =
                 unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");
@@ -441,9 +427,10 @@ fn setup_round(rng: &mut ChaCha20Rng, n_servers: usize, n_clients: usize) -> Rou
         .collect();
     for &cid in &client_ids {
         let m = rand_message_poly(rng, pp.kahe.t_modulus);
-        let round = run_client_round(rng, &pp, &SESSION, cid, vec![m], &servers);
-        client_entries.push((round.client_id, round.encrypted_message));
-        for (idx, (sid, sealed)) in round.sealed_openings.into_iter().enumerate() {
+        let (post, sealed_openings) =
+            client_round_from_plaintext(rng, &pp, &SESSION, cid, vec![m], &servers);
+        client_entries.push((cid, post));
+        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
             assert_eq!(sid, server_ids[idx]);
             let opening =
                 unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");
@@ -590,9 +577,10 @@ fn recovers_from_t_of_n_servers() {
     for &cid in &client_ids {
         let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
         messages.push(m);
-        let round = run_client_round(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
-        client_entries.push((round.client_id, round.encrypted_message));
-        for (idx, (sid, sealed)) in round.sealed_openings.into_iter().enumerate() {
+        let (post, sealed_openings) =
+            client_round_from_plaintext(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
+        client_entries.push((cid, post));
+        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
             assert_eq!(sid, server_ids[idx]);
             let opening =
                 unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");

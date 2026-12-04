@@ -6,7 +6,8 @@ use crate::{CsPoly, KahePoly};
 
 use super::ProtocolParams;
 use super::{opening_aad, ClientId, ServerId, SessionId};
-use crate::bulletin::ClientBulletinEntry;
+use crate::bulletin::ciphertext_to_bytes;
+use crate::channel::{encode_message, EncodeError};
 use crate::cs::{fresh_opening_pack_bounds, Commitment, Cs, HidingMerkleCommitment, Opening};
 use crate::kahe::{kahe_to_cs_centered, Kahe, KaheKey, KaheScheme};
 use crate::pke;
@@ -39,7 +40,7 @@ pub(crate) fn seal_openings<R: CryptoRng + Rng>(
     client_id: ClientId,
     openings: &[Opening],
     servers: &[(ServerId, pke::PublicKey)],
-) -> Vec<(ServerId, Vec<u8>)> {
+) -> SealedOpenings {
     let seeds = crate::fork_seeds(rng, servers.len());
     servers
         .par_iter()
@@ -97,66 +98,134 @@ pub(crate) fn cs_commit<R: Rng>(
     HidingMerkleCommitment::commit(rng, &pp.cs, &as_vectors)
 }
 
-pub struct ClientRound {
+/// One sealed opening per server, with the server it is for.
+pub type SealedOpenings = Vec<(ServerId, Vec<u8>)>;
+
+/// A client's round. [`Client::new`] does everything that doesn't depend on
+/// the message, so it can run ahead of time; [`Client::finalize`] adds the
+/// message.
+pub struct Client<'a> {
+    pp: &'a ProtocolParams,
     client_id: ClientId,
-    encrypted_message: ClientBulletinEntry,
-    sealed_openings: Vec<(ServerId, Vec<u8>)>,
+    sid: SessionId,
+    encrypted_zero: Vec<KahePoly>,
+    commitment: Commitment,
+    sealed_openings: SealedOpenings,
 }
 
-impl ClientRound {
+impl<'a> Client<'a> {
+    /// Draws a fresh KAHE key and encrypts zero under it, splits the key into
+    /// Shamir shares, one per server, commits to the shares and seals each
+    /// server's opening to that server, bound to `sid`. Nothing is sent: the
+    /// sealed openings are part of the output of [`Self::finalize`].
+    ///
+    /// # Panics
+    ///
+    /// If `servers` doesn't hold each server's public key, one per server of
+    /// `pp`, ordered by [`ServerId`] from 0.
     pub fn new<R: CryptoRng + Rng>(
         rng: &mut R,
-        pp: &ProtocolParams,
+        pp: &'a ProtocolParams,
         sid: &SessionId,
         client_id: ClientId,
         servers: &[(ServerId, pke::PublicKey)],
     ) -> Self {
+        assert_eq!(
+            servers.len(),
+            pp.n_servers(),
+            "there should be one key per server"
+        );
+        assert!(
+            servers
+                .iter()
+                .enumerate()
+                .all(|(i, (id, _))| id.get() as usize == i),
+            "the keys should be ordered by server id"
+        );
         let key = kahe_keygen(rng, pp);
-        let ctxt = kahe_encrypt(rng, pp, &key, &pp.kahe.zero_message());
+        let encrypted_zero = kahe_encrypt(rng, pp, &key, &pp.kahe.zero_message());
         let shares_per_server = shamir_share(rng, pp, &key);
-        let (comm, openings) = cs_commit(rng, pp, &shares_per_server);
+        let (commitment, openings) = cs_commit(rng, pp, &shares_per_server);
         let sealed_openings = seal_openings(rng, pp, sid, client_id, &openings, servers);
         Self {
+            pp,
             client_id,
-            encrypted_message: ClientBulletinEntry { ctxt, comm },
+            sid: *sid,
+            encrypted_zero,
+            commitment,
             sealed_openings,
         }
     }
 
-    pub fn finalize(mut self, message: &[KahePoly]) -> ClientRoundOutput {
+    /// The client's output for `message`, or for cover traffic if `None`. The
+    /// message is framed, masked by the random oracle on a fresh nonce and
+    /// encoded with the parameters' multiset encoding, and the encoding is
+    /// added to the encryption of zero.
+    ///
+    /// # Errors
+    ///
+    /// [`EncodeError::MessageTooLong`] if the message is longer than
+    /// [`ProtocolParams::max_message_bytes`]. The client is consumed even
+    /// then, so a caller that created it ahead of time checks the length
+    /// first.
+    pub fn finalize<R: CryptoRng + Rng>(
+        self,
+        rng: &mut R,
+        message: Option<&[u8]>,
+    ) -> Result<ClientOutput, EncodeError> {
+        let plaintext = match message {
+            Some(m) => encode_message(rng, self.pp, &self.sid, m)?,
+            None => self.pp.empty_plaintext(),
+        };
+        Ok(self.finalize_with_plaintext(&plaintext))
+    }
+
+    /// [`Self::finalize`] for a plaintext given as polynomials.
+    pub(crate) fn finalize_with_plaintext(mut self, plaintext: &[KahePoly]) -> ClientOutput {
         assert_eq!(
-            self.encrypted_message.ctxt.len(),
-            message.len(),
-            "zero round/message width mismatch",
+            self.encrypted_zero.len(),
+            plaintext.len(),
+            "the plaintext should be as wide as the ciphertext",
         );
-        self.encrypted_message
-            .ctxt
+        self.encrypted_zero
             .par_iter_mut()
-            .zip(message.par_iter())
-            .for_each(|(ciphertext, message)| *ciphertext += *message);
-        ClientRoundOutput {
+            .zip(plaintext.par_iter())
+            .for_each(|(ciphertext, plaintext)| *ciphertext += *plaintext);
+        ClientOutput {
             client_id: self.client_id,
-            encrypted_message: self.encrypted_message,
+            ciphertext: ciphertext_to_bytes(&self.encrypted_zero),
+            commitment: self.commitment.to_bytes(),
             sealed_openings: self.sealed_openings,
         }
     }
 }
 
-/// Output of a single client round.
-pub struct ClientRoundOutput {
-    pub(crate) client_id: ClientId,
-    pub(crate) encrypted_message: ClientBulletinEntry,
-    pub(crate) sealed_openings: Vec<(ServerId, Vec<u8>)>,
+/// A client's output as wire bytes, each part for the bulletin to keep on its
+/// own: the ciphertext, the commitment to the key shares, and one sealed
+/// opening per server.
+#[derive(Clone)]
+pub struct ClientOutput {
+    client_id: ClientId,
+    ciphertext: Vec<u8>,
+    commitment: Vec<u8>,
+    sealed_openings: SealedOpenings,
 }
 
-impl ClientRoundOutput {
+impl ClientOutput {
+    /// The client this output is from.
     pub fn client_id(&self) -> ClientId {
         self.client_id
     }
 
-    /// The client's bulletin post: its ciphertext and commitment.
-    pub fn post(&self) -> &ClientBulletinEntry {
-        &self.encrypted_message
+    /// The KAHE ciphertext, which the recipient sums.
+    pub fn ciphertext(&self) -> &[u8] {
+        &self.ciphertext
+    }
+
+    /// The commitment to the key shares, which every server checks its
+    /// opening against.
+    pub fn commitment(&self) -> &[u8] {
+        &self.commitment
     }
 
     /// One sealed opening per server, each for that server only.
@@ -164,19 +233,99 @@ impl ClientRoundOutput {
         &self.sealed_openings
     }
 
-    /// The post and the sealed openings, without copying either.
-    pub fn into_parts(self) -> (ClientBulletinEntry, Vec<(ServerId, Vec<u8>)>) {
-        (self.encrypted_message, self.sealed_openings)
+    /// The ciphertext, the commitment and the sealed openings, without
+    /// copying them. The client id isn't among them; read it with
+    /// [`Self::client_id`] first.
+    pub fn into_parts(self) -> (Vec<u8>, Vec<u8>, SealedOpenings) {
+        (self.ciphertext, self.commitment, self.sealed_openings)
     }
 }
 
-pub fn run_client_round<R: CryptoRng + Rng>(
+/// A client's round over `plaintext`: its post, parsed back from the wire
+/// bytes, and its sealed openings.
+#[cfg(test)]
+pub(crate) fn client_round_from_plaintext<R: CryptoRng + Rng>(
     rng: &mut R,
     pp: &ProtocolParams,
     sid: &SessionId,
     client_id: ClientId,
-    message: Vec<KahePoly>,
+    plaintext: Vec<KahePoly>,
     servers: &[(ServerId, pke::PublicKey)],
-) -> ClientRoundOutput {
-    ClientRound::new(rng, pp, sid, client_id, servers).finalize(&message)
+) -> (crate::bulletin::ClientBulletinEntry, SealedOpenings) {
+    let output = Client::new(rng, pp, sid, client_id, servers).finalize_with_plaintext(&plaintext);
+    parse_output(pp, output)
+}
+
+/// The post in `output`, parsed back from its wire bytes, and its sealed
+/// openings.
+#[cfg(test)]
+pub(crate) fn parse_output(
+    pp: &ProtocolParams,
+    output: ClientOutput,
+) -> (crate::bulletin::ClientBulletinEntry, SealedOpenings) {
+    let mu = pp.message_polys();
+    let (ciphertext, commitment, sealed_openings) = output.into_parts();
+    let post = crate::bulletin::ClientBulletinEntry::try_from_parts(mu, &ciphertext, &commitment)
+        .expect("a client's post should parse");
+    (post, sealed_openings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::bulletin::ciphertext_len;
+    use crate::protocol::Encoding;
+    use rand_chacha::ChaCha20Rng;
+
+    #[test]
+    fn finalize_gives_the_parts_as_bytes_and_rejects_a_long_message() {
+        let mut rng = ChaCha20Rng::from_seed([0x71; 32]);
+        let pp = ProtocolParams::setup(&mut rng, 3, Encoding::NewtonGirard, 4, 64);
+        let servers: Vec<_> = (0..3)
+            .map(|i| (ServerId(i), pke::PrivateKey::generate(&mut rng).public()))
+            .collect();
+        let sid = SessionId([0x17; 32]);
+        let client = |rng: &mut ChaCha20Rng| Client::new(rng, &pp, &sid, ClientId(5), &servers);
+
+        let max = pp.max_message_bytes();
+        let too_long = client(&mut rng).finalize(&mut rng, Some(&vec![1; max + 1]));
+        assert_eq!(
+            too_long.err(),
+            Some(EncodeError::MessageTooLong { got: max + 1, max })
+        );
+        for message in [Some(&[7u8; 3][..]), None] {
+            let out = client(&mut rng).finalize(&mut rng, message).unwrap();
+            assert_eq!(out.client_id(), ClientId(5));
+            assert_eq!(out.ciphertext().len(), ciphertext_len(pp.message_polys()));
+            assert!(Commitment::from_bytes(out.commitment()).is_some());
+            let servers_sealed_for: Vec<ServerId> =
+                out.sealed_openings().iter().map(|(s, _)| *s).collect();
+            assert_eq!(servers_sealed_for, [ServerId(0), ServerId(1), ServerId(2)]);
+        }
+    }
+
+    fn servers(n: u32) -> Vec<(ServerId, pke::PublicKey)> {
+        let mut rng = ChaCha20Rng::from_seed([0x72; 32]);
+        (0..n)
+            .map(|i| (ServerId(i), pke::PrivateKey::generate(&mut rng).public()))
+            .collect()
+    }
+
+    #[test]
+    #[should_panic(expected = "there should be one key per server")]
+    fn new_rejects_a_missing_server_key() {
+        let mut rng = ChaCha20Rng::from_seed([0x73; 32]);
+        let pp = ProtocolParams::setup(&mut rng, 3, Encoding::NewtonGirard, 4, 64);
+        Client::new(&mut rng, &pp, &SessionId([0; 32]), ClientId(0), &servers(2));
+    }
+
+    #[test]
+    #[should_panic(expected = "the keys should be ordered by server id")]
+    fn new_rejects_server_keys_out_of_order() {
+        let mut rng = ChaCha20Rng::from_seed([0x74; 32]);
+        let pp = ProtocolParams::setup(&mut rng, 3, Encoding::NewtonGirard, 4, 64);
+        let mut keys = servers(3);
+        keys.swap(0, 1);
+        Client::new(&mut rng, &pp, &SessionId([0; 32]), ClientId(0), &keys);
+    }
 }
