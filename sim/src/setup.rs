@@ -57,7 +57,7 @@ impl Setup {
             self.messages,
             self.clients,
         );
-        let longest = Self::text(self.clients.saturating_sub(1)).len();
+        let longest = Self::text(self.messages - 1).len();
         ensure!(
             longest <= self.message_bytes,
             "messages need at least {longest} bytes to fit the client's text",
