@@ -5,6 +5,8 @@ defaultTargets = ["Panetiere"]
 pp.unicode.fun = true # pretty-prints `fun a ↦ b`
 autoImplicit = false
 weak.linter.mathlibStandardSet = true
+# Panetière is MIT, not Mathlib's Apache 2.0: the header check expects this line
+weak.linter.style.header.license = "Released under the MIT license as described in the file LICENSE at the repository root."
 
 # ArkLib brings CompPoly, VCV-io and Mathlib with it.
 [[require]]
