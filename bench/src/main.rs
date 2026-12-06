@@ -258,7 +258,8 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     let mut rng = ChaCha20Rng::from_seed(seed);
 
     // Setup: CRS with the encoding, server keys, session.
-    let pp = ProtocolParams::setup(&mut rng, c.gamma, c.encoding, c.capacity, c.msg_bytes);
+    let pp = ProtocolParams::from_seed(&rng.gen(), c.gamma, c.encoding, c.capacity, c.msg_bytes);
+    pp.expand();
     let server_keys: Vec<pke::PrivateKey> = (0..c.gamma)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();

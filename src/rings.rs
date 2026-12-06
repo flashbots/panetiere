@@ -7,6 +7,8 @@ use negacyclic_rings::{Residues, Rns};
 use rand::Rng;
 use std::sync::OnceLock;
 
+use crate::crs::CrsExpander;
+
 pub const N: usize = chipmunk_code::N;
 /// Most clients one round aggregates. The reference parameter set
 /// (`scripts/params/reference.json`) is generated for this many, and every
@@ -221,6 +223,18 @@ impl KahePoly {
         Self { coeffs }
     }
 
+    /// A uniform polynomial: the coefficient of `X^j` is the `j`-th value in
+    /// `[0, q)` read from `expander`, as a residue mod `q`. The coefficients
+    /// are lifted, not centered; the polynomial is meant to be converted to
+    /// the NTT domain.
+    pub(crate) fn uniform(expander: &mut CrsExpander) -> Self {
+        let mut coeffs = [0u64; N];
+        expander.fill_below(KAHE_MODULUS as u64, &mut coeffs);
+        Self {
+            coeffs: coeffs.map(|c| c as i64),
+        }
+    }
+
     pub(crate) fn from_signed_coeffs(coeffs: &[i64; N]) -> Self {
         debug_assert!(coeffs
             .iter()
@@ -341,20 +355,6 @@ impl std::ops::Mul for KaheNTTPoly {
     }
 }
 
-impl KaheNTTPoly {
-    pub(crate) fn fill_random<R: Rng>(&mut self, rng: &mut R) {
-        let q = KAHE_MODULUS as u64;
-        let threshold = (((1u128 << 64) / q as u128) * q as u128) as u64;
-        for coefficient in &mut self.coeffs {
-            let mut value = rng.next_u64();
-            while value >= threshold {
-                value = rng.next_u64();
-            }
-            *coefficient = value % q;
-        }
-    }
-}
-
 pub fn pointwise_dot_kahe(a: &[KaheNTTPoly], b: &[KaheNTTPoly]) -> KaheNTTPoly {
     debug_assert_eq!(a.len(), b.len());
     let mut result = KaheNTTPoly::default();
@@ -434,6 +434,16 @@ impl CsPoly {
 
     pub fn coeffs(&self) -> &[i32; N] {
         &self.coeffs
+    }
+
+    /// A uniform polynomial: the coefficient of `X^j` is the `j`-th value in
+    /// `[0, p)` read from `expander`, as a residue mod `p`. The coefficients
+    /// are lifted, not centered; the polynomial is meant to be converted to
+    /// the NTT domain.
+    pub(crate) fn uniform(expander: &mut CrsExpander) -> Self {
+        let mut coeffs = [0u64; N];
+        expander.fill_below(CS_MODULUS as u64, &mut coeffs);
+        Self::from_coeffs(coeffs.map(|c| c as i32))
     }
 
     pub fn rand_poly<R: Rng>(rng: &mut R) -> Self {
@@ -576,6 +586,16 @@ pub fn pointwise_dot_cs(a: &[CsNTTPoly], b: &[CsNTTPoly]) -> CsNTTPoly {
     let b: Vec<_> = b.iter().map(|poly| &poly.coeffs).collect();
     cs_aux_rns().pointwise_mac(&mut result.coeffs, &a, &b);
     result
+}
+
+/// A uniform polynomial of the vector commitment's ring: the coefficient of
+/// `X^j` is the `j`-th value in `[0, q_hvc)` read from `expander`, as a residue
+/// mod `q_hvc`. The coefficients are lifted, not centered; the polynomial is
+/// meant to be converted to the NTT domain.
+pub(crate) fn uniform_hvc_poly(expander: &mut CrsExpander) -> HVCPoly {
+    let mut coeffs = [0u64; N];
+    expander.fill_below(chipmunk_code::HVC_MODULUS as u64, &mut coeffs);
+    HVCPoly::from_coeffs(coeffs.map(|c| c as i32))
 }
 
 #[cfg(test)]

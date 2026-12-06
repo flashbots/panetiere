@@ -15,8 +15,9 @@ use rand::Rng;
 use rayon::prelude::*;
 
 use crate::chunking;
+use crate::crs::{CrsExpander, Seed};
 use crate::iblt_shape::iblt_shape;
-use crate::mse::{MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
+use crate::mse::{MseError, MultisetEncoding, MultisetEncodingSetup, EPS_MSE, KEY_BYTES};
 use crate::rings::{center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
 
 /// The key length `ω`: a key `r ∈ Z_{t^ω}` has `ω` base-`t` limbs.
@@ -94,7 +95,7 @@ impl Iblt {
     /// The IBLT for up to `capacity` elements of `element_bytes` bytes: the
     /// smallest `θ × δ` table whose decoding fails with probability at most
     /// `2^-EPS_MSE`, under the PRF key `prf_key`.
-    pub(crate) fn new(capacity: usize, element_bytes: usize, prf_key: [u8; KEY_BYTES]) -> Self {
+    fn new(capacity: usize, element_bytes: usize, prf_key: [u8; KEY_BYTES]) -> Self {
         assert!(capacity >= 1, "capacity must be ≥ 1");
         assert!(
             (capacity as u64) < PLAINTEXT_MODULUS,
@@ -222,6 +223,21 @@ fn sub_mod_t(a: u64, b: u64) -> u64 {
     }
 }
 
+impl Iblt {
+    #[cfg(test)]
+    pub(crate) fn prf_key(&self) -> &[u8; KEY_BYTES] {
+        &self.prf_key
+    }
+}
+
+impl MultisetEncodingSetup for Iblt {
+    fn setup(seed: &Seed, capacity: usize, element_bytes: usize) -> Self {
+        let mut key = [0u8; KEY_BYTES];
+        CrsExpander::new(seed, b"key", 0).fill(&mut key);
+        Self::new(capacity, element_bytes, key)
+    }
+}
+
 impl MultisetEncoding for Iblt {
     fn element_bytes(&self) -> usize {
         self.element_bytes
@@ -267,7 +283,16 @@ mod tests {
     use rand_chacha::ChaCha20Rng;
 
     fn params_for(capacity: usize, element_bytes: usize, seed: u8) -> Iblt {
-        Iblt::new(capacity, element_bytes, [seed; KEY_BYTES])
+        Iblt::setup(&[seed; 32], capacity, element_bytes)
+    }
+
+    #[test]
+    fn setup_reads_the_key_from_the_seed() {
+        let seed = [4; 32];
+        let mut key = [0u8; KEY_BYTES];
+        CrsExpander::new(&seed, b"key", 0).fill(&mut key);
+        assert_eq!(Iblt::setup(&seed, 8, 40), Iblt::new(8, 40, key));
+        assert_ne!(Iblt::setup(&[5; 32], 8, 40), Iblt::new(8, 40, key));
     }
 
     /// `n` distinct elements of `len` bytes.
