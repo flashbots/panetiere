@@ -259,6 +259,7 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
 
     // Setup: CRS with the encoding, server keys, session.
     let pp = ProtocolParams::from_seed(&rng.gen(), c.gamma, c.encoding, c.capacity, c.msg_bytes);
+    pp.expand();
     let server_keys: Vec<pke::PrivateKey> = (0..c.gamma)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();

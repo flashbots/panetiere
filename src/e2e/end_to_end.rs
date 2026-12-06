@@ -106,6 +106,83 @@ fn full_round_is_thread_count_invariant() {
     assert_eq!(one, many);
 }
 
+/// Servers never expand KAHE's `a`, and their entries are accepted by a
+/// recipient whose parameters have it.
+#[test]
+fn servers_never_expand_kahe_a() {
+    use crate::protocol::Encoding;
+    let mut rng = ChaCha20Rng::from_seed([0x3A; 32]);
+    let seed: [u8; 32] = rng.gen();
+    let n_servers = 4;
+    let pp = ProtocolParams::from_seed(&seed, n_servers, Encoding::NewtonGirard, 3, 64);
+    pp.expand();
+    assert!(pp.kahe.a_is_expanded());
+    let server_pp = ProtocolParams::from_seed(&seed, n_servers, Encoding::NewtonGirard, 3, 64);
+    let server_keys: Vec<_> = (0..n_servers)
+        .map(|_| pke::PrivateKey::generate(&mut rng))
+        .collect();
+    let servers: Vec<_> = server_keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| (ServerId(i as u32), key.public()))
+        .collect();
+    let clients: Vec<ClientId> = (0..3).map(ClientId).collect();
+    let t = pp.kahe.t_modulus;
+    let messages: Vec<Vec<KahePoly>> = clients
+        .iter()
+        .map(|_| {
+            (0..pp.kahe.mu_kahe)
+                .map(|_| rand_message_poly(&mut rng, t))
+                .collect()
+        })
+        .collect();
+    let rounds: Vec<_> = clients
+        .iter()
+        .zip(&messages)
+        .map(|(&cid, m)| run_client_round(&mut rng, &pp, &SESSION, cid, m.clone(), &servers))
+        .collect();
+    let commitments: Vec<(ClientId, Commitment)> = rounds
+        .iter()
+        .map(|r| (r.client_id, r.encrypted_message.comm.clone()))
+        .collect();
+    let outputs: Vec<_> = (0..n_servers)
+        .map(|i| {
+            let items = rounds
+                .iter()
+                .map(|r| {
+                    let (server_id, sealed) = &r.sealed_openings[i];
+                    let opening =
+                        unseal_opening(&server_keys[i], &SESSION, r.client_id, *server_id, sealed)
+                            .expect("the opening should unseal");
+                    (r.client_id, opening)
+                })
+                .collect();
+            let inbox = ServerInbox {
+                server_id: ServerId(i as u32),
+                items,
+            };
+            run_server_round(&server_pp, &inbox, &clients, &commitments)
+                .expect("the server round should succeed")
+        })
+        .collect();
+    let entries: Vec<_> = rounds
+        .into_iter()
+        .map(|r| (r.client_id, r.encrypted_message))
+        .collect();
+    let recovered = aggregate_and_decrypt_unverified(&pp, &clients, &entries, &outputs)
+        .expect("the recipient should accept the entries");
+    let expected: Vec<KahePoly> = (0..pp.kahe.mu_kahe)
+        .map(|j| {
+            let sum = messages
+                .iter()
+                .fold(KahePoly::default(), |acc, m| acc + m[j]);
+            poly_mod_t(&sum, t)
+        })
+        .collect();
+    assert_eq!(recovered, expected);
+    assert!(!server_pp.kahe.a_is_expanded());
+}
+
 /// Sample a polynomial with centered coefficients in `[−(t−1)/2, (t−1)/2]`,
 /// the KAHE plaintext space `R_t`.
 fn rand_message_poly<R: Rng>(rng: &mut R, t: u64) -> KahePoly {
