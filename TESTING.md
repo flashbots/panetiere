@@ -2,6 +2,21 @@
 
 How to test and benchmark Panetière.
 
+## Toolchain
+
+Install rustup 1.28 or newer. In Ubuntu 26.04:
+
+```sh
+sudo apt install build-essential curl
+curl --proto '=https' --tlsv1.2 --silent --show-error --fail https://sh.rustup.rs | sh
+```
+
+In a new shell, install the Rust version and its components from `rust-toolchain.toml`:
+
+```sh
+rustup toolchain install
+```
+
 ## Tests and benches
 
 Add all the target architectures:
@@ -25,7 +40,7 @@ compiled code on the machine it runs on: the tests in `ct` modules run under
 Valgrind, which reports any branch or memory access that depends on what they
 mark secret, the sample or whether an encoding writes cover traffic, and the
 sampler's kernels must contain no division. It needs Valgrind and objdump. CI
-runs it with the latest stable toolchain on x86-64 and arm64.
+runs it with the toolchain that `rust-toolchain.toml` pins, on x86-64 and arm64.
 
 The end-to-end tests in `src/e2e/` are the executable spec: `end_to_end.rs` (canonical round,
 *t*-of-*n*, replay/tamper/norm rejection, anonymity floor, thread
@@ -39,7 +54,6 @@ wire item sent as bytes.
 CI also checks formatting and runs clippy:
 
 ```sh
-rustup component add rustfmt clippy
 cargo fmt --all --check
 RUSTFLAGS="" cargo clippy --target x86_64-unknown-linux-gnu --all-targets -- -D warnings
 RUSTFLAGS="" cargo clippy --target aarch64-unknown-linux-gnu --all-targets -- -D warnings
