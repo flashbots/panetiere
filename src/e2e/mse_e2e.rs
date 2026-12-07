@@ -2,11 +2,10 @@
 //! than the encoding's capacity: the clients without a message send the empty
 //! encoding, which takes none of it.
 
+use super::server_entries;
 use crate::bulletin::ClientBulletinEntry;
-use crate::cs::Commitment;
 use crate::pke;
 use crate::protocol::client::Client;
-use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox};
 use crate::protocol::verify::aggregate_and_decrypt_unverified;
 use crate::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use crate::KahePoly;
@@ -35,13 +34,7 @@ fn round<R: CryptoRng + Rng>(
     let canonical: Vec<ClientId> = (0..messages.len() as u32).map(ClientId).collect();
 
     let mut client_entries = Vec::new();
-    let mut inboxes: Vec<ServerInbox> = servers
-        .iter()
-        .map(|&(server_id, _)| ServerInbox {
-            server_id,
-            items: vec![],
-        })
-        .collect();
+    let mut sealed = Vec::new();
     for (&cid, message) in canonical.iter().zip(messages) {
         let (ciphertext, commitment, sealed_openings) =
             Client::new(rng, pp, &SESSION, cid, &servers)
@@ -52,20 +45,9 @@ fn round<R: CryptoRng + Rng>(
             ClientBulletinEntry::try_from_parts(pp.message_polys(), &ciphertext, &commitment)
                 .expect("the post should parse");
         client_entries.push((cid, entry));
-        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
-            let opening =
-                unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");
-            inboxes[idx].items.push((cid, opening));
-        }
+        sealed.push(sealed_openings);
     }
-    let commitments: Vec<(ClientId, Commitment)> = client_entries
-        .iter()
-        .map(|(cid, e)| (*cid, e.comm.clone()))
-        .collect();
-    let outputs: Vec<_> = inboxes
-        .iter()
-        .map(|inbox| run_server_round(pp, inbox, &canonical, &commitments).expect("every client"))
-        .collect();
+    let outputs = server_entries(pp, &server_keys, &SESSION, &client_entries, &sealed);
     aggregate_and_decrypt_unverified(pp, &canonical, &client_entries, &outputs).expect("decrypts")
 }
 

@@ -12,6 +12,7 @@ use crate::cs::{
 };
 use crate::hvc_sum::reduce_hvc_sum;
 use crate::protocol::client::ClientOutput;
+use crate::protocol::server::ServerInput;
 use crate::protocol::{ClientId, ProtocolParams, ServerId};
 use crate::rings::center_i32;
 #[cfg(test)]
@@ -313,47 +314,123 @@ impl ServerBulletinEntry {
     }
 }
 
-#[derive(Default)]
+/// A bulletin for a round of `n_clients` client slots and `n_servers`
+/// servers, kept in memory: a stand-in for tests and the demo, with no
+/// persistence, ordering or authentication. The posting phase has no end
+/// here, so every party has to take its view after the last post.
 pub struct InMemoryBulletin {
+    n_servers: usize,
     inner: Mutex<Inner>,
 }
 
-#[derive(Default)]
 struct Inner {
-    clients: Vec<ClientOutput>,
+    clients: Vec<Option<ClientOutput>>,
     servers: Vec<ServerBulletinEntry>,
-    canonical: Option<Vec<ClientId>>,
 }
 
 impl InMemoryBulletin {
-    pub fn new() -> Self {
-        Self::default()
+    /// An empty bulletin with `n_clients` client slots, for a round with
+    /// `n_servers` servers.
+    pub fn new(n_clients: usize, n_servers: usize) -> Self {
+        Self {
+            n_servers,
+            inner: Mutex::new(Inner {
+                clients: vec![None; n_clients],
+                servers: Vec::new(),
+            }),
+        }
     }
 
     /// Publishes a client's output: its ciphertext, its commitment and its
-    /// sealed openings.
+    /// sealed openings. A client's first post counts.
+    ///
+    /// # Panics
+    ///
+    /// If the client's id is not one of the bulletin's client slots.
     pub fn publish_client(&self, output: ClientOutput) {
-        self.inner.lock().unwrap().clients.push(output);
+        let mut inner = self.inner.lock().unwrap();
+        let slot = inner
+            .clients
+            .get_mut(output.client_id().get() as usize)
+            .expect("the client id should be one of the bulletin's client slots");
+        if slot.is_none() {
+            *slot = Some(output);
+        }
     }
 
+    /// Publishes a server's entry.
     pub fn publish_server(&self, p: ServerBulletinEntry) {
         self.inner.lock().unwrap().servers.push(p);
     }
 
-    pub fn publish_canonical(&self, set: Vec<ClientId>) {
-        self.inner.lock().unwrap().canonical = Some(set);
-    }
-
+    /// Every client's post, in client order.
     pub fn clients(&self) -> Vec<ClientOutput> {
-        self.inner.lock().unwrap().clients.clone()
+        self.inner
+            .lock()
+            .unwrap()
+            .clients
+            .iter()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
+    /// Every server's entry, in the order they were published.
     pub fn servers(&self) -> Vec<ServerBulletinEntry> {
         self.inner.lock().unwrap().servers.clone()
     }
 
-    pub fn canonical(&self) -> Option<Vec<ClientId>> {
-        self.inner.lock().unwrap().canonical.clone()
+    /// Whether a post is complete: it has a sealed opening for every server.
+    /// The ciphertext and the commitment are part of every post.
+    fn complete(&self, output: &ClientOutput) -> bool {
+        (0..self.n_servers as u32).all(|i| {
+            output
+                .sealed_openings()
+                .iter()
+                .any(|(server, _)| server.get() == i)
+        })
+    }
+
+    /// The clients whose posts are complete, the paper's `I`.
+    pub fn complete_clients(&self) -> Vec<ClientId> {
+        let inner = self.inner.lock().unwrap();
+        inner
+            .clients
+            .iter()
+            .flatten()
+            .filter(|output| self.complete(output))
+            .map(ClientOutput::client_id)
+            .collect()
+    }
+
+    /// What `server` downloads: for every client slot, the commitment and
+    /// the opening sealed for `server` if the post is complete, as
+    /// [`Server::run`](crate::protocol::server::Server::run) takes them.
+    ///
+    /// # Panics
+    ///
+    /// If `server` is not one of the bulletin's servers.
+    pub fn server_view(&self, server: ServerId) -> Vec<Option<ServerInput<Vec<u8>>>> {
+        assert!(
+            (server.get() as usize) < self.n_servers,
+            "the server id should be one of the bulletin's servers"
+        );
+        let inner = self.inner.lock().unwrap();
+        inner
+            .clients
+            .iter()
+            .map(|slot| {
+                let output = slot.as_ref().filter(|output| self.complete(output))?;
+                let (_, sealed) = output
+                    .sealed_openings()
+                    .iter()
+                    .find(|(s, _)| *s == server)?;
+                Some(ServerInput {
+                    commitment: output.commitment().to_vec(),
+                    sealed_opening: sealed.clone(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -390,13 +467,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn in_memory_bulletin_keeps_what_is_published() {
+    /// Honest posts for a round with `n_servers` servers: called with a
+    /// client's index, it gives that client's post, sending cover.
+    fn poster(seed: u8, n_servers: u32) -> impl FnMut(u32) -> ClientOutput {
         use crate::protocol::client::Client;
         use crate::protocol::{setup_one_poly, SessionId};
-        let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
-        let pp = setup_one_poly(&mut rng, 3);
-        let servers: Vec<_> = (0..3)
+        let mut rng = ChaCha20Rng::from_seed([seed; 32]);
+        let pp = setup_one_poly(&mut rng, n_servers as usize);
+        let servers: Vec<_> = (0..n_servers)
             .map(|i| {
                 (
                     ServerId(i),
@@ -404,20 +482,27 @@ mod tests {
                 )
             })
             .collect();
-        let sid = SessionId([1; 32]);
-        let outputs: Vec<ClientOutput> = (0..2)
-            .map(|c| {
-                Client::new(&mut rng, &pp, &sid, ClientId(c), &servers)
-                    .finalize(&mut rng, None)
-                    .unwrap()
-            })
-            .collect();
+        move |client| {
+            Client::new(
+                &mut rng,
+                &pp,
+                &SessionId([1; 32]),
+                ClientId(client),
+                &servers,
+            )
+            .finalize(&mut rng, None)
+            .unwrap()
+        }
+    }
 
-        let bulletin = InMemoryBulletin::new();
+    #[test]
+    fn in_memory_bulletin_keeps_what_is_published() {
+        let outputs: Vec<ClientOutput> = (0..2).map(poster(8, 3)).collect();
+
+        let bulletin = InMemoryBulletin::new(3, 3);
         for output in &outputs {
             bulletin.publish_client(output.clone());
         }
-        bulletin.publish_canonical(vec![ClientId(0), ClientId(1)]);
         let got = bulletin.clients();
         assert_eq!(got.len(), outputs.len());
         for (got, want) in got.iter().zip(&outputs) {
@@ -426,8 +511,58 @@ mod tests {
             assert_eq!(got.commitment(), want.commitment());
             assert_eq!(got.sealed_openings(), want.sealed_openings());
         }
-        assert_eq!(bulletin.canonical(), Some(vec![ClientId(0), ClientId(1)]));
+        assert_eq!(bulletin.complete_clients(), vec![ClientId(0), ClientId(1)]);
         assert!(bulletin.servers().is_empty());
+
+        // a server sees both posts, and nothing in the empty slot
+        let inputs = bulletin.server_view(ServerId(1));
+        assert_eq!(inputs.len(), 3);
+        for (input, want) in inputs.iter().zip(&outputs) {
+            let input = input.as_ref().expect("the post should be complete");
+            assert_eq!(input.commitment, want.commitment());
+            assert_eq!(input.sealed_opening, want.sealed_openings()[1].1.as_slice());
+        }
+        assert!(inputs[2].is_none());
+    }
+
+    /// A post that lacks a server's sealed opening is incomplete, so no server
+    /// sees it, and a client's second post doesn't replace its first.
+    #[test]
+    fn incomplete_post_is_left_out_and_first_post_counts() {
+        let mut post = poster(9, 3);
+        let first = post(0);
+        let second = post(0);
+        let incomplete = post(1).without_opening(ServerId(2));
+
+        let bulletin = InMemoryBulletin::new(2, 3);
+        bulletin.publish_client(first.clone());
+        bulletin.publish_client(second);
+        bulletin.publish_client(incomplete);
+        assert_eq!(bulletin.complete_clients(), vec![ClientId(0)]);
+        for server in 0..3 {
+            let inputs = bulletin.server_view(ServerId(server));
+            assert_eq!(
+                inputs[0]
+                    .as_ref()
+                    .expect("the first post should be complete")
+                    .commitment,
+                first.commitment()
+            );
+            assert!(inputs[1].is_none());
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the client id should be one of the bulletin's client slots")]
+    fn post_outside_the_client_slots_panics() {
+        let output = poster(10, 1)(1);
+        InMemoryBulletin::new(1, 1).publish_client(output);
+    }
+
+    #[test]
+    #[should_panic(expected = "the server id should be one of the bulletin's servers")]
+    fn view_of_an_unknown_server_panics() {
+        InMemoryBulletin::new(1, 2).server_view(ServerId(2));
     }
 
     #[test]

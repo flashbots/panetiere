@@ -1,15 +1,14 @@
 //! The recipient over a real round: anchor admission, culprit exclusion and the
 //! rejection reasons it reports.
 
+use super::server_entries;
 use crate::bulletin::{ClientBulletinEntry, ServerBulletinEntry};
-use crate::cs::Commitment;
 use crate::pke;
 use crate::protocol::client::client_round_from_plaintext;
 use crate::protocol::recipient::{
     recover_unverified_direct, recover_unverified_direct_from_bytes, recover_unverified_once,
     RecipientError, Recovered, RejectReason, SetPolicy,
 };
-use crate::protocol::server::{run_server_round, unseal_opening, ServerInbox};
 use crate::protocol::verify::{aggregate_and_decrypt_unverified, VerifyError};
 use crate::protocol::{setup_one_poly, ClientId, ProtocolParams, ServerId, SessionId};
 use crate::{KahePoly, N};
@@ -73,33 +72,16 @@ fn round(seed: u8, n_servers: usize, n_clients: usize) -> Round {
     let client_ids: Vec<ClientId> = (0..n_clients as u32).map(ClientId).collect();
 
     let mut publics = Vec::new();
-    let mut inboxes: Vec<ServerInbox> = server_ids
-        .iter()
-        .map(|&sid| ServerInbox {
-            server_id: sid,
-            items: vec![],
-        })
-        .collect();
+    let mut sealed = Vec::new();
     for &cid in &client_ids {
         let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
         let (post, sealed_openings) =
             client_round_from_plaintext(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
         publics.push((cid, post));
-        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
-            let opening =
-                unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");
-            inboxes[idx].items.push((cid, opening));
-        }
+        sealed.push(sealed_openings);
     }
     let canonical = client_ids;
-    let commitments: Vec<(ClientId, Commitment)> = publics
-        .iter()
-        .map(|(cid, e)| (*cid, e.comm.clone()))
-        .collect();
-    let outputs = inboxes
-        .iter()
-        .map(|inb| run_server_round(&pp, inb, &canonical, &commitments).expect("server round"))
-        .collect();
+    let outputs = server_entries(&pp, &server_keys, &SESSION, &publics, &sealed);
     Round {
         pp,
         canonical,
@@ -584,52 +566,4 @@ fn exactly_the_floor_and_the_threshold_are_enough() {
             need: t
         }
     );
-}
-
-// unsealing a whole inbox gives what unsealing one envelope at a time
-// gives, in order, with a damaged envelope left out rather than failing all
-#[test]
-fn unseal_openings_matches_one_at_a_time() {
-    use crate::protocol::server::unseal_openings;
-
-    let mut rng = ChaCha20Rng::from_seed([19u8; 32]);
-    let pp = setup_one_poly(&mut rng, 3);
-    let keys: Vec<pke::PrivateKey> = (0..3)
-        .map(|_| pke::PrivateKey::generate(&mut rng))
-        .collect();
-    let servers: Vec<(ServerId, pke::PublicKey)> = keys
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (ServerId(i as u32), k.public()))
-        .collect();
-    let me = ServerId(1);
-    let mut sealed: Vec<(ClientId, Vec<u8>)> = (0..3u32)
-        .map(|c| {
-            let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-            let (_, mut sealed_openings) = client_round_from_plaintext(
-                &mut rng,
-                &pp,
-                &SESSION,
-                ClientId(c),
-                vec![m],
-                &servers,
-            );
-            let (sid, bytes) = sealed_openings.swap_remove(1);
-            assert_eq!(sid, me);
-            (ClientId(c), bytes)
-        })
-        .collect();
-    let last = sealed[1].1.len() - 1;
-    sealed[1].1[last] ^= 1;
-
-    let got = unseal_openings(&keys[1], &SESSION, me, &sealed);
-    assert_eq!(got.len(), 3);
-    assert!(got[1].is_none());
-    for i in [0usize, 2] {
-        let (cid, bytes) = &sealed[i];
-        let one = unseal_opening(&keys[1], &SESSION, *cid, me, bytes).expect("unseal");
-        let batch = got[i].as_ref().expect("unseal");
-        assert_eq!(batch.r(), one.r());
-        assert_eq!(batch.server_index, 1);
-    }
 }

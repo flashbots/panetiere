@@ -8,9 +8,9 @@ use panetiere::bulletin::ServerBulletinEntry;
 use panetiere::pke;
 use panetiere::protocol::client::Client;
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
-use panetiere::protocol::server::{run_server_round, unseal_opening, ServerInbox};
+use panetiere::protocol::server::{Server, ServerInput};
 use panetiere::protocol::{
-    round_wire_sizes, ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId,
+    round_wire_sizes, ClientId, Encoding, ProtocolParams, ServerId, SessionId,
 };
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
@@ -54,7 +54,7 @@ fn round_over_the_wire() {
         .collect();
 
     let mut posts: HashMap<ClientId, (Vec<u8>, Vec<u8>)> = HashMap::new();
-    let mut envelopes: Vec<Vec<(ClientId, Vec<u8>)>> = vec![Vec::new(); N_SERVERS];
+    let mut envelopes: Vec<Vec<Vec<u8>>> = vec![Vec::new(); N_SERVERS];
     for i in 0..n_clients {
         let cid = ClientId::new(i as u32);
         let client = Client::new(&mut rng, &pp, &session, cid, &servers);
@@ -66,38 +66,29 @@ fn round_over_the_wire() {
         assert_eq!(commitment.len(), sizes.client_commitment());
         posts.insert(cid, (ciphertext, commitment));
         for (sid, envelope) in sealed {
-            envelopes[sid.get() as usize].push((cid, envelope));
+            envelopes[sid.get() as usize].push(envelope);
         }
     }
 
-    let canonical: Vec<ClientId> = (0..n_clients as u32).map(ClientId::new).collect();
-    let commitments: Vec<(ClientId, Commitment)> = posts
-        .iter()
-        .map(|(cid, (_, commitment))| {
-            let commitment = Commitment::from_bytes(commitment).expect("commitment parses");
-            (*cid, commitment)
-        })
-        .collect();
-
+    // every post is complete, so every server takes every client's
+    // commitment and the opening sealed for it
+    let complete: Vec<ClientId> = (0..n_clients as u32).map(ClientId::new).collect();
     let mut server_entries = Vec::new();
     for (idx, (sid, _)) in servers.iter().enumerate() {
         let key = pke::PrivateKey::try_from_bytes(&server_keys[idx]).expect("key parses");
-        let items = envelopes[idx]
+        let inputs: Vec<_> = complete
             .iter()
+            .zip(&envelopes[idx])
             .map(|(cid, envelope)| {
-                let opening =
-                    unseal_opening(&key, &session, *cid, *sid, envelope).expect("envelope opens");
-                (*cid, opening)
+                Some(ServerInput {
+                    commitment: &posts[cid].1,
+                    sealed_opening: envelope,
+                })
             })
             .collect();
-        let entry = run_server_round(
-            &pp,
-            &ServerInbox::new(*sid, items),
-            &canonical,
-            &commitments,
-        )
-        .expect("every canonical client posted");
-        let bytes = entry.to_bytes(&pp);
+        let bytes = Server::new(&pp, *sid, &key)
+            .run(&session, &inputs)
+            .expect("every post should be valid");
         assert_eq!(bytes.len(), 8 + 4 * n_clients + sizes.server_entry());
         server_entries.push(bytes);
     }
@@ -106,7 +97,7 @@ fn round_over_the_wire() {
         .iter()
         .map(|b| ServerBulletinEntry::try_from_bytes(b).expect("server entry parses"))
         .collect();
-    let policy = SetPolicy::anchored(&canonical, n_clients, n_clients);
+    let policy = SetPolicy::anchored(&complete, n_clients, n_clients);
     let recovered = recover_unverified_direct_from_bytes(
         &pp,
         &policy,
@@ -117,7 +108,7 @@ fn round_over_the_wire() {
         &server_entries,
     )
     .expect("round recovers");
-    assert_eq!(recovered.canonical(), canonical.as_slice());
+    assert_eq!(recovered.canonical(), complete.as_slice());
     assert!(recovered.culprits().is_empty());
 
     let decoded = pp

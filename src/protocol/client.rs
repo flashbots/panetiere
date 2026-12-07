@@ -121,7 +121,8 @@ impl<'a> Client<'a> {
     /// # Panics
     ///
     /// If `servers` doesn't hold each server's public key, one per server of
-    /// `pp`, ordered by [`ServerId`] from 0.
+    /// `pp`, ordered by [`ServerId`] from 0, or if `client_id` is not below
+    /// [`ProtocolParams::max_clients`].
     pub fn new<R: CryptoRng + Rng>(
         rng: &mut R,
         pp: &'a ProtocolParams,
@@ -133,6 +134,10 @@ impl<'a> Client<'a> {
             servers.len(),
             pp.n_servers(),
             "there should be one key per server"
+        );
+        assert!(
+            (client_id.0 as usize) < pp.max_clients,
+            "the client id should be one of the parameters' client slots"
         );
         assert!(
             servers
@@ -235,6 +240,14 @@ impl ClientOutput {
     pub fn into_parts(self) -> (Vec<u8>, Vec<u8>, SealedOpenings) {
         (self.ciphertext, self.commitment, self.sealed_openings)
     }
+
+    /// The output without the opening sealed for `server`, as an incomplete
+    /// post.
+    #[cfg(test)]
+    pub(crate) fn without_opening(mut self, server: ServerId) -> Self {
+        self.sealed_openings.retain(|(s, _)| *s != server);
+        self
+    }
 }
 
 /// A client's round over `plaintext`: its post, parsed back from the wire
@@ -323,5 +336,14 @@ mod tests {
         let mut keys = servers(3);
         keys.swap(0, 1);
         Client::new(&mut rng, &pp, &SessionId([0; 32]), ClientId(0), &keys);
+    }
+
+    #[test]
+    #[should_panic(expected = "the client id should be one of the parameters' client slots")]
+    fn new_rejects_a_client_id_out_of_range() {
+        let mut rng = ChaCha20Rng::from_seed([0x75; 32]);
+        let pp = ProtocolParams::setup(&mut rng, 3, Encoding::NewtonGirard, 4, 64);
+        let id = ClientId(pp.max_clients as u32);
+        Client::new(&mut rng, &pp, &SessionId([0; 32]), id, &servers(3));
     }
 }
