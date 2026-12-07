@@ -1,9 +1,13 @@
-use std::collections::{HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
+use std::collections::HashSet;
 
 use crate::{CsPoly, KahePoly};
 use rayon::prelude::*;
 
-use crate::bulletin::{ClientBulletinEntry, ServerBulletinEntry};
+#[cfg(test)]
+use crate::bulletin::ClientBulletinEntry;
+use crate::bulletin::ServerBulletinEntry;
 use crate::cs::{Commitment, Cs, HidingMerkleCommitment};
 use crate::kahe::{lift_cs_to_kahe, Kahe, KaheAggKey, KaheScheme};
 use crate::sss::ShamirSharing;
@@ -115,6 +119,7 @@ pub(super) fn check_client_count(
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn aggregate_and_decrypt_unverified(
     pp: &ProtocolParams,
     canonical: &[ClientId],

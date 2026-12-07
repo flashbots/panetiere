@@ -93,6 +93,7 @@ fn pad_poly(a_ntt: &[KaheNTTPoly], sk_ntt: &KaheNTTPoly, i: usize) -> KahePoly {
 /// any realistic ρ, so plain i64 accumulation with one final reduction is safe.
 /// The AVX2 specialization is x86-only by design; other targets use the scalar
 /// fallback and should not treat this loop as part of the portable NTT backend.
+#[cfg(test)]
 fn accumulate_pos(acc: &mut [i64; N], cs: &[&[KahePoly]], pos: usize) {
     #[cfg(target_arch = "x86_64")]
     {
@@ -109,7 +110,7 @@ fn accumulate_pos(acc: &mut [i64; N], cs: &[&[KahePoly]], pos: usize) {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+#[cfg(all(test, target_arch = "x86_64"))]
 #[target_feature(enable = "avx2")]
 unsafe fn accumulate_pos_avx2(acc: &mut [i64; N], cs: &[&[KahePoly]], pos: usize) {
     use std::arch::x86_64::*;
@@ -227,6 +228,7 @@ impl Kahe {
         }
     }
 
+    #[cfg(test)]
     pub fn agg_ctxt_refs(cs: &[&[KahePoly]]) -> Vec<KahePoly> {
         if cs.is_empty() {
             return Vec::new();
