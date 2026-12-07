@@ -52,7 +52,7 @@ pub(crate) async fn run(listener: TcpListener, setup: Setup, args: Args) -> eyre
         id: ServerId::new(args.index),
         key: pke::PrivateKey::generate(&mut OsRng),
         bulletin: args.bulletin,
-        http: reqwest::Client::new(),
+        http: http::client()?,
         inboxes: Mutex::default(),
     });
     let router = Router::new()

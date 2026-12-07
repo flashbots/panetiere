@@ -1,4 +1,5 @@
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::DefaultBodyLimit;
@@ -64,6 +65,24 @@ pub(crate) async fn serve(listener: TcpListener, router: Router) -> eyre::Result
     axum::serve(listener, router)
         .await
         .wrap_err("http server stopped")
+}
+
+/// How long to wait for a connection to open.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long a transfer between nodes may go without a single byte arriving.
+/// Large bodies on slow links still work, since only silence counts, but a
+/// stalled connection fails the round instead of hanging it.
+const READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The client nodes move data with. Not for the coordinator, whose requests
+/// are silent for the whole step a node runs.
+pub(crate) fn client() -> eyre::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .read_timeout(READ_TIMEOUT)
+        .build()
+        .wrap_err("failed to build http client")
 }
 
 pub(crate) fn parse_session(hex: &str) -> eyre::Result<SessionId> {

@@ -76,6 +76,7 @@ async fn round_over_localhost(encoding: Encoding) -> eyre::Result<()> {
             label: "test".into(),
             rounds: 2,
             ready_timeout_secs: 30,
+            round_timeout_secs: 60,
         },
     )
     .await?;

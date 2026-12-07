@@ -1,6 +1,6 @@
 use std::time::{Duration, Instant};
 
-use eyre::{bail, ensure, WrapErr as _};
+use eyre::{bail, ensure, eyre, WrapErr as _};
 use serde::de::DeserializeOwned;
 use tokio::task::JoinSet;
 
@@ -29,6 +29,11 @@ pub(crate) struct Args {
     /// How long to wait for every node to come up.
     #[arg(long, env = "SIM_READY_TIMEOUT_SECS", default_value_t = 60)]
     pub(crate) ready_timeout_secs: u64,
+    /// How long one round may take before the run fails. Nodes give up on a
+    /// silent connection by themselves, but the coordinator waits for each
+    /// node's whole step, so this is what stops a stalled round.
+    #[arg(long, env = "SIM_ROUND_TIMEOUT_SECS", default_value_t = 600)]
+    pub(crate) round_timeout_secs: u64,
 }
 
 /// Runs `args.rounds` rounds one after another, printing one json line per
@@ -46,7 +51,11 @@ pub(crate) async fn run(setup: &Setup, args: &Args) -> eyre::Result<Vec<RoundRep
         args.clients.len(),
         setup.clients,
     );
-    let http = reqwest::Client::new();
+    // no read timeout: a node answers only when its whole step is done
+    let http = reqwest::Client::builder()
+        .connect_timeout(http::CONNECT_TIMEOUT)
+        .build()
+        .wrap_err("failed to build http client")?;
     wait_ready(&http, args).await?;
 
     let mut expected: Vec<String> = (0..setup.clients as u32)
@@ -56,71 +65,19 @@ pub(crate) async fn run(setup: &Setup, args: &Args) -> eyre::Result<Vec<RoundRep
     expected.sort();
 
     let mut reports = Vec::with_capacity(args.rounds);
+    let round_timeout = Duration::from_secs(args.round_timeout_secs);
     for round in 0..args.rounds {
-        let session = hex::encode(rand::random::<[u8; 32]>());
-        tracing::info!(round, %session, "starting round");
-        let mut phases = Vec::new();
-
-        let timer = Timer::start("clients");
-        let mut nodes: Vec<NodeReport> = start_all(&http, &args.clients, &session)
-            .await
-            .wrap_err("client phase failed")?;
-        phases.push(timer.finish());
-
-        // every client is honest here, so all of them make the canonical set
-        let timer = Timer::start("canonical");
-        let canonical: Vec<u32> = (0..setup.clients as u32).collect();
-        let url = format!("{}/{session}/canonical", args.bulletin);
-        let resp = http
-            .post(&url)
-            .header("content-type", "application/json")
-            .body(serde_json::to_vec(&canonical).wrap_err("failed to encode canonical set")?)
-            .send()
-            .await
-            .wrap_err_with(|| format!("failed to send request to {url}"))?;
-        ensure!(
-            resp.status().is_success(),
-            "{url} answered {}",
-            resp.status()
-        );
-        phases.push(timer.finish());
-
-        let timer = Timer::start("servers");
-        let servers: Vec<NodeReport> = start_all(&http, &args.servers, &session)
-            .await
-            .wrap_err("server phase failed")?;
-        phases.push(timer.finish());
-        nodes.extend(servers);
-
-        let timer = Timer::start("recipient");
-        let recipient: RecipientReport =
-            http::post_for_json(&http, format!("{}/round/{session}", args.recipient))
-                .await
-                .wrap_err("recipient phase failed")?;
-        phases.push(timer.finish());
-
-        if recipient.messages != expected {
-            bail!(
-                "round {round} recovered {:?}, expected {:?}",
-                recipient.messages,
-                expected
-            );
-        }
-        nodes.push(recipient.report);
-
-        let bulletin = http::get_bytes(&http, format!("{}/{session}/report", args.bulletin))
-            .await
-            .wrap_err("failed to fetch bulletin report")?;
-        nodes.push(serde_json::from_slice(&bulletin).wrap_err("bulletin report is not json")?);
-
-        let report = RoundReport {
-            label: args.label.clone(),
-            round,
-            session,
-            setup: setup.clone(),
-            phases,
-            nodes,
-        };
+        let report = tokio::time::timeout(
+            round_timeout,
+            run_round(&http, setup, args, round, &expected),
+        )
+        .await
+        .map_err(|_| {
+            eyre!(
+                "round {round} took longer than {} s",
+                args.round_timeout_secs
+            )
+        })??;
         println!(
             "{}",
             serde_json::to_string(&report).wrap_err("failed to encode report")?
@@ -128,6 +85,81 @@ pub(crate) async fn run(setup: &Setup, args: &Args) -> eyre::Result<Vec<RoundRep
         reports.push(report);
     }
     Ok(reports)
+}
+
+/// One round, phase by phase. Fails if the recipient recovers anything other
+/// than `expected`.
+async fn run_round(
+    http: &reqwest::Client,
+    setup: &Setup,
+    args: &Args,
+    round: usize,
+    expected: &[String],
+) -> eyre::Result<RoundReport> {
+    let session = hex::encode(rand::random::<[u8; 32]>());
+    tracing::info!(round, %session, "starting round");
+    let mut phases = Vec::new();
+
+    let timer = Timer::start("clients");
+    let mut nodes: Vec<NodeReport> = start_all(http, &args.clients, &session)
+        .await
+        .wrap_err("client phase failed")?;
+    phases.push(timer.finish());
+
+    // every client is honest here, so all of them make the canonical set
+    let timer = Timer::start("canonical");
+    let canonical: Vec<u32> = (0..setup.clients as u32).collect();
+    let url = format!("{}/{session}/canonical", args.bulletin);
+    let resp = http
+        .post(&url)
+        .header("content-type", "application/json")
+        .body(serde_json::to_vec(&canonical).wrap_err("failed to encode canonical set")?)
+        .send()
+        .await
+        .wrap_err_with(|| format!("failed to send request to {url}"))?;
+    ensure!(
+        resp.status().is_success(),
+        "{url} answered {}",
+        resp.status()
+    );
+    phases.push(timer.finish());
+
+    let timer = Timer::start("servers");
+    let servers: Vec<NodeReport> = start_all(http, &args.servers, &session)
+        .await
+        .wrap_err("server phase failed")?;
+    phases.push(timer.finish());
+    nodes.extend(servers);
+
+    let timer = Timer::start("recipient");
+    let recipient: RecipientReport =
+        http::post_for_json(http, format!("{}/round/{session}", args.recipient))
+            .await
+            .wrap_err("recipient phase failed")?;
+    phases.push(timer.finish());
+
+    if recipient.messages != expected {
+        bail!(
+            "round {round} recovered {:?}, expected {:?}",
+            recipient.messages,
+            expected
+        );
+    }
+    nodes.push(recipient.report);
+
+    let bulletin = http::get_bytes(http, format!("{}/{session}/report", args.bulletin))
+        .await
+        .wrap_err("failed to fetch bulletin report")?;
+    nodes.push(serde_json::from_slice(&bulletin).wrap_err("bulletin report is not json")?);
+
+    Ok(RoundReport {
+        label: args.label.clone(),
+        round,
+        session,
+        setup: setup.clone(),
+        phases,
+        nodes,
+    })
 }
 
 async fn wait_ready(http: &reqwest::Client, args: &Args) -> eyre::Result<()> {
