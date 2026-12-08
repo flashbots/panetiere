@@ -152,6 +152,9 @@ impl<'a> Server<'a> {
         client: ClientId,
         post: &ServerInput<B>,
     ) -> Result<(Opening, Commitment), PostFault> {
+        // the commitment first: parsing it costs less than unsealing
+        let commitment = Commitment::from_bytes(post.commitment.as_ref())
+            .ok_or(PostFault::MalformedCommitment)?;
         let opening = unseal(
             self.key,
             sid,
@@ -159,8 +162,6 @@ impl<'a> Server<'a> {
             self.server_id,
             post.sealed_opening.as_ref(),
         )?;
-        let commitment = Commitment::from_bytes(post.commitment.as_ref())
-            .ok_or(PostFault::MalformedCommitment)?;
         Ok((opening, commitment))
     }
 }
