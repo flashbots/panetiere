@@ -34,12 +34,9 @@
 //! Tip: keep ITERS low under callgrind (it adds ~50× overhead). For perf
 //! sampling, push ITERS to 100+ to dilute startup noise.
 
-use std::collections::HashMap;
-
-use panetiere::bulletin::ServerBulletinEntry;
 use panetiere::pke;
 use panetiere::protocol::client::Client;
-use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, Recovered, SetPolicy};
+use panetiere::protocol::recipient::{Recipient, RecipientInput, RecipientOutput};
 use panetiere::protocol::server::{Server, ServerInput};
 use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::Rng;
@@ -135,7 +132,7 @@ impl Cell {
         sid: &SessionId,
         posts: &[(ClientId, Vec<u8>, Vec<u8>)],
         sealed_per_server: &[Vec<Vec<u8>>],
-    ) -> Vec<ServerBulletinEntry> {
+    ) -> Vec<Option<Vec<u8>>> {
         sealed_per_server
             .par_iter()
             .enumerate()
@@ -151,32 +148,32 @@ impl Cell {
                         })
                     })
                     .collect();
-                let bytes = Server::new(&self.pp, server_id, &self.server_keys[idx])
+                let entry = Server::new(&self.pp, server_id, &self.server_keys[idx])
                     .run(sid, &inputs)
                     .expect("every post should be valid");
-                ServerBulletinEntry::try_from_bytes(&bytes).expect("the entry should parse")
+                Some(entry)
             })
             .collect()
     }
 
     fn recipient_phase(
         &self,
+        sid: &SessionId,
         posts: &[(ClientId, Vec<u8>, Vec<u8>)],
-        outputs: &[ServerBulletinEntry],
-    ) -> Recovered {
-        let n = self.client_ids.len();
-        let policy = SetPolicy::anchored(&self.client_ids, n, n);
-        let by_client: HashMap<ClientId, (&[u8], &[u8])> = posts
+        entries: &[Option<Vec<u8>>],
+    ) -> RecipientOutput {
+        let posts: Vec<_> = posts
             .iter()
-            .map(|(cid, ciphertext, commitment)| (*cid, (&ciphertext[..], &commitment[..])))
+            .map(|(_, ciphertext, commitment)| {
+                Some(RecipientInput {
+                    ciphertext,
+                    commitment,
+                })
+            })
             .collect();
-        recover_unverified_direct_from_bytes(
-            &self.pp,
-            &policy,
-            |cid| by_client.get(&cid).copied(),
-            outputs,
-        )
-        .expect("an honest round should recover")
+        Recipient::new(&self.pp)
+            .run(sid, &posts, entries)
+            .expect("an honest round should decode")
     }
 }
 
@@ -237,7 +234,7 @@ fn main() {
                 let sid = session(iter);
                 let clients = cell.client_phase(&mut rng, &sid);
                 let outputs = cell.server_phase(&sid, &clients.posts, &clients.sealed_per_server);
-                let _recovered = cell.recipient_phase(&clients.posts, &outputs);
+                let _output = cell.recipient_phase(&sid, &clients.posts, &outputs);
                 if iter == 0 {
                     eprintln!("profile: first iteration completed");
                 }
@@ -269,7 +266,7 @@ fn main() {
             let outputs = cell.server_phase(&sid, &clients.posts, &clients.sealed_per_server);
             eprintln!("profile: recipient inputs ready");
             for iter in 0..iters {
-                let _recovered = cell.recipient_phase(&clients.posts, &outputs);
+                let _output = cell.recipient_phase(&sid, &clients.posts, &outputs);
                 if iter == 0 {
                     eprintln!("profile: first iteration completed");
                 }

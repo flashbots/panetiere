@@ -1,569 +1,278 @@
-//! The recipient over a real round: anchor admission, culprit exclusion and the
-//! rejection reasons it reports.
+//! The recipient over a real round: faulty and missing entries, faulty posts,
+//! and the shape of its inputs.
 
-use super::server_entries;
-use crate::bulletin::{ClientBulletinEntry, ServerBulletinEntry};
-use crate::pke;
-use crate::protocol::client::client_round_from_plaintext;
+use super::Round;
+use crate::cs::Opening;
 use crate::protocol::recipient::{
-    recover_unverified_direct, recover_unverified_direct_from_bytes, recover_unverified_once,
-    RecipientError, Recovered, RejectReason, SetPolicy,
+    BadServerEntry, EntryFault, Recipient, RecipientError, RecipientInput,
 };
-use crate::protocol::verify::{aggregate_and_decrypt_unverified, VerifyError};
-use crate::protocol::{setup_one_poly, ClientId, ProtocolParams, ServerId, SessionId};
-use crate::{KahePoly, N};
-use rand::{Rng, SeedableRng};
+use crate::protocol::{ClientId, DecodeError, PostFault, ServerId, SessionId};
+use crate::KahePoly;
+use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
 const SESSION: SessionId = SessionId([0x71; 32]);
-/// Above every set size the tests build, so `max_clients` never binds unless a
-/// test sets it deliberately.
-const NO_CAP: usize = 1024;
 
-fn rand_message_poly<R: Rng>(rng: &mut R, t: u64) -> KahePoly {
-    let half = t as i64 / 2;
-    let mut coeffs = [0i64; N];
-    for c in coeffs.iter_mut() {
-        *c = rng.gen_range(0..t) as i64 - half;
-    }
-    KahePoly::from_coeffs(coeffs)
-}
+/// A post as the recipient takes it, owned.
+type Post = RecipientInput<Vec<u8>>;
 
-struct Round {
-    pp: ProtocolParams,
-    canonical: Vec<ClientId>,
-    publics: Vec<(ClientId, ClientBulletinEntry)>,
-    outputs: Vec<ServerBulletinEntry>,
-}
-
-impl Round {
-    /// Every client's ciphertext and commitment as wire bytes, indexed by
-    /// client id.
-    fn post_bytes(&self) -> Vec<Option<(Vec<u8>, Vec<u8>)>> {
-        let mut out = vec![None; self.canonical.len()];
-        for (cid, e) in &self.publics {
-            out[cid.0 as usize] = Some(e.to_parts());
-        }
-        out
-    }
-
-    fn lookup(&self) -> impl Fn(ClientId) -> Option<ClientBulletinEntry> + '_ {
-        |cid| {
-            self.publics
-                .iter()
-                .find(|(c, _)| *c == cid)
-                .map(|(_, e)| e.clone())
-        }
-    }
-}
-
-/// One honest round: `n_servers` servers all sharing over the same client set.
-fn round(seed: u8, n_servers: usize, n_clients: usize) -> Round {
+/// One honest round of `n_clients` random plaintexts, and their sum mod `t`.
+fn round(seed: u8, n_servers: usize, n_clients: usize) -> (Round, Vec<KahePoly>) {
     let mut rng = ChaCha20Rng::from_seed([seed; 32]);
-    let pp = setup_one_poly(&mut rng, n_servers);
-    let server_ids: Vec<ServerId> = (0..n_servers as u32).map(ServerId).collect();
-    let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
-        .map(|_| pke::PrivateKey::generate(&mut rng))
-        .collect();
-    let servers: Vec<(ServerId, pke::PublicKey)> = server_ids
-        .iter()
-        .map(|&sid| (sid, server_keys[sid.0 as usize].public()))
-        .collect();
-    let client_ids: Vec<ClientId> = (0..n_clients as u32).map(ClientId).collect();
+    Round::of_random_plaintexts(&mut rng, n_servers, n_clients, SESSION)
+}
 
-    let mut publics = Vec::new();
-    let mut sealed = Vec::new();
-    for &cid in &client_ids {
-        let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-        let (post, sealed_openings) =
-            client_round_from_plaintext(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
-        publics.push((cid, post));
-        sealed.push(sealed_openings);
-    }
-    let canonical = client_ids;
-    let outputs = server_entries(&pp, &server_keys, &SESSION, &publics, &sealed);
-    Round {
-        pp,
-        canonical,
-        publics,
-        outputs,
+fn bad(server: u32, reason: EntryFault) -> BadServerEntry {
+    BadServerEntry {
+        server: ServerId(server),
+        reason,
     }
 }
 
+/// Entries that don't open the summed commitments are left out and
+/// reported, and the others still reach the threshold.
 #[test]
-fn recover_once_matches_aggregate_and_decrypt() {
-    let r = round(1, 4, 6);
-    let want =
-        aggregate_and_decrypt_unverified(&r.pp, &r.canonical, &r.publics, &r.outputs).unwrap();
-    let got = recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).unwrap();
-    assert_eq!(got, want);
-}
-
-/// The paper-faithful entry point names the faulty server and stops; it does not
-/// retry without it.
-#[test]
-fn recover_once_names_the_faulty_server() {
-    let mut r = round(2, 5, 4);
-    r.outputs[1].agg_open.r_mut().swap(0, 1);
-    assert_eq!(
-        recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs),
-        Err(VerifyError::InvalidServerOpening(1))
-    );
-}
-
-/// Recover through both direct entry points, from the parsed posts and from
-/// their bytes, and check that they agree.
-fn recover_direct<L>(
-    r: &Round,
-    policy: &SetPolicy,
-    posts: L,
-    outputs: &[ServerBulletinEntry],
-) -> Result<Recovered, RecipientError>
-where
-    L: Fn(ClientId) -> Option<ClientBulletinEntry> + Sync,
-{
-    let parsed = recover_unverified_direct(&r.pp, policy, &posts, outputs);
-    let bytes = recover_unverified_direct_from_bytes(
-        &r.pp,
-        policy,
-        |cid: ClientId| posts(cid).map(|e| e.to_parts()),
-        outputs,
-    );
-    match (&parsed, &bytes) {
-        (Ok(a), Ok(b)) => {
-            assert_eq!(a.canonical, b.canonical);
-            assert_eq!(a.plaintext, b.plaintext);
-            assert_eq!(a.culprits, b.culprits);
-        }
-        (Err(a), Err(b)) => assert_eq!(a, b),
-        _ => panic!("the entry points disagree: {parsed:?} and {bytes:?}"),
-    }
-    bytes
-}
-
-/// The wrapper drops exactly the corrupted servers and reports them, because
-/// t-of-n decryption does not need them.
-#[test]
-fn recover_direct_excludes_culprits() {
-    let mut r = round(3, 5, 4);
+fn invalid_entries_are_left_out_and_reported() {
+    let (r, want) = round(3, 5, 4);
     assert_eq!(r.pp.shamir.t, 3);
+    let mut entries = r.entries();
     for i in [1usize, 3] {
-        r.outputs[i].agg_open.r_mut().swap(0, 1);
+        let entry = entries[i].take().unwrap();
+        // within the aggregate bounds, but not an opening of the sum
+        entries[i] = Some(r.tamper_entry(&entry, |opening| opening.r_mut().swap(0, 1)));
     }
-    let honest = recover_unverified_once(&r.pp, &r.canonical, &r.publics, &{
-        let mut v = r.outputs.clone();
-        v.retain(|sp| sp.server_id.0 != 1 && sp.server_id.0 != 3);
-        v
-    })
-    .unwrap();
-
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
-    let got = recover_direct(&r, &policy, r.lookup(), &r.outputs).unwrap();
-    assert_eq!(got.plaintext, honest);
-    let mut culprits: Vec<u32> = got.culprits.iter().map(|s| s.0).collect();
-    culprits.sort();
-    assert_eq!(culprits, vec![1, 3]);
-    assert_eq!(got.canonical, r.canonical);
-}
-
-#[test]
-fn recover_direct_reports_exhausted_shares() {
-    let mut r = round(4, 4, 4);
-    // t = 3 of 4, so two bad shares leave too few.
-    assert_eq!(r.pp.shamir.t, 3);
-    for i in [0usize, 2] {
-        r.outputs[i].agg_open.r_mut().swap(0, 1);
-    }
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
-    match recover_direct(&r, &policy, r.lookup(), &r.outputs) {
-        Err(RecipientError::Rejected(reason)) => assert!(
-            matches!(reason, RejectReason::ExhaustedShares { need: 3, .. }),
-            "got {reason:?}"
-        ),
-        other => panic!("expected Rejected, got {other:?}"),
-    }
-}
-
-#[test]
-fn below_share_threshold_is_its_own_error() {
-    let r = round(5, 5, 4);
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
-    match recover_direct(&r, &policy, r.lookup(), &r.outputs[..2]) {
-        Err(e) => assert_eq!(e, RecipientError::BelowShareThreshold { have: 2, need: 3 }),
-        Ok(other) => panic!("expected BelowShareThreshold, got {other:?}"),
-    }
-}
-
-/// Regression for the three-way canonical-bound disagreement: one number, and an
-/// oversized announced set is refused rather than half-served.
-#[test]
-fn max_clients_rejects_an_oversized_anchor() {
-    let r = round(6, 4, 6);
-    let policy = SetPolicy::anchored(&r.canonical, 0, 4);
+    let decrypted = r
+        .run_to_plaintext(&entries)
+        .expect("three valid entries should be enough");
+    assert_eq!(decrypted.plaintext, want);
     assert_eq!(
-        recover_direct(&r, &policy, r.lookup(), &r.outputs).unwrap_err(),
-        RecipientError::Rejected(RejectReason::AboveMaxClients { got: 6, max: 4 })
+        decrypted.bad_entries,
+        vec![
+            bad(1, EntryFault::InvalidOpening),
+            bad(3, EntryFault::InvalidOpening)
+        ]
     );
 }
 
+/// An entry that doesn't parse, a valid entry in another server's slot, an
+/// entry that claims another server, and an entry at another position of
+/// the tree, are faults of the server in that slot.
 #[test]
-fn missing_client_public_is_rejected() {
-    let mut r = round(7, 4, 5);
-    r.publics.remove(2);
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
+fn malformed_or_misplaced_entries_are_faults() {
+    let (r, want) = round(4, 5, 4);
+    let mut entries = r.entries();
+    let entry = entries[0].clone().unwrap();
+    entries[0] = Some(entry[..entry.len() - 1].to_vec());
+    entries[2] = Some(entry);
+    let decrypted = r
+        .run_to_plaintext(&entries)
+        .expect("three valid entries should be enough");
+    assert_eq!(decrypted.plaintext, want);
     assert_eq!(
-        recover_direct(&r, &policy, r.lookup(), &r.outputs).unwrap_err(),
-        RecipientError::Rejected(RejectReason::MissingClientPost(ClientId(2)))
+        decrypted.bad_entries,
+        vec![
+            bad(0, EntryFault::MalformedOpening),
+            bad(2, EntryFault::InvalidOpening)
+        ]
     );
+
+    let honest = r.entries();
+    let tampered = |from: usize, change: &dyn Fn(&mut Opening)| {
+        r.tamper_entry(honest[from].as_ref().unwrap(), change)
+    };
+    for (slot, entry) in [
+        // claims another server
+        (3, tampered(3, &|opening| opening.server_index += 1)),
+        // another position of the tree
+        (4, tampered(4, &|opening| opening.path_index -= 1)),
+        // server 0's entry, claiming server 1: it still opens the sum at
+        // server 0's position
+        (1, tampered(0, &|opening| opening.server_index = 1)),
+    ] {
+        let mut entries = honest.clone();
+        entries[slot] = Some(entry);
+        let decrypted = r
+            .run_to_plaintext(&entries)
+            .expect("four valid entries should be enough");
+        assert_eq!(decrypted.plaintext, want);
+        assert_eq!(
+            decrypted.bad_entries,
+            vec![bad(slot as u32, EntryFault::InvalidOpening)]
+        );
+    }
 }
 
-/// Servers that shared over a different set than the anchor do not count towards
-/// the threshold, however many of them there are.
+/// A missing entry is not a fault: an honest server publishes nothing for a
+/// round with a faulty post.
 #[test]
-fn servers_disagreeing_with_the_anchor_do_not_count() {
-    let r = round(9, 5, 5);
-    assert_eq!(r.pp.shamir.t, 3);
-    let subset: Vec<ClientId> = r.canonical[..4].to_vec();
+fn missing_entries_are_not_faults() {
+    let (r, want) = round(5, 5, 4);
+    let mut entries = r.entries();
+    entries[1] = None;
+    entries.truncate(4);
+    let decrypted = r.run_to_plaintext(&entries).unwrap();
+    assert_eq!(decrypted.plaintext, want);
+    assert!(decrypted.bad_entries.is_empty());
+}
 
-    // Only servers 0,1 keep the anchored set; 2,3,4 claim the subset.
-    let mut outputs = r.outputs.clone();
-    for sp in outputs.iter_mut().filter(|sp| sp.server_id.0 >= 2) {
-        sp.clients = subset.clone();
-    }
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
+/// Fewer valid entries than the threshold, whether the others are missing
+/// or faulty, fail the round, and the faulty ones are reported.
+#[test]
+fn fewer_valid_entries_than_the_threshold_fail() {
+    let (r, _) = round(6, 4, 4);
+    assert_eq!(r.pp.shamir.t, 3);
+    let mut entries = r.entries();
+    entries[0] = None;
+    let entry = entries[2].take().unwrap();
+    entries[2] = Some(r.tamper_entry(&entry, |opening| opening.r_mut().swap(0, 1)));
     assert_eq!(
-        recover_direct(&r, &policy, r.lookup(), &outputs).unwrap_err(),
-        RecipientError::Rejected(RejectReason::TooFewAgreeingServers {
-            agreeing: 2,
-            need: 3
+        r.run_to_plaintext(&entries).err(),
+        Some(RecipientError::NotEnoughServers {
+            valid: 2,
+            need: 3,
+            bad_entries: vec![bad(2, EntryFault::InvalidOpening)],
+        })
+    );
+    assert_eq!(
+        r.run_to_plaintext(&[]).err(),
+        Some(RecipientError::NotEnoughServers {
+            valid: 0,
+            need: 3,
+            bad_entries: Vec::new(),
         })
     );
 }
 
+/// The servers and the recipient have to agree on the complete posts. If
+/// the recipient counts a post the servers didn't, or the other way round,
+/// no entry opens its sum.
 #[test]
-fn anonymity_floor_rejects_a_small_set() {
-    let mut r = round(10, 4, 4);
-    r.pp.min_clients = 5;
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
+fn recipient_and_servers_on_other_posts_fail() {
+    let mut rng = ChaCha20Rng::from_seed([11; 32]);
+    let (mut r, _) = Round::of_random_plaintexts(&mut rng, 4, 3, SESSION);
+    let every_entry_bad = || {
+        Some(RecipientError::NotEnoughServers {
+            valid: 0,
+            need: 3,
+            bad_entries: (0..4).map(|i| bad(i, EntryFault::InvalidOpening)).collect(),
+        })
+    };
+    let entries = r.entries();
+
+    // the recipient leaves out a post the servers summed
+    let mut posts = r.recipient_posts();
+    posts[1] = None;
     assert_eq!(
-        recover_direct(&r, &policy, r.lookup(), &r.outputs).unwrap_err(),
-        RecipientError::Rejected(RejectReason::BelowAnonymityFloor { got: 4, min: 5 })
+        Recipient::new(&r.pp)
+            .run_to_plaintext(&posts, &entries)
+            .err(),
+        every_entry_bad()
     );
+
+    // the recipient sums a post the servers didn't see
+    let t = r.pp.kahe.t_modulus;
+    let m = super::rand_message_poly(&mut rng, t);
+    r.post_plaintext(&mut rng, &[m]);
+    assert_eq!(r.run_to_plaintext(&entries).err(), every_entry_bad());
 }
 
+/// A post whose ciphertext or commitment doesn't parse is its client's
+/// fault. With several, one of them is named.
 #[test]
-fn duplicate_canonical_is_rejected() {
-    let r = round(11, 4, 4);
-    let mut canonical = r.canonical.clone();
-    canonical.push(canonical[0]);
-    let mut outputs = r.outputs.clone();
-    for sp in &mut outputs {
-        sp.clients = canonical.clone();
-    }
+fn malformed_post_names_its_client() {
+    let (r, _) = round(7, 4, 5);
+    let entries = r.entries();
+    let run_with = |change: &dyn Fn(&mut [Post])| {
+        let mut posts = r.posts.clone();
+        change(&mut posts);
+        let inputs: Vec<_> = posts.into_iter().map(Some).collect();
+        Recipient::new(&r.pp)
+            .run_to_plaintext(&inputs, &entries)
+            .err()
+    };
+    let fault = |client: u32, reason| {
+        Some(RecipientError::BadClientPost {
+            client: ClientId(client),
+            reason,
+        })
+    };
     assert_eq!(
-        recover_unverified_once(&r.pp, &canonical, &r.publics, &outputs),
-        Err(VerifyError::DuplicateClient(canonical[0]))
+        run_with(&|posts| {
+            posts[1].commitment.pop();
+        }),
+        fault(1, PostFault::MalformedCommitment)
     );
-}
-
-#[test]
-fn roster_duplicates_are_excluded_and_order_is_normalized() {
-    let r = round(12, 4, 4);
-    assert_eq!(r.pp.shamir.t, 3);
-    let want = recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).unwrap();
-    let mut anchor = r.canonical.clone();
-    anchor.reverse();
-    let policy = SetPolicy::anchored(&anchor, 0, NO_CAP);
-
-    for bad in 0..r.outputs.len() {
-        let mut outputs = r.outputs.clone();
-        outputs[bad].clients.push(r.canonical[0]);
-        outputs[(bad + 1) % r.outputs.len()].clients.reverse();
-        let direct = recover_direct(&r, &policy, r.lookup(), &outputs).unwrap();
-        assert_eq!(direct.plaintext, want);
-        assert_eq!(direct.canonical, r.canonical);
-    }
-
-    let mut outputs = r.outputs.clone();
-    for sp in &mut outputs[..2] {
-        sp.clients.push(r.canonical[0]);
-    }
-    let expected = RecipientError::Rejected(RejectReason::TooFewAgreeingServers {
-        agreeing: 2,
-        need: 3,
+    assert_eq!(
+        run_with(&|posts| {
+            posts[3].ciphertext.pop();
+        }),
+        fault(3, PostFault::MalformedCiphertext)
+    );
+    let named = run_with(&|posts| {
+        posts[1].commitment.pop();
+        posts[3].ciphertext.pop();
     });
-    assert_eq!(
-        recover_direct(&r, &policy, r.lookup(), &outputs).unwrap_err(),
-        expected
+    assert!(
+        [
+            fault(1, PostFault::MalformedCommitment),
+            fault(3, PostFault::MalformedCiphertext),
+        ]
+        .contains(&named),
+        "{named:?}"
     );
 }
 
+/// More slots than the parameters support are an error.
 #[test]
-fn protocol_capacity_cannot_be_raised_by_policy() {
-    use crate::protocol::verify::decrypt_unverified_sum;
-
-    let mut r = round(13, 4, 4);
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
-    r.pp.max_clients = 4;
-    let want = recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).unwrap();
+fn more_slots_than_the_parameters_support_are_errors() {
+    let (r, _) = round(8, 4, 1);
+    let recipient = Recipient::new(&r.pp);
+    let max = r.pp.max_clients();
+    let posts = vec![None::<RecipientInput<&[u8]>>; max + 1];
     assert_eq!(
-        recover_direct(&r, &policy, r.lookup(), &r.outputs)
-            .unwrap()
-            .plaintext,
-        want
+        recipient.run_to_plaintext(&posts, &r.entries()).err(),
+        Some(RecipientError::TooManyClients { got: max + 1, max })
     );
-
-    r.pp.max_clients = 3;
-    let expected = RecipientError::Rejected(RejectReason::AboveMaxClients { got: 4, max: 3 });
+    let mut entries = r.entries();
+    entries.push(None);
     assert_eq!(
-        recover_direct(&r, &policy, r.lookup(), &r.outputs).unwrap_err(),
-        expected
-    );
-    let expected = Err(VerifyError::TooManyClients { got: 4, max: 3 });
-    assert_eq!(
-        recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs),
-        expected
-    );
-    assert_eq!(
-        decrypt_unverified_sum(
-            &r.pp,
-            &r.publics[0].1.ctxt,
-            &r.publics[0].1.comm,
-            &r.outputs
-        ),
-        expected
+        r.run_to_plaintext(&entries).err(),
+        Some(RecipientError::TooManyServers { got: 5, max: 4 })
     );
 }
 
-/// Each client ciphertext has exactly `μ` ring elements. With several
-/// misbehaving clients, the first in the set's order is named, whatever the
-/// kind of fault.
+/// A round without a complete post decodes to no messages.
 #[test]
-fn the_first_misbehaving_client_is_named() {
-    let r = round(33, 4, 5);
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
-    let longer = |cid: u32| {
-        let (_, e) = &r.publics[cid as usize];
-        ClientBulletinEntry {
-            ctxt: [e.ctxt.clone(), e.ctxt.clone()].concat(),
-            comm: e.comm.clone(),
-        }
-    };
-    let direct = |missing: &[u32], long: &[u32]| {
-        let lookup = |cid: ClientId| {
-            if missing.contains(&cid.0) {
-                None
-            } else if long.contains(&cid.0) {
-                Some(longer(cid.0))
-            } else {
-                r.lookup()(cid)
-            }
-        };
-        match recover_direct(&r, &policy, lookup, &r.outputs) {
-            Err(RecipientError::Rejected(reason)) => reason,
-            other => panic!("expected Rejected, got {other:?}"),
-        }
-    };
-    assert_eq!(
-        direct(&[3, 1], &[]),
-        RejectReason::MissingClientPost(ClientId(1))
-    );
-    assert_eq!(
-        direct(&[], &[4, 2]),
-        RejectReason::WrongCiphertextLength(ClientId(2))
-    );
-    assert_eq!(
-        direct(&[3], &[1]),
-        RejectReason::WrongCiphertextLength(ClientId(1))
-    );
-    assert_eq!(
-        direct(&[1], &[3]),
-        RejectReason::MissingClientPost(ClientId(1))
-    );
-
-    let mut publics = r.publics.clone();
-    publics[2].1 = longer(2);
-    assert_eq!(
-        recover_unverified_once(&r.pp, &r.canonical, &publics, &r.outputs),
-        Err(VerifyError::WrongCiphertextLength(ClientId(2)))
-    );
+fn empty_round_has_no_messages() {
+    let (r, _) = round(9, 4, 0);
+    let posts = vec![None::<RecipientInput<&[u8]>>; 3];
+    let output = Recipient::new(&r.pp)
+        .run(&SESSION, &posts, &r.entries())
+        .expect("an empty round should decode");
+    assert!(output.messages().is_empty());
+    assert!(output.bad_entries().is_empty());
 }
 
-fn from_bytes(
-    r: &Round,
-    posts: &[Option<(Vec<u8>, Vec<u8>)>],
-) -> Result<Recovered, RecipientError> {
-    let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
-    recover_unverified_direct_from_bytes(
-        &r.pp,
-        &policy,
-        |cid: ClientId| {
-            let (ciphertext, commitment) = posts.get(cid.0 as usize)?.as_ref()?;
-            Some((ciphertext.as_slice(), commitment.as_slice()))
-        },
-        &r.outputs,
-    )
-}
-
-/// From the posts' bytes, the first misbehaving client in the set's
-/// order is named, whatever the kind of fault.
+/// A post whose plaintext holds two messages makes the round hold more
+/// messages than complete posts, which the recipient rejects.
 #[test]
-fn from_bytes_names_the_first_misbehaving_client() {
-    let r = round(35, 4, 6);
-    let reject = |posts: &[Option<(Vec<u8>, Vec<u8>)>]| match from_bytes(&r, posts) {
-        Err(RecipientError::Rejected(reason)) => reason,
-        other => panic!("expected Rejected, got {other:?}"),
-    };
-    let (_, e) = &r.publics[0];
-    let longer = ClientBulletinEntry {
-        ctxt: [e.ctxt.clone(), e.ctxt.clone()].concat(),
-        comm: e.comm.clone(),
+fn more_messages_than_posts_are_rejected() {
+    let mut rng = ChaCha20Rng::from_seed([10; 32]);
+    let mut r = Round::one_poly(&mut rng, 4, SESSION);
+    let mut plaintext = r.pp.encode_message(&mut rng, &SESSION, Some(&[1])).unwrap();
+    let second = r.pp.encode_message(&mut rng, &SESSION, Some(&[2])).unwrap();
+    for (p, q) in plaintext.iter_mut().zip(second) {
+        *p += q;
     }
-    .to_parts();
-    let with = |faults: &[(usize, &str)]| {
-        let mut posts = r.post_bytes();
-        for &(i, kind) in faults {
-            match kind {
-                "missing" => posts[i] = None,
-                "malformed" => {
-                    posts[i].as_mut().unwrap().1.pop();
-                }
-                _ => posts[i] = Some(longer.clone()),
-            }
-        }
-        reject(&posts)
-    };
-    use RejectReason::*;
+    r.post_plaintext(&mut rng, &plaintext);
+    r.post_message(&mut rng, Some(&[3]));
     assert_eq!(
-        with(&[(4, "missing"), (2, "missing")]),
-        MissingClientPost(ClientId(2))
-    );
-    assert_eq!(
-        with(&[(5, "malformed"), (1, "malformed")]),
-        MalformedClientPost(ClientId(1))
-    );
-    assert_eq!(with(&[(3, "long")]), WrongCiphertextLength(ClientId(3)));
-    assert_eq!(
-        with(&[(4, "missing"), (2, "malformed"), (3, "long")]),
-        MalformedClientPost(ClientId(2))
-    );
-    assert_eq!(
-        with(&[(1, "long"), (0, "missing"), (5, "malformed")]),
-        MissingClientPost(ClientId(0))
-    );
-}
-
-/// A fold keeps its first fault when valid posts come after it. On one
-/// thread, each fold sees several clients in order, so the malformed post of
-/// client 1 is followed by client 2's valid one in the same fold.
-#[test]
-fn a_fault_is_kept_past_later_valid_posts() {
-    let r = round(36, 4, 6);
-    let mut posts = r.post_bytes();
-    posts[1].as_mut().unwrap().1.pop();
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(1)
-        .build()
-        .unwrap();
-    match pool.install(|| from_bytes(&r, &posts)) {
-        Err(RecipientError::Rejected(reason)) => {
-            assert_eq!(reason, RejectReason::MalformedClientPost(ClientId(1)))
-        }
-        other => panic!("expected Rejected, got {other:?}"),
-    }
-}
-
-// a server that reports twice, or under an id outside the roster, voids the
-// attempt instead of counting towards the threshold
-#[test]
-fn duplicate_or_unknown_server_is_rejected() {
-    let r = round(14, 5, 4);
-    assert!(recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).is_ok());
-    let mut twice = r.outputs.clone();
-    twice[1] = twice[0].clone();
-    assert_eq!(
-        recover_unverified_once(&r.pp, &r.canonical, &r.publics, &twice),
-        Err(VerifyError::BadServerCoverage)
-    );
-    let mut unknown = r.outputs.clone();
-    // the first id outside the roster `0..n_servers`
-    unknown[1].server_id = ServerId(r.pp.n_servers() as u32);
-    assert_eq!(
-        recover_unverified_once(&r.pp, &r.canonical, &r.publics, &unknown),
-        Err(VerifyError::BadServerCoverage)
-    );
-}
-
-// the same roster checks on the already-summed path
-#[test]
-fn summed_recovery_checks_servers() {
-    use crate::protocol::verify::decrypt_unverified_sum;
-
-    // one client, so its own post is the sum
-    let r = round(15, 5, 1);
-    let entry = &r.publics[0].1;
-    let want = recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).unwrap();
-    assert_eq!(
-        decrypt_unverified_sum(&r.pp, &entry.ctxt, &entry.comm, &r.outputs),
-        Ok(want)
-    );
-
-    let mut twice = r.outputs.clone();
-    twice[1] = twice[0].clone();
-    assert_eq!(
-        decrypt_unverified_sum(&r.pp, &entry.ctxt, &entry.comm, &twice),
-        Err(VerifyError::BadServerCoverage)
-    );
-    let mut unknown = r.outputs.clone();
-    // the first id outside the roster `0..n_servers`
-    unknown[1].server_id = ServerId(r.pp.n_servers() as u32);
-    assert_eq!(
-        decrypt_unverified_sum(&r.pp, &entry.ctxt, &entry.comm, &unknown),
-        Err(VerifyError::BadServerCoverage)
-    );
-}
-
-// the summed ciphertext must have exactly μ elements
-#[test]
-fn summed_recovery_checks_ciphertext_length() {
-    use crate::protocol::verify::decrypt_unverified_sum;
-
-    // one client, so its own post is the sum
-    let r = round(18, 5, 1);
-    let entry = &r.publics[0].1;
-    let bad_len = Err(VerifyError::WrongAggregateLength);
-    assert_eq!(
-        decrypt_unverified_sum(&r.pp, &[], &entry.comm, &r.outputs),
-        bad_len
-    );
-    let mut long = entry.ctxt.clone();
-    long.push(entry.ctxt[0]);
-    assert!(long.len() > r.pp.kahe.mu_kahe);
-    assert_eq!(
-        decrypt_unverified_sum(&r.pp, &long, &entry.comm, &r.outputs),
-        bad_len
-    );
-}
-
-// a set exactly at the anonymity floor, served by exactly the threshold of
-// servers, decodes; one server fewer does not
-#[test]
-fn exactly_the_floor_and_the_threshold_are_enough() {
-    let mut r = round(17, 5, 4);
-    let t = r.pp.threshold();
-    let floor = r.canonical.len();
-    r.pp.min_clients = floor;
-    let want = recover_unverified_once(&r.pp, &r.canonical, &r.publics, &r.outputs).unwrap();
-    let policy = SetPolicy::anchored(&r.canonical, floor, NO_CAP);
-
-    let direct = recover_unverified_direct(&r.pp, &policy, r.lookup(), &r.outputs[..t]).unwrap();
-    assert_eq!(direct.plaintext, want);
-    assert!(direct.culprits.is_empty());
-    assert_eq!(
-        recover_unverified_direct(&r.pp, &policy, r.lookup(), &r.outputs[..t - 1]).unwrap_err(),
-        RecipientError::BelowShareThreshold {
-            have: t - 1,
-            need: t
-        }
+        Recipient::new(&r.pp)
+            .run(&SESSION, &r.recipient_posts(), &r.entries())
+            .err(),
+        Some(RecipientError::Decode(DecodeError::TooManyElements {
+            got: 3,
+            max: 2
+        }))
     );
 }

@@ -1,21 +1,23 @@
+//! The server: from the complete posts to its entry as wire bytes.
+
 use rand::{CryptoRng, Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
 
-use crate::bulletin::ServerBulletinEntry;
 use crate::cs::{
-    batch_capacity, batch_weights, Commitment, Cs, HidingMerkleCommitment, Opening, PackedOpening,
+    aggregated_opening_pack_bounds, batch_capacity, batch_weights, Commitment, Cs,
+    HidingMerkleCommitment, Opening, PackedOpening,
 };
 use crate::pke;
 
-use super::{opening_aad, ClientId, ProtocolParams, ServerId, SessionId};
+use super::{opening_aad, ClientId, PostFault, ProtocolParams, ServerId, SessionId};
 
 /// What a server takes from a complete client post: the commitment and the
 /// sealed opening addressed to it, as wire bytes.
 ///
 /// `B` holds the bytes: owned buffers (`Vec<u8>`) or slices of a larger
 /// receive buffer (`&[u8]`).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ServerInput<B> {
     /// The client's commitment to its key shares.
     pub commitment: B,
@@ -23,24 +25,9 @@ pub struct ServerInput<B> {
     pub sealed_opening: B,
 }
 
-/// Why a client's post makes a server's round fail.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PostFault {
-    /// The sealed opening doesn't decrypt under the server's key, the session,
-    /// the client's slot and this server.
-    UndecryptableOpening,
-    /// The sealed opening decrypts, but not to an opening.
-    MalformedOpening,
-    /// The commitment doesn't parse.
-    MalformedCommitment,
-    /// The opening is not a fresh opening of the client's commitment at this
-    /// server's position.
-    InvalidOpening,
-}
-
 /// Why a server's round fails.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ServerRoundError {
+pub enum ServerError {
     /// More client slots than the parameters support.
     TooManyClients {
         /// The number of slots given.
@@ -82,7 +69,10 @@ impl<'a> Server<'a> {
         Self { pp, server_id, key }
     }
 
-    /// The server's round: its entry for the bulletin, as wire bytes.
+    /// The server's round: its entry for the bulletin, as wire bytes. The
+    /// entry is the sum of the openings, the paper's `d_i`. The bulletin slot
+    /// says which server published it; the position inside the entry has to
+    /// match that slot.
     ///
     /// `posts[j]` is client `j`'s post if that post is complete, i.e., its
     /// ciphertext, its commitment and all its sealed openings are on the
@@ -97,22 +87,29 @@ impl<'a> Server<'a> {
     /// generator it seeds from the operating system, so that no client can
     /// know them when it posts.
     ///
+    /// A server runs once per session: `run` keeps no state, so whoever runs
+    /// it has to record which sessions it answered, durably, before
+    /// publishing the entry. Two entries for one session over different sets
+    /// of posts differ by the key shares of the clients in one set but not
+    /// the other, so `t` servers that run twice would reveal those clients'
+    /// keys.
+    ///
     /// # Errors
     ///
-    /// [`ServerRoundError::TooManyClients`] if `posts` has more slots than
-    /// the parameters support, and [`ServerRoundError::BadClientPost`] naming
+    /// [`ServerError::TooManyClients`] if `posts` has more slots than
+    /// the parameters support, and [`ServerError::BadClientPost`] naming
     /// one client whose post has a fault if there is any.
     pub fn run<B>(
         &self,
         sid: &SessionId,
         posts: &[Option<ServerInput<B>>],
-    ) -> Result<Vec<u8>, ServerRoundError>
+    ) -> Result<Vec<u8>, ServerError>
     where
         B: AsRef<[u8]> + Sync,
     {
         let max = self.pp.max_clients;
         if posts.len() > max {
-            return Err(ServerRoundError::TooManyClients {
+            return Err(ServerError::TooManyClients {
                 got: posts.len(),
                 max,
             });
@@ -124,7 +121,7 @@ impl<'a> Server<'a> {
             .map(|(client, post)| {
                 self.parse(sid, client, post)
                     .map(|(opening, commitment)| (client, opening, commitment))
-                    .map_err(|reason| ServerRoundError::BadClientPost { client, reason })
+                    .map_err(|reason| ServerError::BadClientPost { client, reason })
             })
             .collect::<Result<_, _>>()?;
         let mut clients = Vec::with_capacity(parsed.len());
@@ -143,7 +140,9 @@ impl<'a> Server<'a> {
             &openings,
             &commitments,
         )?;
-        Ok(entry.to_bytes(self.pp))
+        let (r_bound, tree_bound) =
+            aggregated_opening_pack_bounds(&self.pp.cs, clients.len() as u32);
+        Ok(entry.pack(r_bound, tree_bound).to_bytes())
     }
 
     fn parse<B: AsRef<[u8]>>(
@@ -198,11 +197,11 @@ pub(crate) fn aggregate<R: CryptoRng + Rng>(
     clients: &[ClientId],
     openings: &[Opening],
     commitments: &[Commitment],
-) -> Result<ServerBulletinEntry, ServerRoundError> {
+) -> Result<Opening, ServerError> {
     debug_assert_eq!(clients.len(), openings.len());
     debug_assert_eq!(clients.len(), commitments.len());
     let cs = &pp.cs;
-    let invalid = |client: ClientId| ServerRoundError::BadClientPost {
+    let invalid = |client: ClientId| ServerError::BadClientPost {
         client,
         reason: PostFault::InvalidOpening,
     };
@@ -251,14 +250,10 @@ pub(crate) fn aggregate<R: CryptoRng + Rng>(
     // Every opening passed the shape and position checks above, so the sum
     // cannot fail. An empty set gives the zero opening, as in the paper, where
     // each server starts from d_i = 0 and publishes it if I is empty.
-    let agg_open = HidingMerkleCommitment::sum_openings(cs, position, &opening_refs)
-        .expect("every opening should have passed the shape and position checks");
-
-    Ok(ServerBulletinEntry {
-        server_id,
-        clients: clients.to_vec(),
-        agg_open,
-    })
+    Ok(
+        HidingMerkleCommitment::sum_openings(cs, position, &opening_refs)
+            .expect("every opening should have passed the shape and position checks"),
+    )
 }
 
 #[cfg(test)]
@@ -300,21 +295,33 @@ mod tests {
         ids: &[ClientId],
         openings: &[Opening],
         commitments: &[Commitment],
-    ) -> Result<ServerBulletinEntry, ServerRoundError> {
+    ) -> Result<Opening, ServerError> {
         aggregate(rng, pp, ServerId(POSITION), ids, openings, commitments)
     }
 
+    /// An entry as `run` packs it, for a sum of `n_clients` openings.
+    fn entry_bytes(pp: &ProtocolParams, n_clients: usize, entry: &Opening) -> Vec<u8> {
+        let (r_bound, tree_bound) = aggregated_opening_pack_bounds(&pp.cs, n_clients as u32);
+        entry.pack(r_bound, tree_bound).to_bytes()
+    }
+
+    /// An entry parsed back from its wire bytes, as the recipient parses it.
+    fn parse_entry(bytes: &[u8]) -> Option<Opening> {
+        Opening::from_packed(&PackedOpening::from_bytes(bytes)?).ok()
+    }
+
     /// The bad opening's client, named as an invalid opening.
-    fn invalid(client: u32) -> Option<ServerRoundError> {
-        Some(ServerRoundError::BadClientPost {
+    fn invalid(client: u32) -> Option<ServerError> {
+        Some(ServerError::BadClientPost {
             client: ClientId(client),
             reason: PostFault::InvalidOpening,
         })
     }
 
-    /// A server's entry survives its wire form: it parses back to the same
-    /// bytes, still verifies against the summed commitments, and has the
-    /// predicted length. Truncated or extended bytes do not parse.
+    /// A server's entry, its aggregated opening, survives its wire form: it
+    /// parses back to the same bytes, still verifies against the summed
+    /// commitments, and has the predicted length. Truncated or extended bytes
+    /// do not parse.
     #[test]
     fn server_entry_round_trips_through_its_wire_form() {
         let mut rng = ChaCha20Rng::from_seed([80u8; 32]);
@@ -322,30 +329,26 @@ mod tests {
         for clients in [1u32, 5] {
             let (ids, openings, commitments) = round(&mut rng, &pp.cs, clients);
             let entry = aggregate_at(&mut rng, &pp, &ids, &openings, &commitments).unwrap();
-            let bytes = entry.to_bytes(&pp);
-            assert_eq!(
-                bytes.len(),
-                8 + 4 * clients as usize + pp.cs.aggregated_server_crypto_len(clients)
-            );
+            let bytes = entry_bytes(&pp, ids.len(), &entry);
+            assert_eq!(bytes.len(), pp.cs.aggregated_server_crypto_len(clients));
 
-            let parsed = ServerBulletinEntry::try_from_bytes(&bytes).expect("entry parses");
-            assert_eq!(parsed.server_id, entry.server_id);
-            assert_eq!(parsed.clients, entry.clients);
-            assert_eq!(parsed.to_bytes(&pp), bytes);
+            let parsed = parse_entry(&bytes).expect("the entry should parse");
+            assert_eq!(entry_bytes(&pp, ids.len(), &parsed), bytes);
             let refs: Vec<&Commitment> = commitments.iter().collect();
             let summed = HidingMerkleCommitment::sum_commitment_refs(&refs);
-            let share = HidingMerkleCommitment::verify(&pp.cs, &summed, &entry.agg_open);
+            let share = HidingMerkleCommitment::verify(&pp.cs, &summed, &entry);
             assert!(share.is_some());
             assert_eq!(
-                HidingMerkleCommitment::verify(&pp.cs, &summed, &parsed.agg_open),
+                HidingMerkleCommitment::verify(&pp.cs, &summed, &parsed),
                 share
             );
 
-            assert!(ServerBulletinEntry::try_from_bytes(&bytes[..bytes.len() - 1]).is_none());
+            assert!(parse_entry(&bytes[..bytes.len() - 1]).is_none());
             let mut longer = bytes.clone();
             longer.push(0);
-            assert!(ServerBulletinEntry::try_from_bytes(&longer).is_none());
-            assert!(ServerBulletinEntry::try_from_bytes(&bytes[..7]).is_none());
+            assert!(parse_entry(&longer).is_none());
+            // cut inside the opening's header
+            assert!(parse_entry(&bytes[..27]).is_none());
         }
     }
 
@@ -395,16 +398,15 @@ mod tests {
         let pp = setup_one_poly(&mut rng, SERVERS);
         let entry =
             aggregate_at(&mut rng, &pp, &[], &[], &[]).expect("an empty round should be valid");
-        assert!(entry.clients.is_empty());
-        assert_eq!(entry.agg_open.server_index, POSITION as usize);
+        assert_eq!(entry.server_index, POSITION as usize);
         let empty_sum = HidingMerkleCommitment::sum_commitment_refs(&[]);
         assert_eq!(
-            HidingMerkleCommitment::verify(&pp.cs, &empty_sum, &entry.agg_open),
+            HidingMerkleCommitment::verify(&pp.cs, &empty_sum, &entry),
             Some(vec![CsPoly::default()])
         );
         // but not against an actual commitment
         let (comm, _) = commit_one(&mut rng, &pp.cs);
-        assert!(HidingMerkleCommitment::verify(&pp.cs, &comm, &entry.agg_open).is_none());
+        assert!(HidingMerkleCommitment::verify(&pp.cs, &comm, &entry).is_none());
     }
 
     /// More clients than one batch holds still verify, and a bad one is
@@ -490,7 +492,7 @@ mod tests {
         assert!(equal_weights.is_ok());
         assert!(matches!(
             aggregate_at(&mut rng, &pp, &ids, &openings, &commitments),
-            Err(ServerRoundError::BadClientPost {
+            Err(ServerError::BadClientPost {
                 reason: PostFault::InvalidOpening,
                 ..
             })
@@ -560,15 +562,15 @@ mod tests {
             .collect()
     }
 
-    fn fault(client: u32, reason: PostFault) -> ServerRoundError {
-        ServerRoundError::BadClientPost {
+    fn fault(client: u32, reason: PostFault) -> ServerError {
+        ServerError::BadClientPost {
             client: ClientId(client),
             reason,
         }
     }
 
-    /// The server sums exactly the complete posts, and its entry names them
-    /// and verifies against the sum of their commitments.
+    /// The server sums exactly the complete posts: its entry verifies against
+    /// the sum of their commitments, and not against the sum over every post.
     #[test]
     fn run_sums_the_complete_posts() {
         let mut rng = ChaCha20Rng::from_seed([86u8; 32]);
@@ -579,25 +581,29 @@ mod tests {
         let bytes = server
             .run(&SID, &posts)
             .expect("every complete post should be valid");
-        let entry = ServerBulletinEntry::try_from_bytes(&bytes).expect("the entry should parse");
-        assert_eq!(entry.server_id, ServerId(POSITION));
-        assert_eq!(entry.clients, vec![ClientId(0), ClientId(1), ClientId(3)]);
+        let entry = parse_entry(&bytes).expect("the entry should parse");
         let commitments: Vec<Commitment> = [0, 1, 3]
             .iter()
             .map(|&j| Commitment::from_bytes(outputs[j].commitment()).unwrap())
             .collect();
         let refs: Vec<&Commitment> = commitments.iter().collect();
         let summed = HidingMerkleCommitment::sum_commitment_refs(&refs);
-        assert!(HidingMerkleCommitment::verify(&pp.cs, &summed, &entry.agg_open).is_some());
+        assert!(HidingMerkleCommitment::verify(&pp.cs, &summed, &entry).is_some());
+        // and not against the sum over every post
+        let all: Vec<Commitment> = outputs
+            .iter()
+            .map(|output| Commitment::from_bytes(output.commitment()).unwrap())
+            .collect();
+        let all = HidingMerkleCommitment::sum_commitment_refs(&all.iter().collect::<Vec<_>>());
+        assert!(HidingMerkleCommitment::verify(&pp.cs, &all, &entry).is_none());
 
         // no complete post at all gives the zero opening
         let bytes = server
             .run(&SID, &[None::<ServerInput<&[u8]>>, None])
             .expect("an empty round should be valid");
-        let entry = ServerBulletinEntry::try_from_bytes(&bytes).expect("the entry should parse");
-        assert!(entry.clients.is_empty());
+        let entry = parse_entry(&bytes).expect("the entry should parse");
         let empty_sum = HidingMerkleCommitment::sum_commitment_refs(&[]);
-        assert!(HidingMerkleCommitment::verify(&pp.cs, &empty_sum, &entry.agg_open).is_some());
+        assert!(HidingMerkleCommitment::verify(&pp.cs, &empty_sum, &entry).is_some());
     }
 
     /// A sealed opening for another session, client or server doesn't
@@ -614,7 +620,7 @@ mod tests {
         let other_session = SessionId([0x52; 32]);
         assert!(matches!(
             server.run(&other_session, &honest),
-            Err(ServerRoundError::BadClientPost {
+            Err(ServerError::BadClientPost {
                 reason: PostFault::UndecryptableOpening,
                 ..
             })
@@ -728,7 +734,7 @@ mod tests {
             .is_ok());
         assert_eq!(
             server.run(&SID, &vec![None::<ServerInput<&[u8]>>; max + 1]),
-            Err(ServerRoundError::TooManyClients { got: max + 1, max })
+            Err(ServerError::TooManyClients { got: max + 1, max })
         );
     }
 

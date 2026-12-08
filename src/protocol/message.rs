@@ -18,7 +18,12 @@ const ORACLE_DOMAIN: &[u8] = b"panetiere/ro-mask/v2";
 pub enum EncodeError {
     /// The message is longer than a frame holds
     /// ([`ProtocolParams::max_message_bytes`]).
-    MessageTooLong { got: usize, max: usize },
+    MessageTooLong {
+        /// The message's length in bytes.
+        got: usize,
+        /// The longest message a frame holds.
+        max: usize,
+    },
 }
 
 /// Why the round's plaintext does not decode to its messages.
@@ -28,14 +33,21 @@ pub enum DecodeError {
     /// capacity, or is not a sum of honest encodings, or, with probability at
     /// most `2^-EPS_MSE`, it is an honest sum within the capacity.
     Undecodable(MseError),
-    /// The plaintext has another number of polynomials than the parameters
-    /// describe.
-    WrongPlaintextLength { got: usize, need: usize },
-    /// Recovered element count disagrees with what the caller expected.
-    CountMismatch { got: usize, expected: usize },
+    /// The sum holds more elements than there are complete posts.
+    TooManyElements {
+        /// The number of elements decoded.
+        got: usize,
+        /// The number of complete posts.
+        max: usize,
+    },
     /// A decoded frame is not one a client produces: its length is above the
     /// maximum, or bytes after the message are not zero.
-    MalformedFrame { claimed: u32, max: usize },
+    MalformedFrame {
+        /// The length the frame claims for its message.
+        claimed: u32,
+        /// The longest message a frame holds.
+        max: usize,
+    },
 }
 
 /// XORs `RO(s)`, the first `frame.len()` bytes of `SHAKE256(domain ‖ sid ‖ s)`,
@@ -112,37 +124,32 @@ impl ProtocolParams {
     /// sent which. `plaintext` is the round's plaintext as decryption returns
     /// it, centered mod `t`.
     ///
-    /// `expect` optionally checks the total decoded item count, not items per
-    /// client. Leave it `None` when the active-sender count is unknown (e.g.
-    /// with cover traffic). The IBLT's residual and NG's column checks test
-    /// decoding consistency, not per-client input validity or message
-    /// authenticity.
-    pub fn decode_messages(
+    /// The sum may hold at most `max_elements` elements, one per complete
+    /// post; fewer if some clients send cover traffic. The IBLT's residual
+    /// and NG's column checks test decoding consistency, not per-client input
+    /// validity or message authenticity.
+    pub(crate) fn decode_messages(
         &self,
         sid: &SessionId,
         plaintext: &[KahePoly],
-        expect: Option<usize>,
+        max_elements: usize,
     ) -> Result<Vec<Vec<u8>>, DecodeError> {
-        let need = self.message_polys();
-        if plaintext.len() != need {
-            return Err(DecodeError::WrongPlaintextLength {
-                got: plaintext.len(),
-                need,
-            });
-        }
+        assert_eq!(
+            plaintext.len(),
+            self.message_polys(),
+            "the plaintext should have the parameters' width"
+        );
         let n_scalars = self.mse.n_scalars();
         let coeffs: Vec<[i64; N]> = plaintext.par_iter().map(|p| *p.coeffs()).collect();
         let elements = self
             .mse
             .decode(&coeffs.as_flattened()[..n_scalars])
             .map_err(DecodeError::Undecodable)?;
-        if let Some(expected) = expect {
-            if elements.len() != expected {
-                return Err(DecodeError::CountMismatch {
-                    got: elements.len(),
-                    expected,
-                });
-            }
+        if elements.len() > max_elements {
+            return Err(DecodeError::TooManyElements {
+                got: elements.len(),
+                max: max_elements,
+            });
         }
         let max = self.max_message_bytes();
         let mut messages = elements
@@ -171,6 +178,8 @@ impl ProtocolParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::iblt::IbltError;
+    use crate::ng::NgError;
     use crate::protocol::Encoding;
     use crate::rings::PLAINTEXT_MODULUS;
     use rand::SeedableRng;
@@ -226,9 +235,7 @@ mod tests {
                 assert!(coeffs[n_scalars..].iter().all(|&x| x == 0));
             }
 
-            let mut got = p
-                .decode_messages(&SID, &sum(&contributions), Some(8))
-                .unwrap();
+            let mut got = p.decode_messages(&SID, &sum(&contributions), 8).unwrap();
             let mut want = messages;
             got.sort();
             want.sort();
@@ -284,9 +291,7 @@ mod tests {
                 .collect();
             assert!(covers.iter().flatten().all(|c| *c == KahePoly::default()));
             assert_eq!(
-                p.decode_messages(&SID, &sum(&covers), Some(0))
-                    .unwrap()
-                    .len(),
+                p.decode_messages(&SID, &sum(&covers), 0).unwrap().len(),
                 0,
                 "{:?}",
                 p.mse
@@ -294,11 +299,15 @@ mod tests {
         }
     }
 
-    /// The regression this module exists for: an over-subscribed structure must
-    /// surface as an error, not as an empty round.
+    /// A sum of more messages than the capacity, which the multiset encoding
+    /// makes no promise about. The IBLT decoder rejects it at its capacity
+    /// guard or stalls. NG's Λ doesn't split for this seed, but it would with
+    /// probability about 1/C!, and the wrong elements would then usually,
+    /// but not certainly, fail the element's padding bits or the frame.
     #[test]
     fn oversubscribed_fails_loudly() {
-        for p in variants(4, 16) {
+        let encodings = [Encoding::Iblt, Encoding::NewtonGirard];
+        for (p, encoding) in variants(4, 16).into_iter().zip(encodings) {
             let mut rng = ChaCha20Rng::from_seed([3u8; 32]);
             // Sized for 4, given 40.
             let contributions: Vec<Vec<KahePoly>> = (0..40u8)
@@ -307,48 +316,49 @@ mod tests {
                         .unwrap()
                 })
                 .collect();
-            assert!(
-                p.decode_messages(&SID, &sum(&contributions), None).is_err(),
-                "{:?}",
-                p.mse
-            );
+            let decoded = p.decode_messages(&SID, &sum(&contributions), contributions.len());
+            let expected = match encoding {
+                Encoding::Iblt => matches!(
+                    decoded,
+                    Err(DecodeError::Undecodable(MseError::Iblt(
+                        IbltError::OverCapacity | IbltError::PeelStalled
+                    )))
+                ),
+                Encoding::NewtonGirard => matches!(
+                    decoded,
+                    Err(DecodeError::Undecodable(
+                        MseError::Ng(NgError::NotSplit) | MseError::NotAnElement
+                    ) | DecodeError::MalformedFrame { .. })
+                ),
+            };
+            assert!(expected, "{encoding:?}: {decoded:?}");
         }
     }
 
+    /// Fewer elements than complete posts decode, more don't.
     #[test]
-    fn count_mismatch_reported() {
+    fn more_elements_than_posts_reported() {
         for p in variants(8, 16) {
             let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
             let contributions: Vec<Vec<KahePoly>> = (0..3u8)
                 .map(|i| p.encode_message(&mut rng, &SID, Some(&[i; 4])).unwrap())
                 .collect();
             let plain = sum(&contributions);
-            assert!(
-                p.decode_messages(&SID, &plain, Some(3)).is_ok(),
-                "{:?}",
-                p.mse
-            );
+            for max in [3, 5] {
+                assert!(p.decode_messages(&SID, &plain, max).is_ok(), "{:?}", p.mse);
+            }
             assert_eq!(
-                p.decode_messages(&SID, &plain, Some(5)),
-                Err(DecodeError::CountMismatch {
-                    got: 3,
-                    expected: 5
-                })
+                p.decode_messages(&SID, &plain, 2),
+                Err(DecodeError::TooManyElements { got: 3, max: 2 })
             );
         }
     }
 
     #[test]
-    fn wrong_plaintext_length_reported() {
-        for p in variants(8, 16) {
-            let need = p.message_polys();
-            for got in [need - 1, need + 1] {
-                assert_eq!(
-                    p.decode_messages(&SID, &vec![KahePoly::default(); got], None),
-                    Err(DecodeError::WrongPlaintextLength { got, need })
-                );
-            }
-        }
+    #[should_panic(expected = "the plaintext should have the parameters' width")]
+    fn plaintext_of_another_width_panics() {
+        let p = &variants(8, 16)[0];
+        let _ = p.decode_messages(&SID, &vec![KahePoly::default(); p.message_polys() + 1], 0);
     }
 
     #[test]
@@ -365,8 +375,7 @@ mod tests {
             let mut want = messages;
             want.sort();
             assert_eq!(
-                p.decode_messages(&SID, &sum(&contributions), Some(4))
-                    .unwrap(),
+                p.decode_messages(&SID, &sum(&contributions), 4).unwrap(),
                 want,
                 "{:?}",
                 p.mse
@@ -426,10 +435,7 @@ mod tests {
             let masked = &raw[0][NONCE_BYTES + LENGTH_BYTES..];
             let same = masked.iter().filter(|&&b| b == 0x42).count();
             assert!(same < 8, "{same} of 64 bytes unmasked, {:?}", p.mse);
-            assert_eq!(
-                p.decode_messages(&SID, &plain, Some(1)).unwrap(),
-                vec![message]
-            );
+            assert_eq!(p.decode_messages(&SID, &plain, 1).unwrap(), vec![message]);
         }
     }
 
@@ -446,8 +452,7 @@ mod tests {
             let mut want = messages;
             want.sort();
             assert_eq!(
-                p.decode_messages(&SID, &sum(&contributions), Some(4))
-                    .unwrap(),
+                p.decode_messages(&SID, &sum(&contributions), 4).unwrap(),
                 want,
                 "{:?}",
                 p.mse
@@ -464,7 +469,7 @@ mod tests {
             let other = SessionId([0x22; 32]);
             assert!(
                 matches!(
-                    p.decode_messages(&other, &plain, Some(1)),
+                    p.decode_messages(&other, &plain, 1),
                     Err(DecodeError::MalformedFrame { .. })
                 ),
                 "{:?}",
@@ -484,7 +489,7 @@ mod tests {
             frame[..LENGTH_BYTES].copy_from_slice(&(max as u32 + 1).to_le_bytes());
             let plain = encode_frame(&mut rng, &p, &frame);
             assert_eq!(
-                p.decode_messages(&SID, &plain, Some(1)),
+                p.decode_messages(&SID, &plain, 1),
                 Err(DecodeError::MalformedFrame {
                     claimed: max as u32 + 1,
                     max
@@ -502,7 +507,7 @@ mod tests {
             frame[LENGTH_BYTES + 3] = 1;
             let plain = encode_frame(&mut rng, &p, &frame);
             assert_eq!(
-                p.decode_messages(&SID, &plain, Some(1)),
+                p.decode_messages(&SID, &plain, 1),
                 Err(DecodeError::MalformedFrame { claimed: 3, max: 8 })
             );
         }

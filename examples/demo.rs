@@ -1,17 +1,14 @@
-//! End-to-end demo over the path the README recommends: one client round each,
-//! from the message to wire bytes, the servers' aggregate, and the recipient's
-//! canonical-set policy and decoding.
+//! End-to-end demo over the path the README recommends: one round of each
+//! role, from wire bytes to wire bytes, over an in-memory bulletin.
 //!
 //! Eight clients take part; six carry a message and two send cover traffic, so
-//! six elements come back out of an anonymity set of eight. Recovery order
-//! follows the encoding, not the client order — that is the point.
+//! six messages come back out of an anonymity set of eight, sorted, so their
+//! order says nothing about who sent which.
 
-use std::collections::HashMap;
-
-use panetiere::bulletin::{InMemoryBulletin, ServerBulletinEntry};
+use panetiere::bulletin::InMemoryBulletin;
 use panetiere::pke;
-use panetiere::protocol::client::{Client, ClientOutput};
-use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
+use panetiere::protocol::client::Client;
+use panetiere::protocol::recipient::Recipient;
 use panetiere::protocol::server::Server;
 use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::SeedableRng;
@@ -19,8 +16,6 @@ use rand_chacha::ChaCha20Rng;
 
 const N_SERVERS: usize = 4;
 const N_COVER: usize = 2;
-/// Anonymity floor: never decrypt over fewer clients than this.
-const MIN_CLIENTS: usize = 4;
 const FRAME_BYTES: usize = 32;
 
 fn main() {
@@ -44,8 +39,7 @@ fn main() {
         Encoding::Iblt,
         messages.len(),
         FRAME_BYTES,
-    )
-    .with_min_clients(MIN_CLIENTS);
+    );
 
     println!(
         "Panetière demo: {} clients ({} messages + {} cover), {} servers, t = {}",
@@ -87,51 +81,36 @@ fn main() {
     // The complete posts, those with a sealed opening for every server, are
     // the set the round runs over. Every server and the recipient derive the
     // same set from the bulletin; here every client's post is complete.
-    let complete = bulletin.complete_clients();
-    let posts = bulletin.clients();
-
     // Each server unseals its own openings, each holding its Shamir share of
     // a client's KAHE key, and checks every opening against the client's
     // commitment before summing, so a bad client cannot get a server blamed.
     for ((sid, _), key) in servers.iter().zip(&server_keys) {
         let inputs = bulletin.server_view(*sid);
-        let bytes = Server::new(&pp, *sid, key)
+        let entry = Server::new(&pp, *sid, key)
             .run(&session, &inputs)
             .expect("every complete post should be valid");
-        let entry = ServerBulletinEntry::try_from_bytes(&bytes).expect("the entry should parse");
-        bulletin.publish_server(entry);
+        bulletin.publish_server(*sid, entry);
     }
 
-    // The recipient holds nothing secret: it decides the set, drops servers
-    // whose shares fail their opening, then decrypts.
-    let by_client: HashMap<ClientId, &ClientOutput> =
-        posts.iter().map(|post| (post.client_id(), post)).collect();
-    let policy = SetPolicy::anchored(&complete, MIN_CLIENTS, n_clients);
-    let recovered = recover_unverified_direct_from_bytes(
-        &pp,
-        &policy,
-        |cid| {
-            let post = by_client.get(&cid)?;
-            Some((post.ciphertext(), post.commitment()))
-        },
-        &bulletin.servers(),
-    )
-    .expect("the round should recover");
-
-    let decoded = pp
-        .decode_messages(&session, recovered.plaintext(), Some(messages.len()))
-        .expect("the messages should decode");
+    // The recipient holds nothing secret: it sums the complete posts, leaves
+    // out entries that don't verify, decrypts and decodes.
+    let posts = bulletin.recipient_view();
+    let entries = bulletin.entries();
+    let output = Recipient::new(&pp)
+        .run(&session, &posts, &entries)
+        .expect("the round should decode");
+    let decoded = output.messages();
 
     println!(
-        "\nanonymity set {}, servers excluded {:?}",
-        recovered.canonical().len(),
-        recovered.culprits(),
+        "\nanonymity set {}, bad entries {:?}",
+        bulletin.complete_clients().len(),
+        output.bad_entries(),
     );
     println!(
         "recovered {} messages, sorted — the order says nothing about who sent what:",
         decoded.len(),
     );
-    for p in &decoded {
+    for p in decoded {
         println!("  {:?}", std::str::from_utf8(p).unwrap_or("<non-utf8>"));
     }
 

@@ -147,9 +147,9 @@ impl CsParams {
         self.total_path_len()
     }
 
-    /// Packed byte length of one aggregated `ServerBulletinEntry`'s crypto
-    /// (its `agg_open`) over `rho` clients, mirroring `PackedOpening::to_bytes`
-    /// without materialising it — for wire-budget planning.
+    /// Packed byte length of an aggregated opening over `rho` summed
+    /// openings, mirroring `PackedOpening::to_bytes` without materialising it
+    /// — for wire-budget planning.
     #[cfg(test)]
     pub(crate) fn aggregated_server_crypto_len(&self, rho: u32) -> usize {
         aggregated_server_crypto_len_for(self.n_servers, self.mu_cs, self.kappa_cs, rho)
@@ -1502,7 +1502,7 @@ pub fn fresh_opening_pack_bounds(p: &CsParams) -> (u32, u32) {
 }
 
 /// Pack bounds for a server's aggregated opening over `rho` summed openings,
-/// capped at the crate's verify bounds. Pass the actual canonical-set size.
+/// capped at the crate's verify bounds. Pass the number of openings summed.
 pub fn aggregated_opening_pack_bounds(p: &CsParams, rho: u32) -> (u32, u32) {
     aggregated_opening_pack_bounds_raw(p.beta_cs, p.r_bound, p.beta_agg_hvc, rho)
 }

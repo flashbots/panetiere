@@ -88,46 +88,6 @@ fn pad_poly(a_ntt: &[KaheNTTPoly], sk_ntt: &KaheNTTPoly, i: usize) -> KahePoly {
     ))
 }
 
-/// Accumulate `Σ_client cs[client][pos]` into an `i64[N]` accumulator. Summing
-/// ρ centered coefficients (each `≤ q/2 < 2^48`) reaches `ρ·2^48 < 2^63` for
-/// any realistic ρ, so plain i64 accumulation with one final reduction is safe.
-/// The AVX2 specialization is x86-only by design; other targets use the scalar
-/// fallback and should not treat this loop as part of the portable NTT backend.
-#[cfg(test)]
-fn accumulate_pos(acc: &mut [i64; N], cs: &[&[KahePoly]], pos: usize) {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if std::is_x86_feature_detected!("avx2") {
-            unsafe { accumulate_pos_avx2(acc, cs, pos) };
-            return;
-        }
-    }
-    for client in cs {
-        let src = client[pos].coeffs();
-        for i in 0..N {
-            acc[i] += src[i];
-        }
-    }
-}
-
-#[cfg(all(test, target_arch = "x86_64"))]
-#[target_feature(enable = "avx2")]
-unsafe fn accumulate_pos_avx2(acc: &mut [i64; N], cs: &[&[KahePoly]], pos: usize) {
-    use std::arch::x86_64::*;
-    debug_assert_eq!(N % 4, 0);
-    for client in cs {
-        let src = client[pos].coeffs().as_ptr();
-        let mut i = 0usize;
-        while i < N {
-            let v = _mm256_loadu_si256(src.add(i) as *const __m256i);
-            let a = _mm256_loadu_si256(acc.as_ptr().add(i) as *const __m256i);
-            let s = _mm256_add_epi64(a, v);
-            _mm256_storeu_si256(acc.as_mut_ptr().add(i) as *mut __m256i, s);
-            i += 4;
-        }
-    }
-}
-
 /// `poly[i] · scale` mod q. Products reach `q/2 · t ≈ 2^83`,
 /// so i128.
 fn scale_poly(poly: &KahePoly, scale: i64) -> KahePoly {
@@ -227,28 +187,6 @@ impl Kahe {
             t_modulus,
         }
     }
-
-    #[cfg(test)]
-    pub fn agg_ctxt_refs(cs: &[&[KahePoly]]) -> Vec<KahePoly> {
-        if cs.is_empty() {
-            return Vec::new();
-        }
-        let len = cs[0].len();
-        debug_assert!(cs.iter().all(|c| c.len() == len));
-        let q = crate::KAHE_MODULUS;
-        (0..len)
-            .into_par_iter()
-            .map(|pos| {
-                let mut acc = [0i64; N];
-                accumulate_pos(&mut acc, cs, pos);
-                let mut coeffs = [0i64; N];
-                for (out, &a) in coeffs.iter_mut().zip(acc.iter()) {
-                    *out = center_i64(a, q);
-                }
-                KahePoly::from_coeffs(coeffs)
-            })
-            .collect()
-    }
 }
 
 /// The parameter `σ` of the discrete Gaussian distribution of keys and errors,
@@ -309,8 +247,13 @@ impl KaheScheme for Kahe {
 
     #[cfg(test)]
     fn agg_ctxt(cs: &[Vec<KahePoly>]) -> Vec<KahePoly> {
-        let refs: Vec<&[KahePoly]> = cs.iter().map(Vec::as_slice).collect();
-        Self::agg_ctxt_refs(&refs)
+        let mut sum = vec![KahePoly::default(); cs.first().map_or(0, Vec::len)];
+        for c in cs {
+            for (s, &p) in sum.iter_mut().zip(c) {
+                *s += p;
+            }
+        }
+        sum
     }
 
     #[cfg(test)]
