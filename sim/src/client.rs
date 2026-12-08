@@ -1,5 +1,5 @@
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::extract::{Path, State};
 use axum::routing::post;
@@ -37,6 +37,9 @@ struct Node {
     params: Params,
     args: Args,
     http: reqwest::Client,
+    /// The servers' public keys, fetched in the first round. They are
+    /// long-lived, so a real client has them before a round starts.
+    keys: OnceLock<Vec<pke::PublicKey>>,
 }
 
 pub(crate) async fn run(listener: TcpListener, setup: Setup, args: Args) -> eyre::Result<()> {
@@ -45,6 +48,7 @@ pub(crate) async fn run(listener: TcpListener, setup: Setup, args: Args) -> eyre
         setup,
         args,
         http: reqwest::Client::new(),
+        keys: OnceLock::new(),
     });
     let router = Router::new()
         .route("/round/{session}", post(round))
@@ -60,24 +64,13 @@ async fn round(
     let index = node.args.index;
     let mut spans = Vec::new();
 
-    let requests = node
-        .args
-        .servers
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (format!("download_key_{i}"), format!("{s}/key")))
-        .collect();
-    let keys = http::get_all(&node.http, requests).await?;
-    let servers = keys
-        .iter()
-        .enumerate()
-        .map(|(i, (bytes, _))| {
-            pke::PublicKey::try_from_bytes(bytes)
-                .map_err(|e| eyre::eyre!("key of server {i} does not parse: {e:?}"))
-        })
-        .collect::<eyre::Result<Vec<_>>>()?;
-    let key_spans: Vec<Span> = keys.into_iter().map(|(_, span)| span).collect();
-    spans.push(metrics::merge("download_keys", &key_spans));
+    // only the first round downloads the keys, so later rounds time the
+    // protocol alone; rounds run one at a time, so no two rounds race here
+    if node.keys.get().is_none() {
+        let (keys, span) = download_keys(&node).await?;
+        spans.push(span);
+        let _ = node.keys.set(keys);
+    }
 
     let timer = Timer::start_cpu("client_round");
     let worker = node.clone();
@@ -85,7 +78,8 @@ async fn round(
         let mut rng = ChaCha20Rng::from_entropy();
         let pp = &worker.params.protocol;
         let message = worker.setup.message(index);
-        Client::new(&mut rng, pp, &sid, ClientId::new(index), &servers)
+        let servers = worker.keys.get().expect("downloaded above");
+        Client::new(&mut rng, pp, &sid, ClientId::new(index), servers)
             .finalize(&mut rng, message.as_deref())
             .map_err(|e| eyre::eyre!("failed to encode message: {e:?}"))
     })
@@ -127,4 +121,27 @@ async fn upload(
     let len = body.len();
     http::post_bytes(&http, url, body).await?;
     Ok(timer.finish_bytes(len))
+}
+
+/// Every server's public key, in server id order, and one span for the
+/// downloads.
+async fn download_keys(node: &Node) -> eyre::Result<(Vec<pke::PublicKey>, Span)> {
+    let requests = node
+        .args
+        .servers
+        .iter()
+        .enumerate()
+        .map(|(i, s)| (format!("download_key_{i}"), format!("{s}/key")))
+        .collect();
+    let downloads = http::get_all(&node.http, requests).await?;
+    let keys = downloads
+        .iter()
+        .enumerate()
+        .map(|(i, (bytes, _))| {
+            pke::PublicKey::try_from_bytes(bytes)
+                .map_err(|e| eyre::eyre!("key of server {i} does not parse: {e:?}"))
+        })
+        .collect::<eyre::Result<Vec<_>>>()?;
+    let spans: Vec<Span> = downloads.into_iter().map(|(_, span)| span).collect();
+    Ok((keys, metrics::merge("download_keys", &spans)))
 }
