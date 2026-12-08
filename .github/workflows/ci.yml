@@ -18,8 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: rustup component add rustfmt clippy
+      - run: rustup toolchain install --no-self-update
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
 
@@ -30,7 +29,7 @@ jobs:
       RUST_MIN_STACK: 33554432
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup toolchain install --no-self-update
       - run: cargo test
 
   # Codecov merges the two reports: x86 covers the AVX2 kernels, arm64 the
@@ -49,9 +48,11 @@ jobs:
       RUST_MIN_STACK: 33554432
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup default stable
+      - run: rustup toolchain install --no-self-update
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: cargo llvm-cov --lcov --output-path lcov.info
+      # The ignored tests only check something under Valgrind (scripts/ct_check.py),
+      # but they also run without it, so their code counts as covered.
+      - run: cargo llvm-cov --lcov --output-path lcov.info -- --include-ignored
       - uses: codecov/codecov-action@v5
         with:
           files: lcov.info
@@ -68,10 +69,23 @@ jobs:
       RUST_MIN_STACK: 33554432
     steps:
       - uses: actions/checkout@v4
-      - run: rustup update stable --no-self-update && rustup default stable
-      - run: rustup component add clippy
+      - run: rustup toolchain install --no-self-update
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
+
+  # The discrete Gaussian sampler and the encodings' handling of cover traffic
+  # must compile to constant-time code, and what the compiler emits depends on
+  # the toolchain and the target.
+  constant-time:
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-26.04-arm]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install --no-self-update
+      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - run: python3 scripts/ct_check.py
 
   params:
     runs-on: ubuntu-latest
@@ -82,3 +96,4 @@ jobs:
           python-version: "3.12"
       - run: pip install --no-deps -r scripts/params/requirements.txt
       - run: python3 scripts/params/generate_params.py --check-only scripts/params/reference.json
+      - run: python3 scripts/params/dgauss_cdt.py --check

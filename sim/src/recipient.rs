@@ -8,11 +8,11 @@ use axum::routing::post;
 use axum::{Json, Router};
 use eyre::{eyre, WrapErr as _};
 use panetiere::bulletin::ServerBulletinEntry;
-use panetiere::channel;
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
 use panetiere::protocol::ClientId;
 use tokio::net::TcpListener;
 
+use crate::bulletin::split_post;
 use crate::http;
 use crate::metrics::{self, Span, Timer};
 use crate::report::{NodeReport, RecipientReport};
@@ -101,7 +101,7 @@ async fn round(
             let recovered = recover_unverified_direct_from_bytes(
                 pp,
                 &policy,
-                |cid| posts.get(&cid).map(Bytes::as_ref),
+                |cid| posts.get(&cid).map(|post| split_post(post)),
                 &servers,
             )
             .map_err(|e| eyre!("recovery failed: {e:?}"))?;
@@ -112,13 +112,9 @@ async fn round(
                 .iter()
                 .filter(|c| worker.setup.message(c.get()).is_some())
                 .count();
-            let messages = channel::decode_messages(
-                &worker.params.protocol,
-                &sid,
-                recovered.plaintext(),
-                Some(expected),
-            )
-            .map_err(|e| eyre!("decoding failed: {e:?}"))?;
+            let messages = pp
+                .decode_messages(&sid, recovered.plaintext(), Some(expected))
+                .map_err(|e| eyre!("decoding failed: {e:?}"))?;
             Ok((messages, vec![recover, timer.finish()]))
         })
         .await

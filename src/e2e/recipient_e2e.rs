@@ -4,7 +4,7 @@
 use crate::bulletin::{ClientBulletinEntry, ServerBulletinEntry};
 use crate::cs::Commitment;
 use crate::pke;
-use crate::protocol::client::run_client_round;
+use crate::protocol::client::client_round_from_plaintext;
 use crate::protocol::recipient::{
     recover_unverified_direct, recover_unverified_direct_from_bytes, recover_unverified_once,
     RecipientError, Recovered, RejectReason, SetPolicy,
@@ -38,11 +38,12 @@ struct Round {
 }
 
 impl Round {
-    /// Every client's post as wire bytes, indexed by client id.
-    fn post_bytes(&self) -> Vec<Option<Vec<u8>>> {
+    /// Every client's ciphertext and commitment as wire bytes, indexed by
+    /// client id.
+    fn post_bytes(&self) -> Vec<Option<(Vec<u8>, Vec<u8>)>> {
         let mut out = vec![None; self.canonical.len()];
         for (cid, e) in &self.publics {
-            out[cid.0 as usize] = Some(e.to_bytes());
+            out[cid.0 as usize] = Some(e.to_parts());
         }
         out
     }
@@ -81,9 +82,10 @@ fn round(seed: u8, n_servers: usize, n_clients: usize) -> Round {
         .collect();
     for &cid in &client_ids {
         let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-        let r = run_client_round(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
-        publics.push((r.client_id, r.encrypted_message));
-        for (idx, (sid, sealed)) in r.sealed_openings.into_iter().enumerate() {
+        let (post, sealed_openings) =
+            client_round_from_plaintext(&mut rng, &pp, &SESSION, cid, vec![m], &servers);
+        publics.push((cid, post));
+        for (idx, (sid, sealed)) in sealed_openings.into_iter().enumerate() {
             let opening =
                 unseal_opening(&server_keys[idx], &SESSION, cid, sid, &sealed).expect("unseal");
             inboxes[idx].items.push((cid, opening));
@@ -142,7 +144,7 @@ where
     let bytes = recover_unverified_direct_from_bytes(
         &r.pp,
         policy,
-        |cid: ClientId| posts(cid).map(|e| e.to_bytes()),
+        |cid: ClientId| posts(cid).map(|e| e.to_parts()),
         outputs,
     );
     match (&parsed, &bytes) {
@@ -405,12 +407,18 @@ fn the_first_misbehaving_client_is_named() {
     );
 }
 
-fn from_bytes(r: &Round, posts: &[Option<Vec<u8>>]) -> Result<Recovered, RecipientError> {
+fn from_bytes(
+    r: &Round,
+    posts: &[Option<(Vec<u8>, Vec<u8>)>],
+) -> Result<Recovered, RecipientError> {
     let policy = SetPolicy::anchored(&r.canonical, 0, NO_CAP);
     recover_unverified_direct_from_bytes(
         &r.pp,
         &policy,
-        |cid: ClientId| posts.get(cid.0 as usize)?.as_deref(),
+        |cid: ClientId| {
+            let (ciphertext, commitment) = posts.get(cid.0 as usize)?.as_ref()?;
+            Some((ciphertext.as_slice(), commitment.as_slice()))
+        },
         &r.outputs,
     )
 }
@@ -420,7 +428,7 @@ fn from_bytes(r: &Round, posts: &[Option<Vec<u8>>]) -> Result<Recovered, Recipie
 #[test]
 fn from_bytes_names_the_first_misbehaving_client() {
     let r = round(35, 4, 6);
-    let reject = |posts: &[Option<Vec<u8>>]| match from_bytes(&r, posts) {
+    let reject = |posts: &[Option<(Vec<u8>, Vec<u8>)>]| match from_bytes(&r, posts) {
         Err(RecipientError::Rejected(reason)) => reason,
         other => panic!("expected Rejected, got {other:?}"),
     };
@@ -429,14 +437,14 @@ fn from_bytes_names_the_first_misbehaving_client() {
         ctxt: [e.ctxt.clone(), e.ctxt.clone()].concat(),
         comm: e.comm.clone(),
     }
-    .to_bytes();
+    .to_parts();
     let with = |faults: &[(usize, &str)]| {
         let mut posts = r.post_bytes();
         for &(i, kind) in faults {
             match kind {
                 "missing" => posts[i] = None,
                 "malformed" => {
-                    posts[i].as_mut().unwrap().pop();
+                    posts[i].as_mut().unwrap().1.pop();
                 }
                 _ => posts[i] = Some(longer.clone()),
             }
@@ -470,7 +478,7 @@ fn from_bytes_names_the_first_misbehaving_client() {
 fn a_fault_is_kept_past_later_valid_posts() {
     let r = round(36, 4, 6);
     let mut posts = r.post_bytes();
-    posts[1].as_mut().unwrap().pop();
+    posts[1].as_mut().unwrap().1.pop();
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -598,8 +606,15 @@ fn unseal_openings_matches_one_at_a_time() {
     let mut sealed: Vec<(ClientId, Vec<u8>)> = (0..3u32)
         .map(|c| {
             let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
-            let mut r = run_client_round(&mut rng, &pp, &SESSION, ClientId(c), vec![m], &servers);
-            let (sid, bytes) = r.sealed_openings.swap_remove(1);
+            let (_, mut sealed_openings) = client_round_from_plaintext(
+                &mut rng,
+                &pp,
+                &SESSION,
+                ClientId(c),
+                vec![m],
+                &servers,
+            );
+            let (sid, bytes) = sealed_openings.swap_remove(1);
             assert_eq!(sid, me);
             (ClientId(c), bytes)
         })

@@ -5,9 +5,8 @@ use axum::extract::{Path, State};
 use axum::routing::post;
 use axum::{Json, Router};
 use eyre::WrapErr as _;
-use panetiere::channel;
 use panetiere::pke;
-use panetiere::protocol::client::run_client_round;
+use panetiere::protocol::client::Client;
 use panetiere::protocol::{ClientId, ServerId};
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
@@ -86,19 +85,10 @@ async fn round(
     let output = tokio::task::spawn_blocking(move || -> eyre::Result<_> {
         let mut rng = ChaCha20Rng::from_entropy();
         let pp = &worker.params.protocol;
-        let contribution = match worker.setup.message(index) {
-            Some(m) => channel::encode_message(&mut rng, pp, &sid, &m)
-                .map_err(|e| eyre::eyre!("failed to encode message: {e:?}"))?,
-            None => pp.empty_plaintext(),
-        };
-        Ok(run_client_round(
-            &mut rng,
-            pp,
-            &sid,
-            ClientId::new(index),
-            contribution,
-            &servers,
-        ))
+        let message = worker.setup.message(index);
+        Client::new(&mut rng, pp, &sid, ClientId::new(index), &servers)
+            .finalize(&mut rng, message.as_deref())
+            .map_err(|e| eyre::eyre!("failed to encode message: {e:?}"))
     })
     .await
     .wrap_err("client round task panicked")??;
@@ -106,8 +96,9 @@ async fn round(
 
     // the post and every opening share this client's uplink, so send them together
     let mut uploads = JoinSet::new();
-    let (post, sealed_openings) = output.into_parts();
-    let post = post.to_bytes();
+    let (mut post, commitment, sealed_openings) = output.into_parts();
+    // one post, the ciphertext followed by the commitment: the bulletin splits them
+    post.extend_from_slice(&commitment);
     let url = format!("{}/{session}/client/{index}", node.args.bulletin);
     uploads.spawn(upload(node.http.clone(), "upload_post".into(), url, post));
     for (sid, sealed) in sealed_openings {

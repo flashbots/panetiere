@@ -106,7 +106,7 @@ async fn round(
         .iter()
         .zip(&canonical)
         .map(|((bytes, _), c)| {
-            Commitment::try_from_bytes(bytes)
+            Commitment::from_bytes(bytes)
                 .map(|comm| (ClientId::new(*c), comm))
                 .ok_or_else(|| eyre!("commitment of client {c} does not parse"))
         })

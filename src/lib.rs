@@ -3,9 +3,9 @@
 #![allow(clippy::needless_range_loop)]
 
 pub mod bulletin;
-pub mod channel;
 mod chunking;
 pub(crate) mod cs;
+pub(crate) mod dgauss;
 #[cfg(test)]
 mod e2e;
 #[doc(hidden)]
@@ -23,6 +23,8 @@ pub mod protocol;
 mod reference_params;
 pub(crate) mod rings;
 pub(crate) mod sss;
+#[cfg(test)]
+mod valgrind;
 
 pub use rings::{KahePoly, N};
 

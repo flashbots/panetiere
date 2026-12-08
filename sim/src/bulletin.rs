@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use panetiere::bulletin::ClientBulletinEntry;
+use panetiere::protocol::{round_wire_sizes, Commitment};
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -51,6 +51,18 @@ pub(crate) async fn run(listener: TcpListener) -> eyre::Result<()> {
     http::serve(listener, router).await
 }
 
+/// A client's post: its ciphertext followed by its commitment. The
+/// commitment's length doesn't depend on the parameters, so the arguments of
+/// `round_wire_sizes` don't matter here. A post shorter than a commitment
+/// gives an empty ciphertext and a commitment of the wrong length, which
+/// whoever parses it rejects.
+pub(crate) fn split_post(post: &[u8]) -> (&[u8], &[u8]) {
+    let at = post
+        .len()
+        .saturating_sub(round_wire_sizes(1, 0, 1).client_commitment());
+    post.split_at(at)
+}
+
 /// Servers only need the commitment, so it is split out here and served on
 /// its own instead of making every server download every ciphertext.
 async fn post_client(
@@ -58,11 +70,12 @@ async fn post_client(
     Path((session, id)): Path<(String, u32)>,
     body: Bytes,
 ) -> Result<(), (StatusCode, String)> {
-    let entry = ClientBulletinEntry::try_from_bytes(&body).ok_or((
+    let (_, commitment) = split_post(&body);
+    Commitment::from_bytes(commitment).ok_or((
         StatusCode::BAD_REQUEST,
-        format!("post from client {id} does not parse"),
+        format!("post from client {id} does not end in a commitment"),
     ))?;
-    let commitment = Bytes::from(entry.commitment().to_bytes());
+    let commitment = Bytes::copy_from_slice(commitment);
     let mut sessions = sessions.lock().await;
     let s = sessions.entry(session).or_default();
     s.received_posts.record(body.len());
