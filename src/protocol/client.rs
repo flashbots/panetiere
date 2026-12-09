@@ -9,9 +9,8 @@ use crate::{CsPoly, KahePoly};
 
 use super::{opening_aad, ClientId, ServerId, SessionId};
 use super::{EncodeError, ProtocolParams};
-use crate::bulletin::ciphertext_to_bytes;
 use crate::cs::{Commitment, Cs, FreshOpening, HidingMerkleCommitment};
-use crate::kahe::{kahe_to_cs_centered, Kahe, KaheKey, KaheScheme};
+use crate::kahe::{kahe_to_cs_centered, Ciphertext, Kahe, KaheKey, KaheScheme};
 use crate::pke;
 use crate::sss::ShamirSharing;
 
@@ -70,16 +69,6 @@ pub(crate) fn kahe_keygen<R: CryptoRng + Rng>(rng: &mut R, pp: &ProtocolParams) 
     Kahe::gen(rng, &pp.kahe)
 }
 
-/// Encrypt `message` under `key`.
-pub(crate) fn kahe_encrypt<R: CryptoRng + Rng>(
-    rng: &mut R,
-    pp: &ProtocolParams,
-    key: &KaheKey,
-    message: &<Kahe as KaheScheme>::Message,
-) -> <Kahe as KaheScheme>::Ciphertext {
-    Kahe::enc(rng, &pp.kahe, key, message)
-}
-
 /// Bridge the KAHE key into R_{q_cs} via centered-rep and Shamir-share it. One
 /// share per server, `pp.shamir.n` of them.
 /// The protocol assumes clients execute this honestly: the share commitment
@@ -109,7 +98,7 @@ pub struct Client<'a> {
     pp: &'a ProtocolParams,
     client_id: ClientId,
     sid: SessionId,
-    encrypted_zero: Vec<KahePoly>,
+    encrypted_zero: Ciphertext,
     commitment: Commitment,
     sealed_openings: SealedOpenings,
 }
@@ -149,7 +138,7 @@ impl<'a> Client<'a> {
             "the keys should be ordered by server id"
         );
         let key = kahe_keygen(rng, pp);
-        let encrypted_zero = kahe_encrypt(rng, pp, &key, &pp.kahe.zero_message());
+        let encrypted_zero = Kahe::enc_zero(rng, &pp.kahe, &key);
         let shares_per_server = shamir_share(rng, pp, &key);
         let (commitment, openings) = cs_commit(rng, pp, &shares_per_server);
         let sealed_openings = seal_openings(rng, pp, sid, client_id, &openings, servers);
@@ -185,18 +174,10 @@ impl<'a> Client<'a> {
 
     /// [`Self::finalize`] for a plaintext given as polynomials.
     pub(crate) fn finalize_with_plaintext(mut self, plaintext: &[KahePoly]) -> ClientOutput {
-        assert_eq!(
-            self.encrypted_zero.len(),
-            plaintext.len(),
-            "the plaintext should be as wide as the ciphertext",
-        );
-        self.encrypted_zero
-            .par_iter_mut()
-            .zip(plaintext.par_iter())
-            .for_each(|(ciphertext, plaintext)| *ciphertext += *plaintext);
+        self.encrypted_zero.add_plaintext(plaintext);
         ClientOutput {
             client_id: self.client_id,
-            ciphertext: ciphertext_to_bytes(&self.encrypted_zero),
+            ciphertext: self.encrypted_zero.to_bytes(),
             commitment: self.commitment.to_bytes(),
             sealed_openings: self.sealed_openings,
         }
@@ -255,7 +236,6 @@ impl ClientOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bulletin::ciphertext_len;
     use crate::protocol::Encoding;
     use rand_chacha::ChaCha20Rng;
 
@@ -278,8 +258,11 @@ mod tests {
         for message in [Some(&[7u8; 3][..]), None] {
             let out = client(&mut rng).finalize(&mut rng, message).unwrap();
             assert_eq!(out.client_id(), ClientId(5));
-            assert_eq!(out.ciphertext().len(), ciphertext_len(pp.message_polys()));
-            assert!(Commitment::from_bytes(out.commitment()).is_some());
+            assert_eq!(
+                out.ciphertext().len(),
+                Ciphertext::wire_len(pp.message_polys())
+            );
+            assert!(Commitment::from_bytes(out.commitment()).is_ok());
             let servers_sealed_for: Vec<ServerId> =
                 out.sealed_openings().iter().map(|(s, _)| *s).collect();
             assert_eq!(servers_sealed_for, [ServerId(0), ServerId(1), ServerId(2)]);

@@ -2,35 +2,10 @@
 
 use std::sync::Mutex;
 
-use rayon::prelude::*;
-
-use crate::packing::{pack_poly64, poly_packed_len64};
 use crate::protocol::client::ClientOutput;
 use crate::protocol::recipient::RecipientInput;
 use crate::protocol::server::ServerInput;
 use crate::protocol::{ClientId, ServerId};
-use crate::{KahePoly, KAHE_MODULUS};
-
-/// The wire form of a ciphertext: its ring elements, packed one after the
-/// other. Its length follows from the parameters, so it has no header.
-pub(crate) fn ciphertext_to_bytes(ctxt: &[KahePoly]) -> Vec<u8> {
-    // Each ring element packs into a whole number of bytes, so they are packed
-    // in parallel, each into its own chunk.
-    let len = poly_packed_len64(KAHE_MODULUS);
-    let mut out = vec![0u8; ciphertext_len(ctxt.len())];
-    out.par_chunks_mut(len)
-        .zip(ctxt.par_iter())
-        .for_each(|(chunk, p)| {
-            let mut packed = Vec::with_capacity(len);
-            pack_poly64(p.coeffs(), KAHE_MODULUS, &mut packed);
-            chunk.copy_from_slice(&packed);
-        });
-    out
-}
-
-pub(crate) fn ciphertext_len(mu: usize) -> usize {
-    mu * poly_packed_len64(KAHE_MODULUS)
-}
 
 /// A bulletin for a round of `n_clients` client slots and `n_servers`
 /// servers, kept in memory: a stand-in for tests and the demo, with no
@@ -327,16 +302,5 @@ mod tests {
     #[should_panic(expected = "the server id should be one of the bulletin's servers")]
     fn view_of_an_unknown_server_panics() {
         InMemoryBulletin::new(1, 2).server_view(ServerId(2));
-    }
-
-    #[test]
-    fn ciphertext_is_its_ring_elements_packed_one_after_the_other() {
-        let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
-        let ctxt: Vec<KahePoly> = (0..5).map(|_| KahePoly::rand_poly(&mut rng)).collect();
-        let mut serial = Vec::new();
-        for p in &ctxt {
-            pack_poly64(p.coeffs(), KAHE_MODULUS, &mut serial);
-        }
-        assert_eq!(ciphertext_to_bytes(&ctxt), serial);
     }
 }

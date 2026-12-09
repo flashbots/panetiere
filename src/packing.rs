@@ -74,9 +74,9 @@ pub(crate) fn unpack_bits(
     })
 }
 
-/// Shared body of [`unpack_bits`] and [`unpack_bits64`]: decodes each field
-/// `u` of up to 56 bits, checks `u <= 2 * bound` and hands `u` to `apply`
-/// with its slot in `values`, which stores it there or adds it in.
+/// Shared body of [`unpack_bits`] and [`add_unpacked_poly64`]: decodes each
+/// field `u` of up to 56 bits, checks `u <= 2 * bound` and hands `u` to
+/// `apply` with its slot in `values`, which stores it there or adds it in.
 ///
 /// Every field is read with one unaligned 8-byte little-endian load at its
 /// byte, shifted down by its bit offset and masked; a field of up to 56 bits
@@ -204,25 +204,6 @@ fn pack_bits64<V: Borrow<i64>>(
     }
 }
 
-/// [`unpack_bits`] for `i64` values of up to 56 bits.
-#[cfg(test)]
-fn unpack_bits64(
-    input: &[u8],
-    start_byte: usize,
-    values: &mut [i64],
-    bound: u64,
-    bits: u32,
-) -> Option<usize> {
-    assert!(
-        (1..=MAX_BITS64).contains(&bits),
-        "unpack_bits64: width {bits} outside 1..=56"
-    );
-    let offset = bound as i64;
-    unpack_fields(input, start_byte, values, bound, bits, |v, u| {
-        *v = u as i64 - offset
-    })
-}
-
 /// [`pack_poly`] for i64 coefficient arrays (KAHE ring).
 pub(crate) fn pack_poly64(coeffs: &[i64], modulus: i64, out: &mut Vec<u8>) {
     let bound = (modulus / 2) as u64;
@@ -230,23 +211,11 @@ pub(crate) fn pack_poly64(coeffs: &[i64], modulus: i64, out: &mut Vec<u8>) {
     pack_bits64(out, centered, bound, bits_for_signed64(bound));
 }
 
-/// [`unpack_poly`] for i64 coefficient arrays (KAHE ring).
-#[cfg(test)]
-pub(crate) fn unpack_poly64(
-    input: &[u8],
-    start: usize,
-    modulus: i64,
-) -> Option<([i64; POLY_N], usize)> {
-    let bound = (modulus / 2) as u64;
-    let mut coeffs = [0i64; POLY_N];
-    let next = unpack_bits64(input, start, &mut coeffs, bound, bits_for_signed64(bound))?;
-    Some((coeffs, next))
-}
-
-/// [`unpack_poly64`], but adding each coefficient into `acc` instead of
-/// returning the polynomial, so a sum of packed polynomials never holds them
-/// individually. `None` under the same condition as [`unpack_poly64`]; `acc`
-/// then already holds the sum including this polynomial's decoded values.
+/// Read one polynomial packed by [`pack_poly64`] starting at `start`, add its
+/// coefficients (centered) into `acc` and return the next byte index, so a
+/// sum of packed polynomials never holds them individually. `None` if a field
+/// holds a value above `modulus - 1`, as for [`unpack_poly`]; `acc` then
+/// already holds the sum including this polynomial's decoded values.
 pub(crate) fn add_unpacked_poly64(
     input: &[u8],
     start: usize,
@@ -309,6 +278,32 @@ mod tests {
     use chipmunk_code::HVC_MODULUS;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha20Rng;
+
+    /// [`unpack_bits`] for `i64` values of up to 56 bits, on the decoder
+    /// [`add_unpacked_poly64`] uses.
+    fn unpack_bits64(
+        input: &[u8],
+        start_byte: usize,
+        values: &mut [i64],
+        bound: u64,
+        bits: u32,
+    ) -> Option<usize> {
+        let offset = bound as i64;
+        unpack_fields(input, start_byte, values, bound, bits, |v, u| {
+            *v = u as i64 - offset
+        })
+    }
+
+    /// One polynomial packed by [`pack_poly64`], as a sum of one.
+    fn decode_one_poly64(
+        input: &[u8],
+        start: usize,
+        modulus: i64,
+    ) -> Option<([i64; POLY_N], usize)> {
+        let mut coeffs = [0i64; POLY_N];
+        let next = add_unpacked_poly64(input, start, modulus, &mut coeffs)?;
+        Some((coeffs, next))
+    }
 
     /// The byte-at-a-time decoder `unpack_bits` and `unpack_bits64` used to
     /// be, kept as the reference they must agree with.
@@ -385,11 +380,11 @@ mod tests {
         unpack_bits64(&[0u8; 22], 0, &mut values, 1 << 44, 46);
     }
 
-    /// Adding a packed polynomial into a sum gives the same sum as unpacking
-    /// it and adding the result, ends at the same byte, and rejects the same
-    /// non-canonical field.
+    /// Adding packed polynomials into a sum gives the sum of their centered
+    /// representatives, ends at the last byte, and rejects a non-canonical
+    /// field.
     #[test]
-    fn add_unpacked_matches_unpack_then_add() {
+    fn add_unpacked_sums_the_packed_polynomials() {
         let mut rng = ChaCha20Rng::from_seed([109u8; 32]);
         let q = KAHE_MODULUS;
         let polys: Vec<[i64; POLY_N]> = (0..3)
@@ -399,23 +394,22 @@ mod tests {
         for p in &polys {
             pack_poly64(p, q, &mut bytes);
         }
-        let (mut want, mut got) = ([0i64; POLY_N], [0i64; POLY_N]);
-        let (mut s1, mut s2) = (3, 3);
-        for _ in &polys {
-            let (p, next) = unpack_poly64(&bytes, s1, q).unwrap();
-            for (w, c) in want.iter_mut().zip(p) {
-                *w += c;
+        let mut want = [0i64; POLY_N];
+        for p in &polys {
+            for (w, &c) in want.iter_mut().zip(p) {
+                *w += center_i64(c, q);
             }
-            s1 = next;
-            s2 = add_unpacked_poly64(&bytes, s2, q, &mut got).unwrap();
+        }
+        let (mut got, mut start) = ([0i64; POLY_N], 3);
+        for _ in &polys {
+            start = add_unpacked_poly64(&bytes, start, q, &mut got).unwrap();
         }
         assert_eq!(got, want);
-        assert_eq!((s1, s2), (bytes.len(), bytes.len()));
+        assert_eq!(start, bytes.len());
 
         // A field holding q decodes to (q + 1) / 2 ≡ -(q - 1) / 2 and is rejected.
         let bits = bits_for_signed64((q / 2) as u64);
         set_field(&mut bytes, 3 * 8 + 7 * bits as usize, bits, q as u64);
-        assert!(unpack_poly64(&bytes, 3, q).is_none());
         assert!(add_unpacked_poly64(&bytes, 3, q, &mut [0; POLY_N]).is_none());
     }
 
@@ -454,7 +448,7 @@ mod tests {
             }
             let mut out = Vec::new();
             pack_poly64(&coeffs, m, &mut out);
-            let (back, _) = unpack_poly64(&out, 0, m).unwrap();
+            let (back, _) = decode_one_poly64(&out, 0, m).unwrap();
             for (&a, &b) in coeffs.iter().zip(&back) {
                 assert_eq!(a.rem_euclid(m), b.rem_euclid(m));
                 assert!(2 * b.abs() < m);
@@ -481,7 +475,7 @@ mod tests {
         let bits = 64 - ((KAHE_MODULUS - 1) as u64).leading_zeros();
         assert_eq!(out.len(), (POLY_N * bits as usize).div_ceil(8));
         assert_eq!(out.len(), poly_packed_len64(KAHE_MODULUS));
-        let (back, next) = unpack_poly64(&out, 0, KAHE_MODULUS).unwrap();
+        let (back, next) = decode_one_poly64(&out, 0, KAHE_MODULUS).unwrap();
         assert_eq!(next, out.len());
         for (&a, &b) in coeffs.iter().zip(&back) {
             assert_eq!(a.rem_euclid(KAHE_MODULUS), b.rem_euclid(KAHE_MODULUS));
@@ -518,16 +512,18 @@ mod tests {
         coeffs[5] = -h;
         let mut good = Vec::new();
         pack_poly64(&coeffs, m, &mut good);
-        assert!(unpack_poly64(&good, 0, m).is_some());
+        assert!(decode_one_poly64(&good, 0, m).is_some());
         let mut largest = good.clone();
         set_field(&mut largest, 5 * bits as usize, bits, (m - 1) as u64);
         assert_eq!(
-            unpack_poly64(&largest, 0, m).expect("m - 1 is canonical").0[5],
+            decode_one_poly64(&largest, 0, m)
+                .expect("m - 1 is canonical")
+                .0[5],
             h
         );
         let mut second = good;
         set_field(&mut second, 5 * bits as usize, bits, m as u64);
-        assert!(unpack_poly64(&second, 0, m).is_none());
+        assert!(decode_one_poly64(&second, 0, m).is_none());
     }
 
     // packing is exact at the edges of the range, including bounds that are

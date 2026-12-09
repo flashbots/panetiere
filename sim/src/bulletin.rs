@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use panetiere::protocol::{round_wire_sizes, Commitment};
+use panetiere::protocol::round_wire_sizes;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
@@ -64,17 +64,20 @@ pub(crate) fn split_post(post: &[u8]) -> (&[u8], &[u8]) {
 }
 
 /// Servers only need the commitment, so it is split out here and served on
-/// its own instead of making every server download every ciphertext.
+/// its own instead of making every server download every ciphertext. The
+/// servers and the recipient parse what they download.
 async fn post_client(
     State(sessions): State<Sessions>,
     Path((session, id)): Path<(String, u32)>,
     body: Bytes,
 ) -> Result<(), (StatusCode, String)> {
+    if body.len() < round_wire_sizes(1, 0, 1).client_commitment() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("post from client {id} is shorter than a commitment"),
+        ));
+    }
     let (_, commitment) = split_post(&body);
-    Commitment::from_bytes(commitment).ok_or((
-        StatusCode::BAD_REQUEST,
-        format!("post from client {id} does not end in a commitment"),
-    ))?;
     let commitment = Bytes::copy_from_slice(commitment);
     let mut sessions = sessions.lock().await;
     let s = sessions.entry(session).or_default();

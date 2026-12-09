@@ -10,6 +10,10 @@
 //! Dec(c, sk):  ((c − a·sk) mod q_kahe) reduced mod t   (centered representatives)
 //! ```
 //!
+//! Enc is computed in two steps: [`KaheScheme::enc_zero`] gives
+//! `a·sk + t·e` before the message exists, and
+//! [`Ciphertext::add_plaintext`] adds `m` once it does.
+//!
 //! Parameters:
 //! - `a ∈ R_{q_kahe}^μ` — public vector.
 //! - `sk ← D_σ` — a single discrete-Gaussian ring element.
@@ -20,7 +24,9 @@
 //!   `Σm mod t`.
 
 use crate::dgauss;
-use crate::packing::{bits_for_signed64, MAX_BITS64};
+use crate::packing::{
+    add_unpacked_poly64, bits_for_signed64, pack_poly64, poly_packed_len64, MAX_BITS64,
+};
 use crate::rings::{center_i64, MU_MAX, RHO_MAX};
 use crate::{
     pointwise_dot_kahe, CsPoly, KaheNTTPoly, KahePoly, CS_MODULUS_OVER_TWO, KAHE_MODULUS,
@@ -31,7 +37,7 @@ use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
 
 /// KAHE scheme contract.
-pub trait KaheScheme {
+pub(crate) trait KaheScheme {
     type Params;
     type Key: Clone;
     type AggKey: Clone;
@@ -39,11 +45,13 @@ pub trait KaheScheme {
     type Ciphertext: Clone;
 
     fn gen<R: CryptoRng + Rng>(rng: &mut R, pp: &Self::Params) -> Self::Key;
-    fn enc<R: CryptoRng + Rng>(
+    /// The encryption of zero under `k`, to which the plaintext is added
+    /// later ([`Ciphertext::add_plaintext`]): together they are the paper's
+    /// `Enc(k, m)`.
+    fn enc_zero<R: CryptoRng + Rng>(
         rng: &mut R,
         pp: &Self::Params,
         k: &Self::Key,
-        m: &Self::Message,
     ) -> Self::Ciphertext;
     fn dec(pp: &Self::Params, c: &Self::Ciphertext, k: &Self::AggKey) -> Self::Message;
     #[cfg(test)]
@@ -52,16 +60,16 @@ pub trait KaheScheme {
     fn agg_key(ks: &[Self::Key]) -> Self::AggKey;
 }
 
-pub struct KaheParams {
-    pub a_ntt: Vec<KaheNTTPoly>,
-    pub mu_kahe: usize,
-    pub t_modulus: u64,
+pub(crate) struct KaheParams {
+    pub(crate) a_ntt: Vec<KaheNTTPoly>,
+    pub(crate) mu_kahe: usize,
+    pub(crate) t_modulus: u64,
 }
 
 /// A *fresh* KAHE key — one discrete-Gaussian ring element. Only valid input to
-/// [`KaheScheme::enc`].
+/// [`KaheScheme::enc_zero`].
 #[derive(Clone)]
-pub struct KaheKey(KahePoly);
+pub(crate) struct KaheKey(KahePoly);
 
 impl KaheKey {
     pub(crate) fn inner(&self) -> &KahePoly {
@@ -71,13 +79,13 @@ impl KaheKey {
 
 /// Aggregate KAHE key — element of `R_{q_kahe}`
 #[derive(Clone)]
-pub struct KaheAggKey(KahePoly);
+pub(crate) struct KaheAggKey(KahePoly);
 
 impl KaheAggKey {
     pub(crate) fn inner(&self) -> &KahePoly {
         &self.0
     }
-    pub fn from_component(component: KahePoly) -> Self {
+    pub(crate) fn from_component(component: KahePoly) -> Self {
         Self(component)
     }
 }
@@ -90,6 +98,139 @@ const _: () = assert!(
     bits_for_signed64((KAHE_MODULUS / 2) as u64) <= MAX_BITS64,
     "KAHE coefficients should fit the 64-bit packer"
 );
+
+/// A KAHE ciphertext: one ring element per plaintext element.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Ciphertext(Vec<KahePoly>);
+
+/// Most ciphertexts [`Ciphertext::sum_from_bytes`] sums: a field of
+/// `⌈log₂ q⌉` bits, less the offset `(q-1)/2`, is below `2q` in absolute
+/// value, even one that's then rejected, and the sums must stay in `i64`.
+const MAX_SUMMANDS: usize = (i64::MAX / (2 * KAHE_MODULUS)) as usize;
+
+/// Why bytes are not the wire form of a ciphertext.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CiphertextDecodeError {
+    /// The bytes are not as long as a ciphertext of the expected width.
+    WrongLength,
+    /// A coefficient is not a canonical residue, which the encoder never
+    /// writes.
+    OutOfRange,
+}
+
+impl Ciphertext {
+    /// The ring elements, one per plaintext element.
+    pub(crate) fn polys(&self) -> &[KahePoly] {
+        &self.0
+    }
+
+    /// Adds `plaintext` to what this ciphertext encrypts: an encryption of
+    /// `m` becomes one of `m + plaintext` under the same key, since this
+    /// scheme encrypts as `m + a·sk + t·e`. A client encrypts zero
+    /// ([`KaheScheme::enc_zero`]) before its message exists and adds the
+    /// message here.
+    pub(crate) fn add_plaintext(&mut self, plaintext: &[KahePoly]) {
+        assert_eq!(
+            self.0.len(),
+            plaintext.len(),
+            "the plaintext should be as wide as the ciphertext",
+        );
+        self.0
+            .par_iter_mut()
+            .zip(plaintext.par_iter())
+            .for_each(|(c, m)| *c += *m);
+    }
+
+    /// Length of the wire form of a ciphertext of `mu` ring elements.
+    pub(crate) fn wire_len(mu: usize) -> usize {
+        mu * poly_packed_len64(KAHE_MODULUS)
+    }
+
+    /// The wire form: the ring elements, packed one after the other. Its
+    /// length follows from the parameters, so it has no header.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        // Each ring element packs into a whole number of bytes, so they are
+        // packed in parallel, each into its own chunk.
+        let len = poly_packed_len64(KAHE_MODULUS);
+        let mut out = vec![0u8; self.0.len() * len];
+        out.par_chunks_mut(len)
+            .zip(self.0.par_iter())
+            .for_each(|(chunk, p)| {
+                let mut packed = Vec::with_capacity(len);
+                pack_poly64(p.coeffs(), KAHE_MODULUS, &mut packed);
+                chunk.copy_from_slice(&packed);
+            });
+        out
+    }
+
+    /// The sum of the ciphertexts under `pp` in `inputs`, given as their wire
+    /// forms ([`Self::to_bytes`]); the sum of none is zero. Each input is
+    /// unpacked straight into the sum, without building its ring elements.
+    ///
+    /// # Errors
+    ///
+    /// The index of an input that doesn't parse, any one if there are
+    /// several, and why.
+    ///
+    /// # Panics
+    ///
+    /// If there are more inputs than the sum can hold in `i64`, far more
+    /// than any round has.
+    pub(crate) fn sum_from_bytes(
+        pp: &KaheParams,
+        inputs: &[&[u8]],
+    ) -> Result<Self, (usize, CiphertextDecodeError)> {
+        assert!(
+            inputs.len() <= MAX_SUMMANDS,
+            "there should be at most {MAX_SUMMANDS} ciphertexts to sum"
+        );
+        let mu = pp.mu_kahe;
+        let len = Self::wire_len(mu);
+        // One contiguous run of inputs per thread, each summed into its own
+        // accumulator: splitting finer would allocate and merge an
+        // accumulator of `mu` ring elements for every few inputs.
+        let run = inputs.len().div_ceil(rayon::current_num_threads()).max(1);
+        let sum = inputs
+            .par_chunks(run)
+            .enumerate()
+            .map(|(r, inputs)| {
+                let mut sum = vec![[0i64; N]; mu];
+                for (k, bytes) in inputs.iter().enumerate() {
+                    let i = r * run + k;
+                    if bytes.len() != len {
+                        return Err((i, CiphertextDecodeError::WrongLength));
+                    }
+                    let mut start = 0;
+                    for acc in &mut sum {
+                        start = add_unpacked_poly64(bytes, start, KAHE_MODULUS, acc)
+                            .ok_or((i, CiphertextDecodeError::OutOfRange))?;
+                    }
+                }
+                Ok(sum)
+            })
+            .try_reduce_with(|mut a, b| {
+                for (x, y) in a.iter_mut().zip(&b) {
+                    for (x, y) in x.iter_mut().zip(y) {
+                        *x += y;
+                    }
+                }
+                Ok(a)
+            })
+            .transpose()?;
+        let polys = match sum {
+            None => vec![KahePoly::default(); mu],
+            Some(sum) => sum
+                .into_iter()
+                .map(|coeffs| {
+                    let mut p = KahePoly::from_coeffs(coeffs);
+                    p.center();
+                    p
+                })
+                .collect(),
+        };
+        Ok(Self(polys))
+    }
+}
 
 fn pad_poly(a_ntt: &[KaheNTTPoly], sk_ntt: &KaheNTTPoly, i: usize) -> KahePoly {
     KahePoly::from(&pointwise_dot_kahe(
@@ -164,16 +305,14 @@ pub fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
     CsPoly::from_coeffs(coeffs)
 }
 
-pub struct Kahe;
-
-impl KaheParams {
-    pub(crate) fn zero_message(&self) -> Vec<KahePoly> {
-        vec![KahePoly::default(); self.mu_kahe]
-    }
-}
+pub(crate) struct Kahe;
 
 impl Kahe {
-    pub fn setup_with_dims<R: Rng>(rng: &mut R, mu_kahe: usize, t_modulus: u64) -> KaheParams {
+    pub(crate) fn setup_with_dims<R: Rng>(
+        rng: &mut R,
+        mu_kahe: usize,
+        t_modulus: u64,
+    ) -> KaheParams {
         assert!(mu_kahe >= 1, "μ_kahe must be ≥ 1");
         assert!(
             mu_kahe <= MU_MAX,
@@ -209,40 +348,40 @@ impl KaheScheme for Kahe {
     type Key = KaheKey;
     type AggKey = KaheAggKey;
     type Message = Vec<KahePoly>;
-    type Ciphertext = Vec<KahePoly>;
+    type Ciphertext = Ciphertext;
 
     fn gen<R: CryptoRng + Rng>(rng: &mut R, _pp: &KaheParams) -> KaheKey {
         KaheKey(dgauss::sample_poly(rng))
     }
 
-    /// Encrypt up to `μ` plaintext polys under one key `sk`. For position
-    /// `i ∈ [0, μ)`: `c_i = m_i + a_i·sk + t·e_i`, with a fresh `e_i ← D_σ`.
-    fn enc<R: CryptoRng + Rng>(
-        rng: &mut R,
-        pp: &KaheParams,
-        k: &KaheKey,
-        m: &Vec<KahePoly>,
-    ) -> Vec<KahePoly> {
-        debug_assert!(m.len() <= pp.mu_kahe);
+    /// The encryption of zero under one key `sk`: for position `i ∈ [0, μ)`,
+    /// `c_i = a_i·sk + t·e_i`, with a fresh `e_i ← D_σ`.
+    fn enc_zero<R: CryptoRng + Rng>(rng: &mut R, pp: &KaheParams, k: &KaheKey) -> Ciphertext {
         let t = pp.t_modulus as i64;
         let sk_ntt = KaheNTTPoly::from(k.inner());
-        let total = m.len();
+        let total = pp.mu_kahe;
         let seeds = crate::fork_seeds(rng, total);
-        (0..total)
+        let c = (0..total)
             .into_par_iter()
             .map(|i| {
                 let pad = pad_poly(&pp.a_ntt, &sk_ntt, i);
                 let mut item_rng = ChaCha20Rng::from_seed(seeds[i]);
                 let e = dgauss::sample_poly(&mut item_rng);
                 let te = scale_poly(&e, t);
-                m[i] + pad + te
+                pad + te
             })
-            .collect()
+            .collect();
+        Ciphertext(c)
     }
 
     /// `((c_i − a_i·sk_agg) mod q_kahe) reduced mod t`, per position.
-    fn dec(pp: &KaheParams, c: &Vec<KahePoly>, k: &KaheAggKey) -> Vec<KahePoly> {
-        debug_assert!(c.len() <= pp.mu_kahe);
+    fn dec(pp: &KaheParams, c: &Ciphertext, k: &KaheAggKey) -> Vec<KahePoly> {
+        let c = c.polys();
+        debug_assert_eq!(
+            c.len(),
+            pp.mu_kahe,
+            "the ciphertext should be as wide as the parameters"
+        );
         let sk_ntt = KaheNTTPoly::from(k.inner());
         let total = c.len();
         (0..total)
@@ -256,14 +395,14 @@ impl KaheScheme for Kahe {
     }
 
     #[cfg(test)]
-    fn agg_ctxt(cs: &[Vec<KahePoly>]) -> Vec<KahePoly> {
-        let mut sum = vec![KahePoly::default(); cs.first().map_or(0, Vec::len)];
+    fn agg_ctxt(cs: &[Ciphertext]) -> Ciphertext {
+        let mut sum = vec![KahePoly::default(); cs.first().map_or(0, |c| c.0.len())];
         for c in cs {
-            for (s, &p) in sum.iter_mut().zip(c) {
+            for (s, &p) in sum.iter_mut().zip(&c.0) {
                 *s += p;
             }
         }
-        sum
+        Ciphertext(sum)
     }
 
     #[cfg(test)]
@@ -286,6 +425,19 @@ mod tests {
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
+    /// `m` encrypted under `k` as a client encrypts: zero first, then the
+    /// plaintext added.
+    fn encrypt<R: CryptoRng + Rng>(
+        rng: &mut R,
+        pp: &KaheParams,
+        k: &KaheKey,
+        m: &[KahePoly],
+    ) -> Ciphertext {
+        let mut c = Kahe::enc_zero(rng, pp, k);
+        c.add_plaintext(m);
+        c
+    }
+
     fn one_poly<R: Rng>(rng: &mut R) -> KaheParams {
         Kahe::setup_with_dims(rng, 1, PLAINTEXT_MODULUS)
     }
@@ -307,7 +459,7 @@ mod tests {
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
             .collect();
-        let c = Kahe::enc(&mut rng, &pp, &k, &m);
+        let c = encrypt(&mut rng, &pp, &k, &m);
         let agg = Kahe::agg_key(std::slice::from_ref(&k));
         assert_eq!(Kahe::dec(&pp, &c, &agg), m);
     }
@@ -321,7 +473,7 @@ mod tests {
         let mut coeffs = [0i64; N];
         coeffs[..4].copy_from_slice(&[h, -h, h - 1, -h + 1]);
         let m = vec![KahePoly::from_coeffs(coeffs)];
-        let c = Kahe::enc(&mut rng, &pp, &k, &m);
+        let c = encrypt(&mut rng, &pp, &k, &m);
         let agg = Kahe::agg_key(std::slice::from_ref(&k));
         let got = Kahe::dec(&pp, &c, &agg);
         assert_eq!(got[0].coeffs()[..4], [h, -h, h - 1, -h + 1]);
@@ -340,10 +492,10 @@ mod tests {
                     .collect()
             })
             .collect();
-        let ctxts: Vec<Vec<KahePoly>> = keys
+        let ctxts: Vec<Ciphertext> = keys
             .iter()
             .zip(&msgs)
-            .map(|(k, m)| Kahe::enc(&mut rng, &pp, k, m))
+            .map(|(k, m)| encrypt(&mut rng, &pp, k, m))
             .collect();
 
         let agg_c = Kahe::agg_ctxt(&ctxts);
@@ -380,7 +532,7 @@ mod tests {
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
             .collect();
-        let c = Kahe::enc(&mut rng, &pp, &k, &m);
+        let c = encrypt(&mut rng, &pp, &k, &m);
         assert_eq!(Kahe::dec(&pp, &c, &agg), m);
     }
 
@@ -399,10 +551,10 @@ mod tests {
                     .collect()
             })
             .collect();
-        let ctxts: Vec<Vec<KahePoly>> = keys
+        let ctxts: Vec<Ciphertext> = keys
             .iter()
             .zip(&msgs)
-            .map(|(k, m)| Kahe::enc(&mut rng, &pp, k, m))
+            .map(|(k, m)| encrypt(&mut rng, &pp, k, m))
             .collect();
 
         let agg_c = Kahe::agg_ctxt(&ctxts);
@@ -424,8 +576,8 @@ mod tests {
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
             .collect();
-        let c = Kahe::enc(&mut rng, &pp, &k, &m);
-        assert_eq!(c.len(), pp.mu_kahe);
+        let c = encrypt(&mut rng, &pp, &k, &m);
+        assert_eq!(c.polys().len(), pp.mu_kahe);
         let agg = Kahe::agg_key(std::slice::from_ref(&k));
         assert_eq!(Kahe::dec(&pp, &c, &agg), m);
     }
@@ -435,21 +587,6 @@ mod tests {
     fn setup_rejects_mu_above_max() {
         let mut rng = ChaCha20Rng::from_seed([14u8; 32]);
         Kahe::setup_with_dims(&mut rng, MU_MAX + 1, PLAINTEXT_MODULUS);
-    }
-
-    /// A message shorter than `μ` is legal — the trailing positions are unused.
-    #[test]
-    fn round_trip_partial_width() {
-        let mut rng = ChaCha20Rng::from_seed([19u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 20, PLAINTEXT_MODULUS);
-        let k = Kahe::gen(&mut rng, &pp);
-        let m: Vec<KahePoly> = (0..13)
-            .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
-            .collect();
-        let c = Kahe::enc(&mut rng, &pp, &k, &m);
-        assert_eq!(c.len(), 13);
-        let agg = Kahe::agg_key(std::slice::from_ref(&k));
-        assert_eq!(Kahe::dec(&pp, &c, &agg), m);
     }
 
     #[test]
@@ -465,10 +602,10 @@ mod tests {
                     .collect()
             })
             .collect();
-        let ctxts: Vec<Vec<KahePoly>> = keys
+        let ctxts: Vec<Ciphertext> = keys
             .iter()
             .zip(&msgs)
-            .map(|(k, m)| Kahe::enc(&mut rng, &pp, k, m))
+            .map(|(k, m)| encrypt(&mut rng, &pp, k, m))
             .collect();
         let agg_c = Kahe::agg_ctxt(&ctxts);
         let agg_k = Kahe::agg_key(&keys);
@@ -580,9 +717,9 @@ mod tests {
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
             .collect();
-        let c = Kahe::enc(&mut rng, &pp, &k, &m);
+        let c = encrypt(&mut rng, &pp, &k, &m);
         for i in 0..pp.mu_kahe {
-            let mut masked = c[i] - m[i];
+            let mut masked = c.polys()[i] - m[i];
             masked.center();
             let far = masked
                 .coeffs()
@@ -597,9 +734,9 @@ mod tests {
         let mut one = [0i64; N];
         one[0] = 1;
         let unit_key = KaheKey(KahePoly::from_coeffs(one));
-        let c_unit = Kahe::enc(&mut rng, &pp, &unit_key, &m);
+        let c_unit = encrypt(&mut rng, &pp, &unit_key, &m);
         let unmasked: Vec<KahePoly> = (0..pp.mu_kahe)
-            .map(|i| c_unit[i] - m[i] - KahePoly::from(&pp.a_ntt[i]))
+            .map(|i| c_unit.polys()[i] - m[i] - KahePoly::from(&pp.a_ntt[i]))
             .collect();
         assert_scaled_noise(&pp, &unmasked);
     }
@@ -611,8 +748,113 @@ mod tests {
         let pp = one_poly(&mut rng);
         let k = Kahe::gen(&mut rng, &pp);
         let m = vec![rand_message_poly(&mut rng, pp.t_modulus)];
-        let first = Kahe::enc(&mut rng, &pp, &k, &m);
-        let second = Kahe::enc(&mut rng, &pp, &k, &m);
+        let first = encrypt(&mut rng, &pp, &k, &m);
+        let second = encrypt(&mut rng, &pp, &k, &m);
         assert!(first != second);
+    }
+
+    fn rand_ciphertext<R: Rng>(rng: &mut R, pp: &KaheParams) -> Ciphertext {
+        Ciphertext((0..pp.mu_kahe).map(|_| KahePoly::rand_poly(rng)).collect())
+    }
+
+    /// The same ciphertext with every ring element in centered
+    /// representatives, as decoding gives it.
+    fn centered(c: &Ciphertext) -> Ciphertext {
+        let mut c = c.clone();
+        for p in &mut c.0 {
+            p.center();
+        }
+        c
+    }
+
+    /// The wire form is the ring elements, each packed on its own, one after
+    /// the other, as long as `wire_len` says.
+    #[test]
+    fn ciphertext_is_its_ring_elements_packed_one_after_the_other() {
+        let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
+        let pp = Kahe::setup_with_dims(&mut rng, 5, PLAINTEXT_MODULUS);
+        let c = rand_ciphertext(&mut rng, &pp);
+        let mut serial = Vec::new();
+        for p in c.polys() {
+            pack_poly64(p.coeffs(), KAHE_MODULUS, &mut serial);
+        }
+        assert_eq!(c.to_bytes(), serial);
+        assert_eq!(serial.len(), Ciphertext::wire_len(pp.mu_kahe));
+    }
+
+    /// A ciphertext parses back from its wire form as a sum of one, and a
+    /// sum of several is the sum of the ciphertexts; the sum of none is zero.
+    #[test]
+    fn ciphertexts_sum_from_their_bytes() {
+        let mut rng = ChaCha20Rng::from_seed([5u8; 32]);
+        let pp = Kahe::setup_with_dims(&mut rng, 3, PLAINTEXT_MODULUS);
+        let cs: Vec<Ciphertext> = (0..5).map(|_| rand_ciphertext(&mut rng, &pp)).collect();
+        let bytes: Vec<Vec<u8>> = cs.iter().map(Ciphertext::to_bytes).collect();
+        let inputs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+
+        assert_eq!(
+            Ciphertext::sum_from_bytes(&pp, &inputs[..1]),
+            Ok(centered(&cs[0]))
+        );
+        assert_eq!(
+            Ciphertext::sum_from_bytes(&pp, &inputs),
+            Ok(centered(&Kahe::agg_ctxt(&cs)))
+        );
+        assert_eq!(
+            Ciphertext::sum_from_bytes(&pp, &[]),
+            Ok(Ciphertext(vec![KahePoly::default(); 3]))
+        );
+    }
+
+    /// An input that doesn't parse is named by its index: one of the wrong
+    /// length, or with a field above `q - 1` in its second ring element.
+    #[test]
+    fn ciphertexts_that_dont_parse_are_named() {
+        let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
+        let pp = Kahe::setup_with_dims(&mut rng, 2, PLAINTEXT_MODULUS);
+        let good = rand_ciphertext(&mut rng, &pp).to_bytes();
+        let mut longer = rand_ciphertext(&mut rng, &pp);
+        longer.0.push(KahePoly::rand_poly(&mut rng));
+        let longer = longer.to_bytes();
+        let mut non_canonical = good.clone();
+        let bits = 8 * poly_packed_len64(KAHE_MODULUS) / N;
+        let at = 8 * poly_packed_len64(KAHE_MODULUS) + 5 * bits;
+        crate::packing::set_field(&mut non_canonical, at, bits as u32, KAHE_MODULUS as u64);
+        for (bad, why) in [
+            (&good[1..], CiphertextDecodeError::WrongLength),
+            (&longer[..], CiphertextDecodeError::WrongLength),
+            (&non_canonical[..], CiphertextDecodeError::OutOfRange),
+        ] {
+            let inputs = [&good[..], &good[..], &good[..], bad, &good[..]];
+            assert_eq!(Ciphertext::sum_from_bytes(&pp, &inputs), Err((3, why)));
+        }
+    }
+
+    /// With more inputs than threads, each thread sums a run of several, and
+    /// an input that doesn't parse is still named by its index among all. The
+    /// pool has 4 threads, so each run has 25 inputs on any machine.
+    #[test]
+    fn long_sums_name_the_input_that_doesnt_parse() {
+        let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
+        let pp = Kahe::setup_with_dims(&mut rng, 1, PLAINTEXT_MODULUS);
+        let cs: Vec<Ciphertext> = (0..100).map(|_| rand_ciphertext(&mut rng, &pp)).collect();
+        let bytes: Vec<Vec<u8>> = cs.iter().map(Ciphertext::to_bytes).collect();
+        let mut inputs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .expect("a pool of 4 threads should build");
+        pool.install(|| {
+            assert_eq!(
+                Ciphertext::sum_from_bytes(&pp, &inputs),
+                Ok(centered(&Kahe::agg_ctxt(&cs)))
+            );
+            let short = &bytes[71][1..];
+            inputs[71] = short;
+            assert_eq!(
+                Ciphertext::sum_from_bytes(&pp, &inputs),
+                Err((71, CiphertextDecodeError::WrongLength))
+            );
+        });
     }
 }

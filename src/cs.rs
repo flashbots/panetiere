@@ -39,7 +39,6 @@
 //! `sum_openings` correct.
 
 use crate::hvc_stream::StreamingHvcDot;
-#[cfg(test)]
 use crate::hvc_sum::sum_hvc_polys;
 use crate::packing::{
     bits_for_signed, pack_bits, pack_poly, poly_packed_len, unpack_bits, unpack_poly,
@@ -1157,16 +1156,52 @@ impl Commitment {
 
     /// The commitment from its wire form, as
     /// [`ClientOutput::commitment`](crate::protocol::client::ClientOutput::commitment)
-    /// gives it; `None` unless `bytes` is exactly one packed HVC polynomial.
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+    /// gives it.
+    ///
+    /// # Errors
+    ///
+    /// [`CommitmentDecodeError::WrongLength`] unless `bytes` is as long as
+    /// one packed HVC polynomial, and [`CommitmentDecodeError::OutOfRange`]
+    /// if a coefficient is not a canonical residue.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, CommitmentDecodeError> {
         if bytes.len() != commitment_len() {
-            return None;
+            return Err(CommitmentDecodeError::WrongLength);
         }
-        let (coeffs, _) = unpack_poly(bytes, 0, HVC_MODULUS)?;
-        Some(Commitment {
+        let (coeffs, _) =
+            unpack_poly(bytes, 0, HVC_MODULUS).ok_or(CommitmentDecodeError::OutOfRange)?;
+        Ok(Commitment {
             root: HVCPoly::from_coeffs(coeffs),
         })
     }
+
+    /// The sum of the commitments in `inputs`, given as their wire forms
+    /// ([`Self::to_bytes`]); the sum of none is the zero commitment.
+    ///
+    /// # Errors
+    ///
+    /// The index of an input that doesn't parse, any one if there are
+    /// several, and why.
+    pub(crate) fn sum_from_bytes(inputs: &[&[u8]]) -> Result<Self, (usize, CommitmentDecodeError)> {
+        let commitments = inputs
+            .par_iter()
+            .enumerate()
+            .map(|(i, bytes)| Self::from_bytes(bytes).map_err(|e| (i, e)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let roots: Vec<&HVCPoly> = commitments.iter().map(|c| &c.root).collect();
+        Ok(Commitment {
+            root: sum_hvc_polys(&roots),
+        })
+    }
+}
+
+/// Why bytes are not the wire form of a commitment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitmentDecodeError {
+    /// The bytes are not as long as a commitment.
+    WrongLength,
+    /// A coefficient is not a canonical residue, which the encoder never
+    /// writes.
+    OutOfRange,
 }
 
 /// Byte length of the wire form of an opening with `kappa_cs` polynomials
@@ -1332,7 +1367,55 @@ mod tests {
         assert_eq!(bytes.len(), poly_packed_len(HVC_MODULUS));
         assert!(bytes.len() < POLY_N * 4);
         assert_eq!(Commitment::from_bytes(&bytes).unwrap().root, comm.root);
-        assert!(Commitment::from_bytes(&[0u8; 3]).is_none());
+        assert_eq!(
+            Commitment::from_bytes(&[0u8; 3]).err(),
+            Some(CommitmentDecodeError::WrongLength)
+        );
+    }
+
+    /// Commitments sum from their wire forms, the sum of none being zero,
+    /// and an input that doesn't parse is named by its index.
+    #[test]
+    fn commitments_sum_from_their_bytes() {
+        let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
+        let comms: Vec<Commitment> = (0..4)
+            .map(|_| Commitment {
+                root: HVCPoly::rand_poly(&mut rng),
+            })
+            .collect();
+        let bytes: Vec<Vec<u8>> = comms.iter().map(Commitment::to_bytes).collect();
+        let inputs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+        let refs: Vec<&Commitment> = comms.iter().collect();
+        assert_eq!(
+            Commitment::sum_from_bytes(&inputs).unwrap().root,
+            HidingMerkleCommitment::sum_commitment_refs(&refs).root
+        );
+        assert_eq!(
+            Commitment::sum_from_bytes(&[]).unwrap().root,
+            HidingMerkleCommitment::sum_commitment_refs(&[]).root
+        );
+        let short = &bytes[2][1..];
+        assert_eq!(
+            Commitment::sum_from_bytes(&[inputs[0], inputs[1], short]).err(),
+            Some((2, CommitmentDecodeError::WrongLength))
+        );
+        let mut long = bytes[2].clone();
+        long.push(0);
+        assert_eq!(
+            Commitment::sum_from_bytes(&[inputs[0], inputs[1], &long]).err(),
+            Some((2, CommitmentDecodeError::WrongLength))
+        );
+        let mut non_canonical = bytes[2].clone();
+        set_field(
+            &mut non_canonical,
+            0,
+            bits_for_signed((HVC_MODULUS / 2) as u32),
+            HVC_MODULUS as u64,
+        );
+        assert_eq!(
+            Commitment::sum_from_bytes(&[inputs[0], inputs[1], &non_canonical]).err(),
+            Some((2, CommitmentDecodeError::OutOfRange))
+        );
     }
 
     /// A commitment holding a non-canonical field is rejected.
@@ -1348,14 +1431,17 @@ mod tests {
             })),
         };
         let mut bytes = comm.to_bytes();
-        assert!(Commitment::from_bytes(&bytes).is_some());
+        assert!(Commitment::from_bytes(&bytes).is_ok());
         set_field(
             &mut bytes,
             0,
             bits_for_signed((HVC_MODULUS / 2) as u32),
             HVC_MODULUS as u64,
         );
-        assert!(Commitment::from_bytes(&bytes).is_none());
+        assert_eq!(
+            Commitment::from_bytes(&bytes).err(),
+            Some(CommitmentDecodeError::OutOfRange)
+        );
     }
 
     /// The top weight may be one below the smaller modulus, never equal to it.

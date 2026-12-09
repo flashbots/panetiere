@@ -151,7 +151,7 @@ impl<'a> Server<'a> {
     ) -> Result<(FreshOpening, Commitment), PostFault> {
         // the commitment first: parsing it costs less than unsealing
         let commitment = Commitment::from_bytes(post.commitment.as_ref())
-            .ok_or(PostFault::MalformedCommitment)?;
+            .map_err(|_| PostFault::MalformedCommitment)?;
         let opening = unseal(
             self.key,
             sid,

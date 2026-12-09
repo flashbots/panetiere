@@ -3,7 +3,6 @@ mod message;
 pub mod recipient;
 pub mod server;
 
-pub use crate::cs::Commitment;
 pub use crate::iblt::IbltError;
 pub use crate::mse::{Encoding, MseError};
 pub use crate::ng::NgError;
@@ -281,7 +280,7 @@ impl RoundWireSizes {
 /// server's entry is packed for a sum over all of them.
 pub fn round_wire_sizes(n_servers: usize, ctxt_polys: usize, rho: u32) -> RoundWireSizes {
     RoundWireSizes {
-        client_ciphertext: crate::bulletin::ciphertext_len(ctxt_polys),
+        client_ciphertext: crate::kahe::Ciphertext::wire_len(ctxt_polys),
         client_commitment: crate::cs::commitment_len(),
         server_entry: crate::cs::aggregated_opening_len_for(
             n_servers,
