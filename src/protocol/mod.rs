@@ -11,9 +11,12 @@ pub use message::{DecodeError, EncodeError};
 use crate::N;
 use rand::{CryptoRng, Rng};
 
-use crate::cs::{Cs, HidingMerkleCommitment, KAPPA_CS, MU_CS};
-use crate::kahe::{Kahe, KaheParams, SIGMA};
+use crate::cs::{
+    AggregatedOpening, Commitment, Cs, FreshOpening, HidingMerkleCommitment, KAPPA_CS, MU_CS,
+};
+use crate::kahe::{Ciphertext, Kahe, KaheParams, SIGMA};
 use crate::mse::{Mse, MultisetEncoding, KEY_BYTES};
+use crate::pke;
 use crate::rings::{PLAINTEXT_MODULUS, RHO_MAX};
 use crate::sss::ShamirParams;
 
@@ -227,6 +230,29 @@ impl ProtocolParams {
         crate::rings::KAHE_MODULUS as u64
     }
 
+    /// Length in bytes of a client's ciphertext on the wire.
+    pub fn ciphertext_len(&self) -> usize {
+        Ciphertext::wire_len(&self.kahe)
+    }
+
+    /// Length in bytes of a client's commitment on the wire.
+    pub fn commitment_len(&self) -> usize {
+        Commitment::wire_len()
+    }
+
+    /// Length in bytes of one of a client's sealed openings: its opening for
+    /// one server, encrypted to that server.
+    pub fn sealed_opening_len(&self) -> usize {
+        FreshOpening::wire_len(&self.cs) + pke::SEAL_OVERHEAD
+    }
+
+    /// Length in bytes of a server's entry in a round of `complete_posts`
+    /// complete posts: its aggregated opening, packed for a sum over all of
+    /// them.
+    pub fn entry_len(&self, complete_posts: usize) -> usize {
+        AggregatedOpening::wire_len(&self.cs, complete_posts)
+    }
+
     /// The parameter `σ` of the discrete Gaussian distribution of the
     /// coefficients of KAHE keys and errors, with probabilities proportional
     /// to `exp(−x²/(2σ²))`.
@@ -250,45 +276,6 @@ fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
         })
         .last()
         .unwrap_or(0)
-}
-
-/// Exact crypto bytes each role puts on the wire in one round.
-pub struct RoundWireSizes {
-    client_ciphertext: usize,
-    client_commitment: usize,
-    server_entry: usize,
-}
-
-impl RoundWireSizes {
-    /// One client's ciphertext.
-    pub fn client_ciphertext(&self) -> usize {
-        self.client_ciphertext
-    }
-
-    /// One client's commitment to its key shares.
-    pub fn client_commitment(&self) -> usize {
-        self.client_commitment
-    }
-
-    /// One server's entry, its aggregated opening.
-    pub fn server_entry(&self) -> usize {
-        self.server_entry
-    }
-}
-
-/// Sizes without sampling a CRS, for a round of `rho` complete posts: the
-/// server's entry is packed for a sum over all of them.
-pub fn round_wire_sizes(n_servers: usize, ctxt_polys: usize, rho: u32) -> RoundWireSizes {
-    RoundWireSizes {
-        client_ciphertext: crate::kahe::Ciphertext::wire_len(ctxt_polys),
-        client_commitment: crate::cs::commitment_len(),
-        server_entry: crate::cs::aggregated_opening_len_for(
-            n_servers,
-            MU_CS,
-            KAPPA_CS,
-            rho as usize,
-        ),
-    }
 }
 
 /// Parameters whose encoding fits one polynomial: NG for 8 messages of one

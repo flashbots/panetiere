@@ -258,11 +258,12 @@ mod tests {
         for message in [Some(&[7u8; 3][..]), None] {
             let out = client(&mut rng).finalize(&mut rng, message).unwrap();
             assert_eq!(out.client_id(), ClientId(5));
-            assert_eq!(
-                out.ciphertext().len(),
-                Ciphertext::wire_len(pp.message_polys())
-            );
+            assert_eq!(out.ciphertext().len(), pp.ciphertext_len());
+            assert_eq!(out.commitment().len(), pp.commitment_len());
             assert!(Commitment::from_bytes(out.commitment()).is_ok());
+            for (_, sealed) in out.sealed_openings() {
+                assert_eq!(sealed.len(), pp.sealed_opening_len());
+            }
             let servers_sealed_for: Vec<ServerId> =
                 out.sealed_openings().iter().map(|(s, _)| *s).collect();
             assert_eq!(servers_sealed_for, [ServerId(0), ServerId(1), ServerId(2)]);

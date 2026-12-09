@@ -155,7 +155,7 @@ impl CsParams {
 }
 
 #[derive(Clone)]
-pub struct Commitment {
+pub(crate) struct Commitment {
     pub(crate) root: HVCPoly,
 }
 
@@ -232,7 +232,6 @@ impl FreshOpening {
     }
 
     /// Length of the wire form, [`Self::to_bytes`].
-    #[cfg(test)]
     pub(crate) fn wire_len(pp: &CsParams) -> usize {
         Opening::len_within(pp, Self::bounds(pp))
     }
@@ -270,12 +269,17 @@ impl AggregatedOpening {
     /// The bounds of a sum of at most `clients` fresh openings: `clients`
     /// times the fresh bounds, capped at the parameters' aggregate bounds.
     pub(crate) fn bounds(pp: &CsParams, clients: usize) -> Bounds {
-        aggregated_bounds(pp.beta_cs, pp.r_bound, pp.beta_agg_hvc, clients)
+        let clients = u32::try_from(clients).unwrap_or(u32::MAX);
+        Bounds {
+            r: clients.saturating_mul(pp.beta_cs).min(pp.r_bound),
+            digits: clients
+                .saturating_mul(chipmunk_code::ZETA)
+                .min(pp.beta_agg_hvc),
+        }
     }
 
     /// Length of the wire form of a sum of at most `clients` openings,
     /// [`Self::to_bytes`].
-    #[cfg(test)]
     pub(crate) fn wire_len(pp: &CsParams, clients: usize) -> usize {
         Opening::len_within(pp, Self::bounds(pp, clients))
     }
@@ -1123,33 +1127,20 @@ unsafe fn wrapping_add_avx2_impl(acc: &mut [i32; POLY_N], v: &[i32; POLY_N]) {
     }
 }
 
-// ============================================================
-// Tight bit-packing for Openings (wire-format compaction).
-// ============================================================
-//
-// An opening has 3 regions, packed at the bounds of the opening's type
-// (`FreshOpening::bounds`, `AggregatedOpening::bounds`):
-//   r            (κ_cs CS polys, at the bound on r)
-//   leaf digits  (ξ · HVC_WIDTH HVC polys, at the bound on the digits)
-//   path         (τ · 2 · HVC_WIDTH HVC polys, at the bound on the digits)
-//
-// Tight pack uses just enough bits per coefficient for each region's bound b,
-// ⌈log₂(2b + 1)⌉: for a fresh opening 8 bits for r (β_cs = 120) and
-// ⌈log₂(2·ZETA + 1)⌉ = ⌈log₂(791)⌉ = 10 bits for the digits.
-
 // The commitment goes on the wire with each coefficient packed as its
 // centered representative, in `[-(q-1)/2, (q-1)/2]`, unique only for an odd
 // `q`.
 const _: () = assert!(HVC_MODULUS % 2 == 1, "HVC_MODULUS should be odd");
 
-pub(crate) fn commitment_len() -> usize {
-    poly_packed_len(HVC_MODULUS)
-}
-
 impl Commitment {
+    /// Length of the wire form, [`Self::to_bytes`]: one HVC polynomial.
+    pub(crate) fn wire_len() -> usize {
+        poly_packed_len(HVC_MODULUS)
+    }
+
     /// Bit-packed wire form: the single HVC root packed against `HVC_MODULUS`.
     pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(commitment_len());
+        let mut out = Vec::with_capacity(Self::wire_len());
         pack_poly(self.root.coeffs(), HVC_MODULUS, &mut out);
         out
     }
@@ -1164,7 +1155,7 @@ impl Commitment {
     /// one packed HVC polynomial, and [`CommitmentDecodeError::OutOfRange`]
     /// if a coefficient is not a canonical residue.
     pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, CommitmentDecodeError> {
-        if bytes.len() != commitment_len() {
+        if bytes.len() != Self::wire_len() {
             return Err(CommitmentDecodeError::WrongLength);
         }
         let (coeffs, _) =
@@ -1204,6 +1195,20 @@ pub(crate) enum CommitmentDecodeError {
     OutOfRange,
 }
 
+// ============================================================
+// Tight bit-packing for Openings (wire-format compaction).
+// ============================================================
+//
+// An opening has 3 regions, packed at the bounds of the opening's type
+// (`FreshOpening::bounds`, `AggregatedOpening::bounds`):
+//   r            (κ_cs CS polys, at the bound on r)
+//   leaf digits  (ξ · HVC_WIDTH HVC polys, at the bound on the digits)
+//   path         (τ · 2 · HVC_WIDTH HVC polys, at the bound on the digits)
+//
+// Tight pack uses just enough bits per coefficient for each region's bound b,
+// ⌈log₂(2b + 1)⌉: for a fresh opening 8 bits for r (β_cs = 120) and
+// ⌈log₂(2·ZETA + 1)⌉ = ⌈log₂(791)⌉ = 10 bits for the digits.
+
 /// Byte length of the wire form of an opening with `kappa_cs` polynomials
 /// in `r` and `xi` leaf elements under a path of `depth` levels, packed at the
 /// widths for `bounds`.
@@ -1214,8 +1219,8 @@ fn opening_len(kappa_cs: usize, xi: usize, depth: usize, bounds: Bounds) -> usiz
 }
 
 /// Why bytes are not the wire form of an opening.
-#[derive(Debug, PartialEq, Eq)]
-pub enum OpeningDecodeError {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OpeningDecodeError {
     /// The bytes are not as long as the parameters prescribe.
     WrongLength,
     /// A coefficient lies outside its bound, which the encoder never writes.
@@ -1283,43 +1288,17 @@ impl Opening {
     }
 }
 
-/// Bounds for a sum of the openings of at most `clients` clients: `clients`
-/// times the fresh bounds, capped at the aggregate bounds.
-fn aggregated_bounds(beta_cs: u32, r_bound: u32, beta_agg_hvc: u32, clients: usize) -> Bounds {
-    let clients = u32::try_from(clients).unwrap_or(u32::MAX);
-    Bounds {
-        r: clients.saturating_mul(beta_cs).min(r_bound),
-        digits: clients
-            .saturating_mul(chipmunk_code::ZETA)
-            .min(beta_agg_hvc),
-    }
-}
-
 /// One committed value per server: the Shamir share of the single KAHE key
 pub(crate) const MU_CS: usize = 1;
 /// BDLOP randomness width
 pub(crate) const KAPPA_CS: usize = 5;
 /// Fresh per-opening randomness radius.
-pub const BETA_CS: u32 = 120;
+pub(crate) const BETA_CS: u32 = 120;
 /// Aggregate verify bound: `ρ_max·β_cs` at `ρ_max = 300`.
-pub const R_BOUND: u32 = RHO_MAX * BETA_CS;
+pub(crate) const R_BOUND: u32 = RHO_MAX * BETA_CS;
 /// Aggregated HVC digit bound: `ρ_max·ζ`.
-pub fn beta_agg_hvc() -> u32 {
+pub(crate) fn beta_agg_hvc() -> u32 {
     RHO_MAX * chipmunk_code::ZETA
-}
-
-/// Length of a server's entry, the aggregated opening of at most `clients`
-/// clients, from the dimensions alone, so a caller sizing a wire budget does
-/// not have to sample a CRS to ask.
-pub(crate) fn aggregated_opening_len_for(
-    n_servers: usize,
-    mu_cs: usize,
-    kappa_cs: usize,
-    clients: usize,
-) -> usize {
-    let depth = n_servers.next_power_of_two().max(2).trailing_zeros() as usize;
-    let bounds = aggregated_bounds(BETA_CS, R_BOUND, beta_agg_hvc(), clients);
-    opening_len(kappa_cs, 1 + mu_cs, depth, bounds)
 }
 
 #[cfg(test)]
@@ -2326,9 +2305,10 @@ mod tests {
         );
     }
 
-    // the size a caller budgets for a server's entry is the size it packs to
+    /// The length a caller budgets for a server's entry is the length it
+    /// packs to.
     #[test]
-    fn aggregated_size_estimate_matches_the_packed_bytes() {
+    fn aggregated_wire_len_matches_the_packed_bytes() {
         // the openings are summed at the position they were taken from
         const POSITION: usize = 0;
         let mut rng = ChaCha20Rng::from_seed([119u8; 32]);
@@ -2347,11 +2327,6 @@ mod tests {
             let wire = agg.to_bytes(&pp).len();
             assert_eq!(
                 AggregatedOpening::wire_len(&pp, clients),
-                wire,
-                "n_servers={n_servers} μ_cs={mu_cs}"
-            );
-            assert_eq!(
-                aggregated_opening_len_for(n_servers, mu_cs, KAPPA_CS, clients),
                 wire,
                 "n_servers={n_servers} μ_cs={mu_cs}"
             );

@@ -141,9 +141,9 @@ impl Ciphertext {
             .for_each(|(c, m)| *c += *m);
     }
 
-    /// Length of the wire form of a ciphertext of `mu` ring elements.
-    pub(crate) fn wire_len(mu: usize) -> usize {
-        mu * poly_packed_len64(KAHE_MODULUS)
+    /// Length of the wire form of a ciphertext under `pp`.
+    pub(crate) fn wire_len(pp: &KaheParams) -> usize {
+        pp.mu_kahe * poly_packed_len64(KAHE_MODULUS)
     }
 
     /// The wire form: the ring elements, packed one after the other. Its
@@ -185,7 +185,7 @@ impl Ciphertext {
             "there should be at most {MAX_SUMMANDS} ciphertexts to sum"
         );
         let mu = pp.mu_kahe;
-        let len = Self::wire_len(mu);
+        let len = Self::wire_len(pp);
         // One contiguous run of inputs per thread, each summed into its own
         // accumulator: splitting finer would allocate and merge an
         // accumulator of `mu` ring elements for every few inputs.
@@ -779,7 +779,7 @@ mod tests {
             pack_poly64(p.coeffs(), KAHE_MODULUS, &mut serial);
         }
         assert_eq!(c.to_bytes(), serial);
-        assert_eq!(serial.len(), Ciphertext::wire_len(pp.mu_kahe));
+        assert_eq!(serial.len(), Ciphertext::wire_len(&pp));
     }
 
     /// A ciphertext parses back from its wire form as a sum of one, and a
