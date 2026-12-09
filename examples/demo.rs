@@ -8,12 +8,12 @@
 
 use std::collections::HashMap;
 
-use panetiere::bulletin::InMemoryBulletin;
+use panetiere::bulletin::{InMemoryBulletin, ServerBulletinEntry};
 use panetiere::pke;
 use panetiere::protocol::client::{Client, ClientOutput};
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
-use panetiere::protocol::server::{run_server_round, unseal_opening, ServerInbox};
-use panetiere::protocol::{ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId};
+use panetiere::protocol::server::Server;
+use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
@@ -75,7 +75,7 @@ fn main() {
     // Each client posts its whole output on the bulletin: the ciphertext and
     // the commitment, and one sealed opening per server, which only that
     // server can open. A transport carries the wire bytes.
-    let bulletin = InMemoryBulletin::new();
+    let bulletin = InMemoryBulletin::new(n_clients, N_SERVERS);
     for i in 0..n_clients {
         let cid = ClientId::new(i as u32);
         let output = Client::new(&mut rng, &pp, &session, cid, &servers)
@@ -84,43 +84,21 @@ fn main() {
         bulletin.publish_client(output);
     }
 
-    // Whoever fixes the canonical set announces it; here everyone took part.
-    let canonical: Vec<ClientId> = (0..n_clients as u32).map(ClientId::new).collect();
-    bulletin.publish_canonical(canonical.clone());
+    // The complete posts, those with a sealed opening for every server, are
+    // the set the round runs over. Every server and the recipient derive the
+    // same set from the bulletin; here every client's post is complete.
+    let complete = bulletin.complete_clients();
+    let posts = bulletin.clients();
 
     // Each server unseals its own openings, each holding its Shamir share of
     // a client's KAHE key, and checks every opening against the client's
     // commitment before summing, so a bad client cannot get a server blamed.
-    let posts = bulletin.clients();
-    let commitments: Vec<(ClientId, Commitment)> = posts
-        .iter()
-        .map(|post| {
-            let commitment =
-                Commitment::from_bytes(post.commitment()).expect("every commitment should parse");
-            (post.client_id(), commitment)
-        })
-        .collect();
     for ((sid, _), key) in servers.iter().zip(&server_keys) {
-        let items = posts
-            .iter()
-            .map(|post| {
-                let (_, sealed) = post
-                    .sealed_openings()
-                    .iter()
-                    .find(|(s, _)| s == sid)
-                    .expect("every client should seal an opening for every server");
-                let opening = unseal_opening(key, &session, post.client_id(), *sid, sealed)
-                    .expect("every opening should unseal");
-                (post.client_id(), opening)
-            })
-            .collect();
-        let entry = run_server_round(
-            &pp,
-            &ServerInbox::new(*sid, items),
-            &canonical,
-            &commitments,
-        )
-        .expect("every canonical client should have posted");
+        let inputs = bulletin.server_view(*sid);
+        let bytes = Server::new(&pp, *sid, key)
+            .run(&session, &inputs)
+            .expect("every complete post should be valid");
+        let entry = ServerBulletinEntry::try_from_bytes(&bytes).expect("the entry should parse");
         bulletin.publish_server(entry);
     }
 
@@ -128,7 +106,7 @@ fn main() {
     // whose shares fail their opening, then decrypts.
     let by_client: HashMap<ClientId, &ClientOutput> =
         posts.iter().map(|post| (post.client_id(), post)).collect();
-    let policy = SetPolicy::anchored(&canonical, MIN_CLIENTS, n_clients);
+    let policy = SetPolicy::anchored(&complete, MIN_CLIENTS, n_clients);
     let recovered = recover_unverified_direct_from_bytes(
         &pp,
         &policy,

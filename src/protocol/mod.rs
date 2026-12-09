@@ -52,6 +52,8 @@ pub(crate) fn element_bytes(frame_bytes: usize) -> usize {
     NONCE_BYTES + frame_bytes
 }
 
+/// A client's index in a round, below [`ProtocolParams::max_clients`]: the
+/// slot its post takes.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub struct ClientId(pub(crate) u32);
 
