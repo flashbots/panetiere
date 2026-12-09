@@ -2,10 +2,10 @@
 //! and the shape of its inputs.
 
 use super::Round;
-use crate::cs::Opening;
 use crate::protocol::recipient::{
-    BadServerEntry, EntryFault, Recipient, RecipientError, RecipientInput,
+    BadServerEntry, Decrypted, EntryFault, Recipient, RecipientError, RecipientInput,
 };
+use crate::protocol::server::{Server, ServerInput};
 use crate::protocol::{ClientId, DecodeError, PostFault, ServerId, SessionId};
 use crate::KahePoly;
 use rand::SeedableRng;
@@ -54,9 +54,9 @@ fn invalid_entries_are_left_out_and_reported() {
     );
 }
 
-/// An entry that doesn't parse, a valid entry in another server's slot, an
-/// entry that claims another server, and an entry at another position of
-/// the tree, are faults of the server in that slot.
+/// An entry that doesn't parse and a valid entry in another server's slot
+/// are faults of the server in that slot: an entry opens the summed
+/// commitments only at the position of the server that computed it.
 #[test]
 fn malformed_or_misplaced_entries_are_faults() {
     let (r, want) = round(4, 5, 4);
@@ -75,31 +75,6 @@ fn malformed_or_misplaced_entries_are_faults() {
             bad(2, EntryFault::InvalidOpening)
         ]
     );
-
-    let honest = r.entries();
-    let tampered = |from: usize, change: &dyn Fn(&mut Opening)| {
-        r.tamper_entry(honest[from].as_ref().unwrap(), change)
-    };
-    for (slot, entry) in [
-        // claims another server
-        (3, tampered(3, &|opening| opening.server_index += 1)),
-        // another position of the tree
-        (4, tampered(4, &|opening| opening.path_index -= 1)),
-        // server 0's entry, claiming server 1: it still opens the sum at
-        // server 0's position
-        (1, tampered(0, &|opening| opening.server_index = 1)),
-    ] {
-        let mut entries = honest.clone();
-        entries[slot] = Some(entry);
-        let decrypted = r
-            .run_to_plaintext(&entries)
-            .expect("four valid entries should be enough");
-        assert_eq!(decrypted.plaintext, want);
-        assert_eq!(
-            decrypted.bad_entries,
-            vec![bad(slot as u32, EntryFault::InvalidOpening)]
-        );
-    }
 }
 
 /// A missing entry is not a fault: an honest server publishes nothing for a
@@ -144,36 +119,34 @@ fn fewer_valid_entries_than_the_threshold_fail() {
 }
 
 /// The servers and the recipient have to agree on the complete posts. If
-/// the recipient counts a post the servers didn't, or the other way round,
-/// no entry opens its sum.
+/// the recipient counts a post the servers didn't, or the other way round, no
+/// entry is valid: whether an entry still parses depends on whether the
+/// packing widths for the two counts differ, but none opens the sum.
 #[test]
 fn recipient_and_servers_on_other_posts_fail() {
     let mut rng = ChaCha20Rng::from_seed([11; 32]);
     let (mut r, _) = Round::of_random_plaintexts(&mut rng, 4, 3, SESSION);
-    let every_entry_bad = || {
-        Some(RecipientError::NotEnoughServers {
-            valid: 0,
-            need: 3,
-            bad_entries: (0..4).map(|i| bad(i, EntryFault::InvalidOpening)).collect(),
-        })
+    let every_entry_bad = |result: Result<Decrypted, RecipientError>| {
+        matches!(
+            result,
+            Err(RecipientError::NotEnoughServers { valid: 0, need: 3, bad_entries })
+                if bad_entries.iter().map(|bad| bad.server.0).eq(0..4)
+        )
     };
     let entries = r.entries();
 
     // the recipient leaves out a post the servers summed
     let mut posts = r.recipient_posts();
     posts[1] = None;
-    assert_eq!(
-        Recipient::new(&r.pp)
-            .run_to_plaintext(&posts, &entries)
-            .err(),
-        every_entry_bad()
-    );
+    assert!(every_entry_bad(
+        Recipient::new(&r.pp).run_to_plaintext(&posts, &entries)
+    ));
 
     // the recipient sums a post the servers didn't see
     let t = r.pp.kahe.t_modulus;
     let m = super::rand_message_poly(&mut rng, t);
     r.post_plaintext(&mut rng, &[m]);
-    assert_eq!(r.run_to_plaintext(&entries).err(), every_entry_bad());
+    assert!(every_entry_bad(r.run_to_plaintext(&entries)));
 }
 
 /// A post whose ciphertext or commitment doesn't parse is its client's
@@ -245,9 +218,23 @@ fn more_slots_than_the_parameters_support_are_errors() {
 #[test]
 fn empty_round_has_no_messages() {
     let (r, _) = round(9, 4, 0);
-    let posts = vec![None::<RecipientInput<&[u8]>>; 3];
+    let entries: Vec<Option<Vec<u8>>> = r
+        .server_keys
+        .iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let server = Server::new(&r.pp, ServerId(i as u32), key);
+            let posts = [None::<ServerInput<&[u8]>>; 3];
+            Some(
+                server
+                    .run(&SESSION, &posts)
+                    .expect("an empty round should be valid"),
+            )
+        })
+        .collect();
+    let posts = [None::<RecipientInput<&[u8]>>; 3];
     let output = Recipient::new(&r.pp)
-        .run(&SESSION, &posts, &r.entries())
+        .run(&SESSION, &posts, &entries)
         .expect("an empty round should decode");
     assert!(output.messages().is_empty());
     assert!(output.bad_entries().is_empty());

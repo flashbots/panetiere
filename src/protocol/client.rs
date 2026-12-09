@@ -10,7 +10,7 @@ use crate::{CsPoly, KahePoly};
 use super::{opening_aad, ClientId, ServerId, SessionId};
 use super::{EncodeError, ProtocolParams};
 use crate::bulletin::ciphertext_to_bytes;
-use crate::cs::{fresh_opening_pack_bounds, Commitment, Cs, HidingMerkleCommitment, Opening};
+use crate::cs::{Commitment, Cs, FreshOpening, HidingMerkleCommitment};
 use crate::kahe::{kahe_to_cs_centered, Kahe, KaheKey, KaheScheme};
 use crate::pke;
 use crate::sss::ShamirSharing;
@@ -22,14 +22,13 @@ pub(crate) fn seal_opening<R: CryptoRng + Rng>(
     sid: &SessionId,
     client_id: ClientId,
     server_id: ServerId,
-    opening: &Opening,
+    opening: &FreshOpening,
     recipient: &pke::PublicKey,
 ) -> Vec<u8> {
-    let (r_b, t_b) = fresh_opening_pack_bounds(&pp.cs);
     pke::encrypt(
         rng,
         recipient,
-        &opening.pack(r_b, t_b).to_bytes(),
+        &opening.to_bytes(&pp.cs),
         &opening_aad(sid, client_id, server_id),
     )
 }
@@ -40,7 +39,7 @@ pub(crate) fn seal_openings<R: CryptoRng + Rng>(
     pp: &ProtocolParams,
     sid: &SessionId,
     client_id: ClientId,
-    openings: &[Opening],
+    openings: &[FreshOpening],
     servers: &[(ServerId, pke::PublicKey)],
 ) -> SealedOpenings {
     let seeds = crate::fork_seeds(rng, servers.len());
@@ -95,7 +94,7 @@ pub(crate) fn cs_commit<R: Rng>(
     rng: &mut R,
     pp: &ProtocolParams,
     shares_per_server: &[CsPoly],
-) -> (Commitment, Vec<Opening>) {
+) -> (Commitment, Vec<FreshOpening>) {
     let as_vectors: Vec<Vec<CsPoly>> = shares_per_server.iter().map(|s| vec![*s]).collect();
     HidingMerkleCommitment::commit(rng, &pp.cs, &as_vectors)
 }

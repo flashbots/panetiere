@@ -4,9 +4,7 @@
 use rayon::prelude::*;
 
 use crate::bulletin::ciphertext_len;
-use crate::cs::{
-    add_unpacked_poly64, Commitment, Cs, HidingMerkleCommitment, Opening, PackedOpening,
-};
+use crate::cs::{add_unpacked_poly64, AggregatedOpening, Commitment, Cs, HidingMerkleCommitment};
 use crate::hvc_sum::reduce_hvc_sum;
 use crate::kahe::{lift_cs_to_kahe, Kahe, KaheAggKey, KaheScheme};
 use crate::rings::center_i32;
@@ -156,7 +154,9 @@ impl<'a> Recipient<'a> {
     /// `i`'s entry if it published one, and `None` otherwise.
     ///
     /// The recipient sums the complete posts and checks every entry against
-    /// the summed commitments at its server's position. It recovers the
+    /// the summed commitments at its server's position, as a sum over the
+    /// complete posts, which is how
+    /// [`Server::run`](super::server::Server::run) packs it. It recovers the
     /// summed key from the first `t` valid entries, by server id, decrypts
     /// the summed ciphertexts and decodes them. The plaintext may hold fewer
     /// messages than there are complete posts, since a client may send cover
@@ -239,13 +239,14 @@ impl<'a> Recipient<'a> {
                 },
             )?;
         let (ciphertext, commitment) = sum.finish();
+        let complete_posts = posts.iter().flatten().count();
 
         let checked: Vec<Result<(ServerId, CsPoly), BadServerEntry>> = entries
             .par_iter()
             .enumerate()
             .filter_map(|(i, entry)| entry.as_ref().map(|entry| (ServerId(i as u32), entry)))
             .map(|(server, entry)| {
-                check_entry(pp, &commitment, server, entry.as_ref())
+                check_entry(pp, &commitment, server, complete_posts, entry.as_ref())
                     .map(|share| (server, share))
                     .map_err(|reason| BadServerEntry { server, reason })
             })
@@ -272,27 +273,23 @@ impl<'a> Recipient<'a> {
         Ok(Decrypted {
             plaintext: Kahe::dec(&pp.kahe, &ciphertext, &key),
             bad_entries,
-            complete_posts: posts.iter().flatten().count(),
+            complete_posts,
         })
     }
 }
 
-/// The share `server`'s entry opens the summed commitments to at that
-/// server's position.
+/// The share `server`'s entry, parsed as a sum over `clients` complete
+/// posts, opens the summed commitments to at that server's position.
 fn check_entry(
     pp: &ProtocolParams,
     commitment: &Commitment,
     server: ServerId,
+    clients: usize,
     entry: &[u8],
 ) -> Result<CsPoly, EntryFault> {
-    let opening = PackedOpening::from_bytes(entry)
-        .and_then(|packed| Opening::from_packed(&packed).ok())
-        .ok_or(EntryFault::MalformedOpening)?;
-    let position = server.0 as usize;
-    if opening.server_index != position || opening.path_index != position {
-        return Err(EntryFault::InvalidOpening);
-    }
-    HidingMerkleCommitment::verify(&pp.cs, commitment, &opening)
+    let opening = AggregatedOpening::from_bytes(&pp.cs, clients, entry)
+        .map_err(|_| EntryFault::MalformedOpening)?;
+    HidingMerkleCommitment::verify(&pp.cs, commitment, server.0 as usize, &opening)
         .map(|share| share[0])
         .ok_or(EntryFault::InvalidOpening)
 }

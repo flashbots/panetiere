@@ -5,8 +5,8 @@ use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
 
 use crate::cs::{
-    aggregated_opening_pack_bounds, batch_capacity, batch_weights, Commitment, Cs,
-    HidingMerkleCommitment, Opening, PackedOpening,
+    batch_capacity, batch_weights, AggregatedOpening, Commitment, Cs, CsParams, FreshOpening,
+    HidingMerkleCommitment,
 };
 use crate::pke;
 
@@ -70,9 +70,9 @@ impl<'a> Server<'a> {
     }
 
     /// The server's round: its entry for the bulletin, as wire bytes. The
-    /// entry is the sum of the openings, the paper's `d_i`. The bulletin slot
-    /// says which server published it; the position inside the entry has to
-    /// match that slot.
+    /// entry is the sum of the openings, the paper's `d_i`, packed for a sum
+    /// over the complete posts. The bulletin slot says which server published
+    /// it: it verifies only at this server's position.
     ///
     /// `posts[j]` is client `j`'s post if that post is complete, i.e., its
     /// ciphertext, its commitment and all its sealed openings are on the
@@ -114,7 +114,7 @@ impl<'a> Server<'a> {
                 max,
             });
         }
-        let parsed: Vec<(ClientId, Opening, Commitment)> = posts
+        let parsed: Vec<(ClientId, FreshOpening, Commitment)> = posts
             .par_iter()
             .enumerate()
             .filter_map(|(j, post)| post.as_ref().map(|post| (ClientId(j as u32), post)))
@@ -140,9 +140,7 @@ impl<'a> Server<'a> {
             &openings,
             &commitments,
         )?;
-        let (r_bound, tree_bound) =
-            aggregated_opening_pack_bounds(&self.pp.cs, clients.len() as u32);
-        Ok(entry.pack(r_bound, tree_bound).to_bytes())
+        Ok(entry.to_bytes(&self.pp.cs))
     }
 
     fn parse<B: AsRef<[u8]>>(
@@ -150,7 +148,7 @@ impl<'a> Server<'a> {
         sid: &SessionId,
         client: ClientId,
         post: &ServerInput<B>,
-    ) -> Result<(Opening, Commitment), PostFault> {
+    ) -> Result<(FreshOpening, Commitment), PostFault> {
         // the commitment first: parsing it costs less than unsealing
         let commitment = Commitment::from_bytes(post.commitment.as_ref())
             .ok_or(PostFault::MalformedCommitment)?;
@@ -160,23 +158,24 @@ impl<'a> Server<'a> {
             client,
             self.server_id,
             post.sealed_opening.as_ref(),
+            &self.pp.cs,
         )?;
         Ok((opening, commitment))
     }
 }
 
-/// The opening `client` sealed for `server` in session `sid`.
+/// The fresh opening `client` sealed for `server` in session `sid`.
 pub(crate) fn unseal(
     key: &pke::PrivateKey,
     sid: &SessionId,
     client: ClientId,
     server: ServerId,
     sealed: &[u8],
-) -> Result<Opening, PostFault> {
+    cs: &CsParams,
+) -> Result<FreshOpening, PostFault> {
     let plain = pke::decrypt(key, sealed, &opening_aad(sid, client, server))
         .map_err(|_| PostFault::UndecryptableOpening)?;
-    let packed = PackedOpening::from_bytes(&plain).ok_or(PostFault::MalformedOpening)?;
-    Opening::from_packed(&packed).map_err(|_| PostFault::MalformedOpening)
+    FreshOpening::from_bytes(cs, &plain).map_err(|_| PostFault::MalformedOpening)
 }
 
 /// Random combinations checked per server round: a bad opening slips past
@@ -195,9 +194,9 @@ pub(crate) fn aggregate<R: CryptoRng + Rng>(
     pp: &ProtocolParams,
     server_id: ServerId,
     clients: &[ClientId],
-    openings: &[Opening],
+    openings: &[FreshOpening],
     commitments: &[Commitment],
-) -> Result<Opening, ServerError> {
+) -> Result<AggregatedOpening, ServerError> {
     debug_assert_eq!(clients.len(), openings.len());
     debug_assert_eq!(clients.len(), commitments.len());
     let cs = &pp.cs;
@@ -206,22 +205,19 @@ pub(crate) fn aggregate<R: CryptoRng + Rng>(
         reason: PostFault::InvalidOpening,
     };
     let position = server_id.0 as usize;
-    // position, shape and norms per client, then the ring arithmetic once
-    // over random combinations of the whole set; only a failing batch pays
-    // for the per-client check that names the culprit
+    // norms per client, then the ring arithmetic once over random
+    // combinations of the whole set; only a failing batch pays for the
+    // per-client check that names the culprit
     let culprit = clients
         .par_iter()
         .zip(openings.par_iter())
         .find_map_first(|(client, op)| {
-            (op.server_index != position
-                || op.path_index != position
-                || !HidingMerkleCommitment::check_fresh_shape(cs, op))
-            .then_some(*client)
+            (!HidingMerkleCommitment::check_fresh_norms(cs, op)).then_some(*client)
         });
     if let Some(client) = culprit {
         return Err(invalid(client));
     }
-    let opening_refs: Vec<&Opening> = openings.iter().collect();
+    let opening_refs: Vec<&FreshOpening> = openings.iter().collect();
     let comm_refs: Vec<&Commitment> = commitments.iter().collect();
     // one batch per `batch_capacity` openings, so a round larger than the i32
     // accumulators allow is still checked in batches rather than per client
@@ -232,7 +228,7 @@ pub(crate) fn aggregate<R: CryptoRng + Rng>(
             .zip(comm_refs.chunks(capacity))
             .all(|(openings, comms)| {
                 let weights = batch_weights(rng, BATCH_COMBOS, openings.len());
-                HidingMerkleCommitment::verify_fresh_batch_shaped(cs, comms, openings, &weights)
+                HidingMerkleCommitment::verify_fresh_batch(cs, position, comms, openings, &weights)
             });
     if !batched {
         let culprit = clients
@@ -240,20 +236,18 @@ pub(crate) fn aggregate<R: CryptoRng + Rng>(
             .zip(openings.par_iter())
             .zip(commitments.par_iter())
             .find_map_first(|((client, op), comm)| {
-                (!HidingMerkleCommitment::verify_fresh(cs, comm, op)).then_some(*client)
+                HidingMerkleCommitment::verify_fresh(cs, comm, position, op)
+                    .is_none()
+                    .then_some(*client)
             });
         if let Some(client) = culprit {
             return Err(invalid(client));
         }
     }
 
-    // Every opening passed the shape and position checks above, so the sum
-    // cannot fail. An empty set gives the zero opening, as in the paper, where
-    // each server starts from d_i = 0 and publishes it if I is empty.
-    Ok(
-        HidingMerkleCommitment::sum_openings(cs, position, &opening_refs)
-            .expect("every opening should have passed the shape and position checks"),
-    )
+    // An empty set gives the zero opening, as in the paper, where each server
+    // starts from d_i = 0 and publishes it if I is empty.
+    Ok(HidingMerkleCommitment::sum_openings(cs, &opening_refs))
 }
 
 #[cfg(test)]
@@ -267,12 +261,17 @@ mod tests {
     const SERVERS: usize = 4;
     const POSITION: u32 = 1;
 
-    /// One client's commitment and its opening at `POSITION`.
-    fn commit_one(rng: &mut ChaCha20Rng, cs: &CsParams) -> (Commitment, Opening) {
+    /// One client's commitment and its openings at every position.
+    fn commit_all(rng: &mut ChaCha20Rng, cs: &CsParams) -> (Commitment, Vec<FreshOpening>) {
         let shares: Vec<Vec<CsPoly>> = (0..SERVERS)
             .map(|_| (0..cs.mu_cs).map(|_| CsPoly::rand_poly(rng)).collect())
             .collect();
-        let (comm, mut openings) = HidingMerkleCommitment::commit(rng, cs, &shares);
+        HidingMerkleCommitment::commit(rng, cs, &shares)
+    }
+
+    /// One client's commitment and its opening at `POSITION`.
+    fn commit_one(rng: &mut ChaCha20Rng, cs: &CsParams) -> (Commitment, FreshOpening) {
+        let (comm, mut openings) = commit_all(rng, cs);
         (comm, openings.swap_remove(POSITION as usize))
     }
 
@@ -282,7 +281,7 @@ mod tests {
         rng: &mut ChaCha20Rng,
         cs: &CsParams,
         clients: u32,
-    ) -> (Vec<ClientId>, Vec<Opening>, Vec<Commitment>) {
+    ) -> (Vec<ClientId>, Vec<FreshOpening>, Vec<Commitment>) {
         let ids: Vec<ClientId> = (0..clients).map(ClientId).collect();
         let (commitments, openings) = ids.iter().map(|_| commit_one(rng, cs)).unzip();
         (ids, openings, commitments)
@@ -293,21 +292,25 @@ mod tests {
         rng: &mut ChaCha20Rng,
         pp: &ProtocolParams,
         ids: &[ClientId],
-        openings: &[Opening],
+        openings: &[FreshOpening],
         commitments: &[Commitment],
-    ) -> Result<Opening, ServerError> {
+    ) -> Result<AggregatedOpening, ServerError> {
         aggregate(rng, pp, ServerId(POSITION), ids, openings, commitments)
     }
 
-    /// An entry as `run` packs it, for a sum of `n_clients` openings.
-    fn entry_bytes(pp: &ProtocolParams, n_clients: usize, entry: &Opening) -> Vec<u8> {
-        let (r_bound, tree_bound) = aggregated_opening_pack_bounds(&pp.cs, n_clients as u32);
-        entry.pack(r_bound, tree_bound).to_bytes()
+    /// An entry parsed back from its wire bytes, as the recipient parses it
+    /// for a sum over `clients` complete posts.
+    fn parse_entry(pp: &ProtocolParams, clients: usize, bytes: &[u8]) -> Option<AggregatedOpening> {
+        AggregatedOpening::from_bytes(&pp.cs, clients, bytes).ok()
     }
 
-    /// An entry parsed back from its wire bytes, as the recipient parses it.
-    fn parse_entry(bytes: &[u8]) -> Option<Opening> {
-        Opening::from_packed(&PackedOpening::from_bytes(bytes)?).ok()
+    /// The share `entry` opens `c` to at `POSITION`.
+    fn verify_at(
+        pp: &ProtocolParams,
+        c: &Commitment,
+        entry: &AggregatedOpening,
+    ) -> Option<Vec<CsPoly>> {
+        HidingMerkleCommitment::verify(&pp.cs, c, POSITION as usize, entry)
     }
 
     /// The bad opening's client, named as an invalid opening.
@@ -329,26 +332,23 @@ mod tests {
         for clients in [1u32, 5] {
             let (ids, openings, commitments) = round(&mut rng, &pp.cs, clients);
             let entry = aggregate_at(&mut rng, &pp, &ids, &openings, &commitments).unwrap();
-            let bytes = entry_bytes(&pp, ids.len(), &entry);
-            assert_eq!(bytes.len(), pp.cs.aggregated_server_crypto_len(clients));
+            let bytes = entry.to_bytes(&pp.cs);
+            assert_eq!(bytes.len(), AggregatedOpening::wire_len(&pp.cs, ids.len()));
 
-            let parsed = parse_entry(&bytes).expect("the entry should parse");
-            assert_eq!(entry_bytes(&pp, ids.len(), &parsed), bytes);
+            let parsed = parse_entry(&pp, ids.len(), &bytes).expect("the entry should parse");
+            assert_eq!(parsed.to_bytes(&pp.cs), bytes);
             let refs: Vec<&Commitment> = commitments.iter().collect();
             let summed = HidingMerkleCommitment::sum_commitment_refs(&refs);
-            let share = HidingMerkleCommitment::verify(&pp.cs, &summed, &entry);
+            let share = verify_at(&pp, &summed, &entry);
             assert!(share.is_some());
-            assert_eq!(
-                HidingMerkleCommitment::verify(&pp.cs, &summed, &parsed),
-                share
-            );
+            assert_eq!(verify_at(&pp, &summed, &parsed), share);
 
-            assert!(parse_entry(&bytes[..bytes.len() - 1]).is_none());
+            assert!(parse_entry(&pp, ids.len(), &bytes[..bytes.len() - 1]).is_none());
             let mut longer = bytes.clone();
             longer.push(0);
-            assert!(parse_entry(&longer).is_none());
-            // cut inside the opening's header
-            assert!(parse_entry(&bytes[..27]).is_none());
+            assert!(parse_entry(&pp, ids.len(), &longer).is_none());
+            // parsed as a sum over more clients
+            assert!(parse_entry(&pp, 2 * ids.len() + 1, &bytes).is_none());
         }
     }
 
@@ -398,15 +398,14 @@ mod tests {
         let pp = setup_one_poly(&mut rng, SERVERS);
         let entry =
             aggregate_at(&mut rng, &pp, &[], &[], &[]).expect("an empty round should be valid");
-        assert_eq!(entry.server_index, POSITION as usize);
         let empty_sum = HidingMerkleCommitment::sum_commitment_refs(&[]);
         assert_eq!(
-            HidingMerkleCommitment::verify(&pp.cs, &empty_sum, &entry),
+            verify_at(&pp, &empty_sum, &entry),
             Some(vec![CsPoly::default()])
         );
         // but not against an actual commitment
         let (comm, _) = commit_one(&mut rng, &pp.cs);
-        assert!(HidingMerkleCommitment::verify(&pp.cs, &comm, &entry).is_none());
+        assert!(verify_at(&pp, &comm, &entry).is_none());
     }
 
     /// More clients than one batch holds still verify, and a bad one is
@@ -475,10 +474,14 @@ mod tests {
         openings[0].r_mut()[0] = CsPoly::from_coeffs(first);
         openings[1].r_mut()[0] = CsPoly::from_coeffs(second);
         for (opening, commitment) in openings.iter().zip(&commitments) {
-            assert!(HidingMerkleCommitment::check_fresh_shape(&pp.cs, opening));
-            assert!(!HidingMerkleCommitment::verify_fresh(
-                &pp.cs, commitment, opening
-            ));
+            assert!(HidingMerkleCommitment::check_fresh_norms(&pp.cs, opening));
+            let fresh = HidingMerkleCommitment::verify_fresh(
+                &pp.cs,
+                commitment,
+                POSITION as usize,
+                opening,
+            );
+            assert!(fresh.is_none());
         }
 
         let equal_weights = aggregate(
@@ -499,25 +502,17 @@ mod tests {
         ));
     }
 
-    /// An opening filed under another server, or at another tree position,
-    /// is turned away by name, whichever of the two is off.
+    /// A valid opening of another server's position is turned away by name.
     #[test]
     fn opening_for_another_position_names_the_client() {
         let mut rng = ChaCha20Rng::from_seed([85u8; 32]);
         let pp = setup_one_poly(&mut rng, SERVERS);
-        let (ids, openings, commitments) = round(&mut rng, &pp.cs, 5);
-
-        let mut wrong_server = openings.clone();
-        wrong_server[1].server_index += 1;
+        let (ids, mut openings, mut commitments) = round(&mut rng, &pp.cs, 5);
+        let (comm, mut all) = commit_all(&mut rng, &pp.cs);
+        commitments[3] = comm;
+        openings[3] = all.swap_remove(POSITION as usize + 1);
         assert_eq!(
-            aggregate_at(&mut rng, &pp, &ids, &wrong_server, &commitments).err(),
-            invalid(1)
-        );
-
-        let mut wrong_position = openings;
-        wrong_position[3].path_index += 1;
-        assert_eq!(
-            aggregate_at(&mut rng, &pp, &ids, &wrong_position, &commitments).err(),
+            aggregate_at(&mut rng, &pp, &ids, &openings, &commitments).err(),
             invalid(3)
         );
     }
@@ -581,29 +576,29 @@ mod tests {
         let bytes = server
             .run(&SID, &posts)
             .expect("every complete post should be valid");
-        let entry = parse_entry(&bytes).expect("the entry should parse");
+        let entry = parse_entry(&pp, 3, &bytes).expect("the entry should parse");
         let commitments: Vec<Commitment> = [0, 1, 3]
             .iter()
             .map(|&j| Commitment::from_bytes(outputs[j].commitment()).unwrap())
             .collect();
         let refs: Vec<&Commitment> = commitments.iter().collect();
         let summed = HidingMerkleCommitment::sum_commitment_refs(&refs);
-        assert!(HidingMerkleCommitment::verify(&pp.cs, &summed, &entry).is_some());
+        assert!(verify_at(&pp, &summed, &entry).is_some());
         // and not against the sum over every post
         let all: Vec<Commitment> = outputs
             .iter()
             .map(|output| Commitment::from_bytes(output.commitment()).unwrap())
             .collect();
         let all = HidingMerkleCommitment::sum_commitment_refs(&all.iter().collect::<Vec<_>>());
-        assert!(HidingMerkleCommitment::verify(&pp.cs, &all, &entry).is_none());
+        assert!(verify_at(&pp, &all, &entry).is_none());
 
         // no complete post at all gives the zero opening
         let bytes = server
             .run(&SID, &[None::<ServerInput<&[u8]>>, None])
             .expect("an empty round should be valid");
-        let entry = parse_entry(&bytes).expect("the entry should parse");
+        let entry = parse_entry(&pp, 0, &bytes).expect("the entry should parse");
         let empty_sum = HidingMerkleCommitment::sum_commitment_refs(&[]);
-        assert!(HidingMerkleCommitment::verify(&pp.cs, &empty_sum, &entry).is_some());
+        assert!(verify_at(&pp, &empty_sum, &entry).is_some());
     }
 
     /// A sealed opening for another session, client or server doesn't

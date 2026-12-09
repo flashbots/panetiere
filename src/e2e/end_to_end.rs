@@ -122,21 +122,21 @@ fn session_binding_rejects_replay() {
     let key = &round.server_keys[0];
 
     assert!(
-        unseal(key, &round_a, cid, *target, sealed).is_ok(),
+        unseal(key, &round_a, cid, *target, sealed, &round.pp.cs).is_ok(),
         "the honest context should open"
     );
     assert_eq!(
-        unseal(key, &round_b, cid, *target, sealed).err(),
+        unseal(key, &round_b, cid, *target, sealed, &round.pp.cs).err(),
         Some(PostFault::UndecryptableOpening),
         "an envelope from another session should not open"
     );
     assert_eq!(
-        unseal(key, &round_a, ClientId(8), *target, sealed).err(),
+        unseal(key, &round_a, ClientId(8), *target, sealed, &round.pp.cs).err(),
         Some(PostFault::UndecryptableOpening),
         "an envelope should not be re-attributed to another client"
     );
     assert_eq!(
-        unseal(key, &round_a, cid, ServerId(1), sealed).err(),
+        unseal(key, &round_a, cid, ServerId(1), sealed, &round.pp.cs).err(),
         Some(PostFault::UndecryptableOpening),
         "an envelope should not be misfiled against another server's slot"
     );
@@ -196,6 +196,7 @@ fn opening_for_other_position_rejected() {
         ClientId(0),
         ServerId(1),
         &round.sealed[0][1].1,
+        &round.pp.cs,
     )
     .expect("the opening should unseal");
     round.sealed[0][0].1 = seal_opening(
