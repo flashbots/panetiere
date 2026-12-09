@@ -4,9 +4,10 @@
 use rayon::prelude::*;
 
 use crate::bulletin::ciphertext_len;
-use crate::cs::{add_unpacked_poly64, AggregatedOpening, Commitment, Cs, HidingMerkleCommitment};
+use crate::cs::{AggregatedOpening, Commitment, Cs, HidingMerkleCommitment};
 use crate::hvc_sum::reduce_hvc_sum;
 use crate::kahe::{lift_cs_to_kahe, Kahe, KaheAggKey, KaheScheme};
+use crate::packing::add_unpacked_poly64;
 use crate::rings::center_i32;
 use crate::sss::ShamirSharing;
 use crate::{CsPoly, KahePoly, KAHE_MODULUS, N};
@@ -421,7 +422,7 @@ impl PostSum {
 mod tests {
     use super::*;
     use crate::bulletin::ciphertext_to_bytes;
-    use crate::cs::poly_packed_len64;
+    use crate::packing::poly_packed_len64;
     use chipmunk_code::HVCPoly;
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;

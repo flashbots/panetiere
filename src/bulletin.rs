@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use rayon::prelude::*;
 
-use crate::cs::{pack_poly64, poly_packed_len64};
+use crate::packing::{pack_poly64, poly_packed_len64};
 use crate::protocol::client::ClientOutput;
 use crate::protocol::recipient::RecipientInput;
 use crate::protocol::server::ServerInput;

@@ -20,10 +20,11 @@
 //!   `Σm mod t`.
 
 use crate::dgauss;
+use crate::packing::{bits_for_signed64, MAX_BITS64};
 use crate::rings::{center_i64, MU_MAX, RHO_MAX};
 use crate::{
-    pointwise_dot_kahe, CsPoly, KaheNTTPoly, KahePoly, CS_MODULUS_OVER_TWO, KAHE_MODULUS_OVER_TWO,
-    N,
+    pointwise_dot_kahe, CsPoly, KaheNTTPoly, KahePoly, CS_MODULUS_OVER_TWO, KAHE_MODULUS,
+    KAHE_MODULUS_OVER_TWO, N,
 };
 use rand::{CryptoRng, Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -80,6 +81,15 @@ impl KaheAggKey {
         Self(component)
     }
 }
+
+// A ciphertext goes on the wire with each coefficient packed as its centered
+// representative, in `[-(q-1)/2, (q-1)/2]`: unique only for an odd `q`, and
+// it must fit the 64-bit packer.
+const _: () = assert!(KAHE_MODULUS % 2 == 1, "KAHE_MODULUS should be odd");
+const _: () = assert!(
+    bits_for_signed64((KAHE_MODULUS / 2) as u64) <= MAX_BITS64,
+    "KAHE coefficients should fit the 64-bit packer"
+);
 
 fn pad_poly(a_ntt: &[KaheNTTPoly], sk_ntt: &KaheNTTPoly, i: usize) -> KahePoly {
     KahePoly::from(&pointwise_dot_kahe(
