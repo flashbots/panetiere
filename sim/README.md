@@ -23,7 +23,7 @@ spans from different nodes line up on one timeline.
 |---|---|
 | client | `download_keys`, `client_round` (CPU), `upload_post`, `upload_opening_<server>` |
 | server | `download_canonical`, `download_commitments`, `receive_openings` (first to last arrival), `server_round` (unseals and checks the openings, then sums them; CPU), `upload_entry` |
-| recipient | `download_canonical`, `download_entry_<server>`, `download_post_<client>`, `recover` (parses and sums the posts), `decode` (both CPU) |
+| recipient | `download_canonical`, `download_entry_<server>`, `download_post_<client>`, `recover` (CPU: sums the posts, checks the entries, decrypts and decodes) |
 | bulletin | `receive_posts`, `receive_entries` (first to last arrival) |
 
 CPU spans record the whole process's CPU time, so CPU time divided by wall

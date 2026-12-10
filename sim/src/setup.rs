@@ -24,9 +24,6 @@ pub(crate) struct Setup {
     pub(crate) message_bytes: usize,
     #[arg(long, env = "SIM_ENCODING", value_enum, default_value_t = Encoding::Iblt)]
     pub(crate) encoding: Encoding,
-    /// Smallest client set the recipient will decrypt over.
-    #[arg(long, env = "SIM_MIN_CLIENTS", default_value_t = 1)]
-    pub(crate) min_clients: usize,
 }
 
 /// How messages are packed into the sum.
@@ -76,8 +73,7 @@ impl Setup {
             self.encoding.into(),
             self.messages,
             self.message_bytes + 4,
-        )
-        .with_min_clients(self.min_clients);
+        );
         ensure!(
             self.clients <= protocol.max_clients(),
             "{} clients is more than the {} these parameters can sum",
