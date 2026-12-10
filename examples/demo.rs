@@ -68,10 +68,12 @@ fn main() {
     let bulletin = InMemoryBulletin::new(n_clients, N_SERVERS);
     for i in 0..n_clients {
         let cid = ClientId::new(i as u32);
-        let output = Client::new(&mut rng, &pp, &session, cid, &servers)
-            .finalize(&mut rng, messages.get(i).copied())
-            .expect("every message should fit");
-        bulletin.publish_client(output);
+        let (ciphertext, commitment, sealed_openings) =
+            Client::new(&mut rng, &pp, &session, cid, &servers)
+                .finalize(&mut rng, messages.get(i).copied())
+                .expect("every message should fit")
+                .into_parts();
+        bulletin.publish_post(cid, ciphertext, commitment, sealed_openings);
     }
 
     // The complete posts, those with a sealed opening for every server, are
@@ -86,7 +88,7 @@ fn main() {
         let entry = Server::new(&pp, server, key)
             .run(&session, &inputs)
             .expect("every complete post should be valid");
-        bulletin.publish_server(server, entry);
+        bulletin.publish_entry(server, entry);
     }
 
     // The recipient holds nothing secret: it sums the complete posts, leaves

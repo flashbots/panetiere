@@ -1,4 +1,4 @@
-use super::{rand_message_poly, Round};
+use super::{publish, rand_message_poly, Round};
 use crate::bulletin::InMemoryBulletin;
 use crate::kahe::poly_mod_t;
 use crate::protocol::client::{seal_opening, Client};
@@ -228,29 +228,31 @@ fn incomplete_post_is_left_out_by_every_server() {
         let output = Client::new(&mut rng, pp, &SESSION, ClientId(j), &servers)
             .finalize_with_plaintext(&[m]);
         if j == 2 {
-            bulletin.publish_client(output.without_an_opening());
+            publish(&bulletin, output.without_an_opening());
         } else {
             sum += m;
-            bulletin.publish_client(output);
+            publish(&bulletin, output);
         }
     }
-    assert_eq!(
-        bulletin.complete_clients(),
-        vec![ClientId(0), ClientId(1), ClientId(3)]
-    );
+    let complete: Vec<bool> = bulletin
+        .recipient_view()
+        .iter()
+        .map(Option::is_some)
+        .collect();
+    assert_eq!(complete, [true, true, false, true]);
 
     for (i, key) in round.server_keys.iter().enumerate() {
         let server_id = ServerId(i as u32);
         let posts = bulletin.server_view(server_id);
+        assert!(posts[2].is_none());
         let entry = Server::new(pp, server_id, key)
             .run(&SESSION, &posts)
             .expect("every complete post should be valid");
-        bulletin.publish_server(server_id, entry);
+        bulletin.publish_entry(server_id, entry);
     }
 
     let posts = bulletin.recipient_view();
     let entries = bulletin.entries();
-    assert!(posts[2].is_none());
     let decrypted = Recipient::new(pp)
         .run_to_plaintext(&posts, &entries)
         .expect("the complete posts should decrypt");

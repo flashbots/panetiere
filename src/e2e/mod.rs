@@ -7,6 +7,7 @@ mod recipient_e2e;
 
 use rand::{CryptoRng, Rng};
 
+use crate::bulletin::InMemoryBulletin;
 use crate::cs::{AggregatedOpening, FreshOpening};
 use crate::kahe::poly_mod_t;
 use crate::pke;
@@ -15,6 +16,13 @@ use crate::protocol::recipient::{Decrypted, Recipient, RecipientError, Recipient
 use crate::protocol::server::{unseal, Server, ServerError, ServerInput};
 use crate::protocol::{setup_one_poly, ClientId, ProtocolParams, ServerId, SessionId};
 use crate::{KahePoly, N};
+
+/// Publishes `output` on `bulletin` as its client would, part by part.
+pub(crate) fn publish(bulletin: &InMemoryBulletin, output: ClientOutput) {
+    let client = output.client_id();
+    let (ciphertext, commitment, sealed_openings) = output.into_parts();
+    bulletin.publish_post(client, ciphertext, commitment, sealed_openings);
+}
 
 /// A polynomial with centered coefficients in `[−(t−1)/2, (t−1)/2]`, the
 /// KAHE plaintext space `R_t`.

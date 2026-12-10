@@ -334,11 +334,14 @@ retries and authenticated delivery are the caller's.
   entry_len}` give the length of each, for a transport or a size check before
   parsing.
 
-`bulletin::InMemoryBulletin` is a `Mutex`-backed vector of client outputs, one
-slot per client, and of server entries, one slot per server, for tests and the
-demo — no persistence, ordering or authentication. It is not a bulletin board.
-`complete_clients`, `server_view` and `recipient_view` derive the complete posts
-from it, and `entries` gives the servers' entries.
+`bulletin::InMemoryBulletin` is a `Mutex`-backed vector of client posts as
+wire bytes, one slot per client, and of server entries, one slot per server, for
+tests and the demo — no persistence, ordering or authentication. It is not a
+bulletin board. Clients publish with `publish_post`, servers with
+`publish_entry`; `server_view` and `recipient_view` give each party the complete
+posts, and `entries` gives the servers' entries. `publish_post` keeps a client's
+first complete post; an incomplete one, without exactly one sealed opening per
+server, is dropped and leaves the slot free.
 
 ## Contributing
 
