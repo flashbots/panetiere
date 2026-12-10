@@ -239,7 +239,7 @@ impl ProtocolParams {
 fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
     // The reference parameters are generated for at most `RHO_MAX` clients, and
     // the bridge of the summed keys back into KAHE's ring relies on it.
-    let commitment_cap = ((cs.r_bound / cs.beta_cs).min(cs.beta_agg_hvc / chipmunk_code::ZETA)
+    let commitment_cap = ((cs.r_bound / cs.beta_cs).min(cs.beta_agg_hvc / crate::rings::ZETA)
         as usize)
         .min(RHO_MAX as usize);
     let t = kahe.t_modulus as f64;
@@ -406,7 +406,7 @@ mod tests {
         let pp = setup_one_poly(&mut rng, DUMMY_SERVERS);
         let kahe = Kahe::setup_with_dims(&mut rng, DUMMY_MU_KAHE, SMALLEST_T_MODULUS);
         assert_eq!(pp.cs.r_bound / pp.cs.beta_cs, RHO_MAX);
-        assert_eq!(pp.cs.beta_agg_hvc / chipmunk_code::ZETA, RHO_MAX);
+        assert_eq!(pp.cs.beta_agg_hvc / crate::rings::ZETA, RHO_MAX);
         assert_eq!(aggregate_capacity(&kahe, &pp.cs), RHO_MAX as usize);
     }
 }

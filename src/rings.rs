@@ -1,4 +1,3 @@
-use chipmunk_code::{HVCPoly, HVC_WIDTH, TWO_ZETA_PLUS_ONE};
 use negacyclic_rings::arithmetic;
 use negacyclic_rings::decomposition;
 use negacyclic_rings::ntt64::{self, Ring64};
@@ -7,7 +6,8 @@ use negacyclic_rings::{Residues, Rns};
 use rand::Rng;
 use std::sync::OnceLock;
 
-pub const N: usize = chipmunk_code::N;
+/// Degree of every ring: `R = Z[X]/(X^N + 1)`.
+pub const N: usize = 2048;
 /// Most clients one round aggregates. The reference parameter set
 /// (`scripts/params/reference.json`) is generated for this many, and every
 /// bound it satisfies only loosens for fewer.
@@ -21,6 +21,20 @@ pub(crate) const MU_MAX: usize = 36_143;
 /// Shamir field. `p ≡ 5 mod 8`.
 pub(crate) const CS_MODULUS: i32 = 150_413;
 pub(crate) const CS_MODULUS_OVER_TWO: i32 = (CS_MODULUS - 1) / 2;
+
+/// Modulus `q_hvc` of the HVC ring the vector commitment hashes on: prime
+/// and `≡ 1 mod 2N`, for the NTT.
+pub(crate) const HVC_MODULUS: i32 = 557_057;
+pub(crate) const HVC_MODULUS_OVER_TWO: i32 = (HVC_MODULUS - 1) / 2;
+/// Digits of a decomposed ring element lie in `[−ζ, ζ]` (the paper's η).
+pub(crate) const ZETA: u32 = 395;
+/// Base of the decomposition, `2ζ + 1`.
+pub(crate) const TWO_ZETA_PLUS_ONE: u32 = 2 * ZETA + 1;
+/// Digits of one decomposed element, enough to hold an element of either
+/// the HVC ring or the leaf commitment ring.
+pub(crate) const HVC_WIDTH: usize = 2;
+const _: () = assert!((TWO_ZETA_PLUS_ONE as u64).pow(HVC_WIDTH as u32) > HVC_MODULUS as u64);
+const _: () = assert!((TWO_ZETA_PLUS_ONE as u64).pow(HVC_WIDTH as u32) > CS_MODULUS as u64);
 
 /// KAHE ciphertext modulus of the reference parameter set: the prime the
 /// paper's parameter generator picks at 300 clients, 1 MiB messages and
@@ -456,17 +470,17 @@ impl CsPoly {
         }
     }
 
-    pub(crate) fn decompose_r_to_hvc(&self) -> [HVCPoly; HVC_WIDTH] {
+    pub(crate) fn decompose_r_to_hvc(&self) -> [HvcPoly; HVC_WIDTH] {
         decomposition::decompose_i32::<N, HVC_WIDTH>(
             &self.coeffs,
             Some(CS_MODULUS),
             TWO_ZETA_PLUS_ONE as i32,
             true,
         )
-        .map(HVCPoly::from_coeffs)
+        .map(HvcPoly::from_coeffs)
     }
 
-    pub(crate) fn project_r_from_hvc(decomposed: &[HVCPoly]) -> Self {
+    pub(crate) fn project_r_from_hvc(decomposed: &[HvcPoly]) -> Self {
         assert_eq!(decomposed.len(), HVC_WIDTH);
         let digits: [[i32; N]; HVC_WIDTH] = core::array::from_fn(|i| *decomposed[i].coeffs());
         Self::from_coeffs(decomposition::recompose_i32(
@@ -475,6 +489,107 @@ impl CsPoly {
             None,
             Some(CS_MODULUS),
         ))
+    }
+}
+
+/// An element of the HVC ring `R_{q_hvc}`: a commitment root, a leaf label
+/// or a digit of an opening.
+#[derive(Debug, Clone, Copy)]
+pub struct HvcPoly {
+    coeffs: [i32; N],
+}
+
+impl Default for HvcPoly {
+    fn default() -> Self {
+        Self { coeffs: [0; N] }
+    }
+}
+
+impl PartialEq for HvcPoly {
+    fn eq(&self, other: &Self) -> bool {
+        arithmetic::eq_i32(&self.coeffs, &other.coeffs, HVC_MODULUS)
+    }
+}
+
+impl Eq for HvcPoly {}
+
+impl std::ops::Add for HvcPoly {
+    type Output = Self;
+
+    fn add(mut self, other: Self) -> Self {
+        self += other;
+        self
+    }
+}
+
+impl std::ops::AddAssign for HvcPoly {
+    fn add_assign(&mut self, other: Self) {
+        arithmetic::add_assign_i32(&mut self.coeffs, &other.coeffs, HVC_MODULUS);
+    }
+}
+
+impl HvcPoly {
+    pub(crate) fn from_coeffs(coeffs: [i32; N]) -> Self {
+        Self { coeffs }
+    }
+
+    pub(crate) fn coeffs(&self) -> &[i32; N] {
+        &self.coeffs
+    }
+
+    pub(crate) fn coeffs_mut(&mut self) -> &mut [i32; N] {
+        &mut self.coeffs
+    }
+
+    /// Uniform in `R_{q_hvc}`, in centered representatives.
+    #[doc(hidden)]
+    pub fn rand_poly<R: Rng>(rng: &mut R) -> Self {
+        let threshold = (((1u64 << 32) / HVC_MODULUS as u64) * HVC_MODULUS as u64) as u32;
+        Self::from_coeffs(arithmetic::rand_poly_i32(
+            rng,
+            HVC_MODULUS,
+            HVC_MODULUS_OVER_TWO,
+            threshold,
+        ))
+    }
+
+    /// The `HVC_WIDTH` base-`(2ζ+1)` digits of the centered representative,
+    /// each with coefficients in `[−ζ, ζ]`.
+    pub(crate) fn decompose(&self) -> [HvcPoly; HVC_WIDTH] {
+        decomposition::decompose_i32::<N, HVC_WIDTH>(
+            &self.coeffs,
+            Some(HVC_MODULUS),
+            TWO_ZETA_PLUS_ONE as i32,
+            true,
+        )
+        .map(HvcPoly::from_coeffs)
+    }
+
+    /// The element `HVC_WIDTH` digits stand for, mod `q_hvc`. Linear in the
+    /// digits, so summed digits recompose to the summed element.
+    pub(crate) fn recompose(digits: &[HvcPoly]) -> Self {
+        assert_eq!(digits.len(), HVC_WIDTH);
+        let digits: [[i32; N]; HVC_WIDTH] = core::array::from_fn(|i| digits[i].coeffs);
+        Self::from_coeffs(decomposition::recompose_i32(
+            &digits,
+            TWO_ZETA_PLUS_ONE as i32,
+            None,
+            Some(HVC_MODULUS),
+        ))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn schoolbook(a: &Self, b: &Self) -> Self {
+        let q = HVC_MODULUS as i64;
+        let mut buf = vec![0i64; N * 2];
+        for i in 0..N {
+            for j in 0..N {
+                buf[i + j] = (buf[i + j] + a.coeffs[i] as i64 * b.coeffs[j] as i64) % q;
+            }
+        }
+        Self {
+            coeffs: core::array::from_fn(|i| center_i64(buf[i] - buf[i + N], q) as i32),
+        }
     }
 }
 
@@ -617,6 +732,31 @@ mod ring_tests {
         }
     }
 
+    /// the digits recompose to the element, and a sum of digits to the sum
+    #[test]
+    fn hvc_digits_recompose_and_add() {
+        let mut rng = ChaCha20Rng::from_seed([43u8; 32]);
+        let a = HvcPoly::rand_poly(&mut rng);
+        let b = HvcPoly::rand_poly(&mut rng);
+        let edge = HvcPoly::from_coeffs(core::array::from_fn(|i| {
+            [HVC_MODULUS_OVER_TWO, -HVC_MODULUS_OVER_TWO, 0, 1, -1][i % 5]
+        }));
+        for poly in [a, b, edge] {
+            let digits = poly.decompose();
+            for digit in &digits {
+                assert!(arithmetic::infinity_norm_i32(&digit.coeffs) <= ZETA);
+            }
+            assert_eq!(HvcPoly::recompose(&digits), poly);
+        }
+        let summed: Vec<HvcPoly> = a
+            .decompose()
+            .iter()
+            .zip(b.decompose())
+            .map(|(x, y)| *x + y)
+            .collect();
+        assert_eq!(HvcPoly::recompose(&summed), a + b);
+    }
+
     #[test]
     fn kahe_ntt_round_trips_and_multiplies_like_schoolbook() {
         let mut rng = ChaCha20Rng::from_seed([42u8; 32]);
@@ -631,7 +771,6 @@ mod ring_tests {
 mod tests {
     use super::*;
     use crate::{CS_MODULUS, KAHE_MODULUS};
-    use chipmunk_code::HVC_MODULUS;
 
     #[test]
     fn centering_matches_rem_euclid() {

@@ -7,10 +7,9 @@ use crate::bulletin::ciphertext_len;
 use crate::cs::{add_unpacked_poly64, AggregatedOpening, Commitment, Cs, HidingMerkleCommitment};
 use crate::hvc_sum::reduce_hvc_sum;
 use crate::kahe::{lift_cs_to_kahe, Kahe, KaheAggKey, KaheScheme};
-use crate::rings::center_i32;
+use crate::rings::{center_i32, HVC_MODULUS};
 use crate::sss::ShamirSharing;
 use crate::{CsPoly, KahePoly, KAHE_MODULUS, N};
-use chipmunk_code::HVC_MODULUS;
 
 use super::{ClientId, DecodeError, PostFault, ProtocolParams, ServerId, SessionId};
 
@@ -422,7 +421,7 @@ mod tests {
     use super::*;
     use crate::bulletin::ciphertext_to_bytes;
     use crate::cs::poly_packed_len64;
-    use chipmunk_code::HVCPoly;
+    use crate::rings::HvcPoly;
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
@@ -430,7 +429,7 @@ mod tests {
     fn rand_post(rng: &mut ChaCha20Rng, mu: usize) -> (Vec<KahePoly>, Commitment) {
         let ctxt = (0..mu).map(|_| KahePoly::rand_poly(rng)).collect();
         let comm = Commitment {
-            root: HVCPoly::rand_poly(rng),
+            root: HvcPoly::rand_poly(rng),
         };
         (ctxt, comm)
     }

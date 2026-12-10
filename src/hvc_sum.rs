@@ -1,9 +1,7 @@
-use chipmunk_code::{HVCPoly, HVC_MODULUS};
-
-use crate::rings::center_i64;
+use crate::rings::{center_i64, HvcPoly, HVC_MODULUS};
 use crate::N;
 
-pub fn sum_hvc_polys(polys: &[&HVCPoly]) -> HVCPoly {
+pub fn sum_hvc_polys(polys: &[&HvcPoly]) -> HvcPoly {
     let mut acc = [0i64; N];
 
     #[cfg(target_arch = "x86_64")]
@@ -25,7 +23,7 @@ pub fn sum_hvc_polys(polys: &[&HVCPoly]) -> HVCPoly {
     }
 }
 
-fn accumulate_scalar(acc: &mut [i64; N], polys: &[&HVCPoly]) {
+fn accumulate_scalar(acc: &mut [i64; N], polys: &[&HvcPoly]) {
     for poly in polys {
         for (sum, &coefficient) in acc.iter_mut().zip(poly.coeffs()) {
             *sum += coefficient as i64;
@@ -35,7 +33,7 @@ fn accumulate_scalar(acc: &mut [i64; N], polys: &[&HVCPoly]) {
 
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
-unsafe fn accumulate_avx2(acc: &mut [i64; N], polys: &[&HVCPoly]) {
+unsafe fn accumulate_avx2(acc: &mut [i64; N], polys: &[&HvcPoly]) {
     use std::arch::x86_64::*;
 
     for poly in polys {
@@ -54,7 +52,7 @@ unsafe fn accumulate_avx2(acc: &mut [i64; N], polys: &[&HVCPoly]) {
 }
 
 #[cfg(target_arch = "aarch64")]
-unsafe fn accumulate_neon(acc: &mut [i64; N], polys: &[&HVCPoly]) {
+unsafe fn accumulate_neon(acc: &mut [i64; N], polys: &[&HvcPoly]) {
     use std::arch::aarch64::*;
 
     for poly in polys {
@@ -78,22 +76,21 @@ unsafe fn accumulate_neon(acc: &mut [i64; N], polys: &[&HVCPoly]) {
 
 /// Reduce an unreduced coefficient-wise sum of HVC polynomials to centered
 /// representatives.
-pub(crate) fn reduce_hvc_sum(acc: [i64; N]) -> HVCPoly {
+pub(crate) fn reduce_hvc_sum(acc: [i64; N]) -> HvcPoly {
     let q = HVC_MODULUS as i64;
-    HVCPoly::from_coeffs(acc.map(|sum| center_i64(sum, q) as i32))
+    HvcPoly::from_coeffs(acc.map(|sum| center_i64(sum, q) as i32))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chipmunk_code::pointwise_sum_polys;
 
     #[test]
-    fn optimized_sum_matches_chipmunk() {
+    fn optimized_sum_matches_plain_addition() {
         let q = HVC_MODULUS;
         let polys: Vec<_> = (0..300)
             .map(|seed| {
-                HVCPoly::from_coeffs(std::array::from_fn(|i| {
+                HvcPoly::from_coeffs(std::array::from_fn(|i| {
                     let value = ((seed * 257 + i * 17) % (2 * q as usize - 1)) as i32;
                     value - (q - 1)
                 }))
@@ -102,7 +99,9 @@ mod tests {
 
         for count in [0, 1, 2, 6, 16, 100, 300] {
             let refs: Vec<_> = polys[..count].iter().collect();
-            let expected = pointwise_sum_polys(&refs);
+            let expected = refs
+                .iter()
+                .fold(HvcPoly::default(), |acc, poly| acc + **poly);
             let actual = sum_hvc_polys(&refs);
             assert_eq!(actual, expected, "sum differs for {count} polynomials");
             assert!(actual

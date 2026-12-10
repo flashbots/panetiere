@@ -10,7 +10,7 @@
 //! **CS → HVC bridge.** A BDLOP leaf is a `CsPoly` whose coefficients span
 //! `[-q_cs/2, q_cs/2]`, larger than `q_hvc`. To feed it into the HVC tree hash
 //! we base-`(2ζ+1)=791` decompose each leaf element into `HVC_WIDTH = 2`
-//! `HVCPoly` digits (`CsPoly::decompose_r_to_hvc`); the digits are tiny
+//! `HvcPoly` digits (`CsPoly::decompose_r_to_hvc`); the digits are tiny
 //! (`|·| ≤ ζ = 395 ≪ q_hvc`) so they embed losslessly. The left-inverse
 //! `CsPoly::project_r_from_hvc` is linear in the digits, so summed opening
 //! digits project to the summed leaf — keeping `sum_openings` correct.
@@ -20,12 +20,12 @@
 //! `label = g^T · u`. One flat Ajtai hash, no intermediate levels.
 //!
 //! The chipmunk Merkle tree is the (non-hiding) vector commitment over the
-//! `n_servers` per-server **leaf labels** (each an `HVCPoly`); their
+//! `n_servers` per-server **leaf labels** (each an `HvcPoly`); their
 //! composition is statistically `ρ`-addition hiding + position binding.
 //!
 //! Each opening stores:
 //! 1. `r` (length `κ_cs`), as `CsPoly`.
-//! 2. `u` — the bridged leaf digits, `ξ·HVC_WIDTH` `HVCPoly`.
+//! 2. `u` — the bridged leaf digits, `ξ·HVC_WIDTH` `HvcPoly`.
 //! 3. The chipmunk Merkle path above the leaf label — `τ` (the depth)
 //!    `(left, right)` sibling pairs in decomposed (`HVC`) form.
 //!
@@ -43,9 +43,11 @@ use std::borrow::Borrow;
 use crate::hvc_stream::StreamingHvcDot;
 #[cfg(test)]
 use crate::hvc_sum::sum_hvc_polys;
-use crate::rings::{center_i32, center_i64, RHO_MAX};
+use crate::rings::{
+    center_i32, center_i64, HvcPoly, HVC_MODULUS, HVC_WIDTH, RHO_MAX, TWO_ZETA_PLUS_ONE, ZETA,
+};
+use crate::tree::{NodeHash, Tree};
 use crate::{pointwise_dot_cs, CsNTTPoly, CsPoly, CS_MODULUS, KAHE_MODULUS, N as POLY_N};
-use chipmunk_code::{HVCHash, HVCPoly, Tree, HVC_MODULUS, HVC_WIDTH, TWO_ZETA_PLUS_ONE};
 use negacyclic_rings::arithmetic;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -112,7 +114,7 @@ impl LeafHash {
     /// `g^T · u`, linear in `u` — that linearity is what lets `sum_openings` add
     /// stored digits pointwise. Defer to SIMD `pointwise_dot`; a hand-rolled
     /// mul/add loop costs ~2×.
-    fn hash(&self, u: &[HVCPoly]) -> HVCPoly {
+    fn hash(&self, u: &[HvcPoly]) -> HvcPoly {
         self.dot.hash(u)
     }
 }
@@ -136,7 +138,7 @@ pub(crate) struct CsParams {
     /// Labels a leaf from its `ξ·HVC_WIDTH` bridged digits.
     pub leaf_hash: LeafHash,
     /// Hashes sibling pairs in the tree above the leaves.
-    pub hasher: HVCHash,
+    pub node_hash: NodeHash,
     pub n_servers: usize,
     pub n_leaves: usize,
 }
@@ -156,7 +158,7 @@ impl CsParams {
 
 #[derive(Clone)]
 pub struct Commitment {
-    pub(crate) root: HVCPoly,
+    pub(crate) root: HvcPoly,
 }
 
 /// The data of an opening, fresh or aggregated, in the shape of the
@@ -168,10 +170,10 @@ struct Opening {
     r: Box<[CsPoly]>,
     /// The bridged leaf digits `u = dec_{q_cs}(m)`: `HVC_WIDTH` digits for
     /// each of the `ξ` leaf elements, `c¹` first.
-    u: Box<[HVCPoly]>,
+    u: Box<[HvcPoly]>,
     /// The path above the leaf label, decomposed: per level, top to bottom,
     /// both children, left first, `HVC_WIDTH` digits each.
-    path: Box<[HVCPoly]>,
+    path: Box<[HvcPoly]>,
 }
 
 /// One client's opening of one position, as [`Cs::commit`] makes it.
@@ -193,24 +195,24 @@ pub(crate) struct AggregatedOpening {
     clients: usize,
 }
 
-/// Number of `HVCPoly` in an opening's leaf digits and path together.
+/// Number of `HvcPoly` in an opening's leaf digits and path together.
 fn opening_digit_polys(xi: usize, depth: usize) -> usize {
     xi * HVC_WIDTH + path_polys(depth)
 }
 
-/// Number of `HVCPoly` in the path of a tree of `depth` levels.
+/// Number of `HvcPoly` in the path of a tree of `depth` levels.
 fn path_polys(depth: usize) -> usize {
     depth * 2 * HVC_WIDTH
 }
 
 impl Opening {
     /// Digits of leaf element `k ∈ [0, ξ)`.
-    fn u_element(&self, k: usize) -> &[HVCPoly] {
+    fn u_element(&self, k: usize) -> &[HvcPoly] {
         &self.u[k * HVC_WIDTH..(k + 1) * HVC_WIDTH]
     }
 
     /// The leaf digits, then the path: every digit polynomial of the opening.
-    fn digits(&self) -> impl Iterator<Item = &HVCPoly> {
+    fn digits(&self) -> impl Iterator<Item = &HvcPoly> {
         self.u.iter().chain(self.path.iter())
     }
 
@@ -227,7 +229,7 @@ impl FreshOpening {
     pub(crate) fn bounds(pp: &CsParams) -> Bounds {
         Bounds {
             r: pp.beta_cs,
-            digits: chipmunk_code::ZETA,
+            digits: ZETA,
         }
     }
 
@@ -356,7 +358,7 @@ fn leaf_block(
 }
 
 /// Bridge the `ξ` raw CS leaf elements into their HVC digits `u = dec_{q_cs}(m)`.
-fn bridge_leaf(raw_leaves: &[CsPoly]) -> Vec<HVCPoly> {
+fn bridge_leaf(raw_leaves: &[CsPoly]) -> Vec<HvcPoly> {
     raw_leaves
         .iter()
         .flat_map(|leaf| leaf.decompose_r_to_hvc())
@@ -449,7 +451,7 @@ impl HidingMerkleCommitment {
 
     #[cfg(test)]
     pub(crate) fn sum_commitment_refs(cs: &[&Commitment]) -> Commitment {
-        let roots: Vec<&HVCPoly> = cs.iter().map(|c| &c.root).collect();
+        let roots: Vec<&HvcPoly> = cs.iter().map(|c| &c.root).collect();
         Commitment {
             root: sum_hvc_polys(&roots),
         }
@@ -476,7 +478,7 @@ impl HidingMerkleCommitment {
             })
             .collect();
         let leaf_hash = LeafHash::init(rng, 1 + mu_cs);
-        let hasher = HVCHash::init(rng);
+        let node_hash = NodeHash::init(rng);
         // Chipmunk tree is over the per-server leaf labels.
         let n_leaves = num_servers.next_power_of_two().max(2);
         CsParams {
@@ -488,7 +490,7 @@ impl HidingMerkleCommitment {
             r_bound,
             beta_agg_hvc,
             leaf_hash,
-            hasher,
+            node_hash,
             n_servers: num_servers,
             n_leaves,
         }
@@ -598,51 +600,32 @@ unsafe fn infinity_norm_avx2(coeffs: &[i32; POLY_N]) -> u32 {
 /// up to `root`.
 fn walk_path(
     pp: &CsParams,
-    root: &HVCPoly,
-    path: &[HVCPoly],
+    root: &HvcPoly,
+    path: &[HvcPoly],
     position: usize,
-    leaf_label: &HVCPoly,
+    leaf_label: &HvcPoly,
 ) -> bool {
     let depth = pp.depth();
-    let node = |level: usize| {
-        let base = level * 2 * HVC_WIDTH;
-        (
-            &path[base..base + HVC_WIDTH],
-            &path[base + HVC_WIDTH..base + 2 * HVC_WIDTH],
-        )
-    };
     if depth == 0 {
         return root == leaf_label;
     }
+    let level = |i: usize| &path[i * 2 * HVC_WIDTH..(i + 1) * 2 * HVC_WIDTH];
+    let pos = position_list(position, depth);
+    // the child of level `i` on the path, from its digits
+    let on_path = |i: usize| {
+        let (left, right) = level(i).split_at(HVC_WIDTH);
+        HvcPoly::recompose(if pos[i + 1] { right } else { left })
+    };
 
-    let (top_l, top_r) = node(0);
-    if pp.hasher.hash_separate_inputs(top_l, top_r) != *root {
+    if pp.node_hash.hash(level(0)) != *root {
         return false;
     }
-
-    let pos = position_list(position, depth);
     for i in 1..depth {
-        let (cur_l, cur_r) = node(i);
-        let parent = pp.hasher.hash_separate_inputs(cur_l, cur_r);
-        let (prev_l, prev_r) = node(i - 1);
-        let expected = if pos[i] {
-            HVCPoly::projection_r(prev_r)
-        } else {
-            HVCPoly::projection_r(prev_l)
-        };
-        if parent != expected {
+        if pp.node_hash.hash(level(i)) != on_path(i - 1) {
             return false;
         }
     }
-
-    let last = depth - 1;
-    let (last_l, last_r) = node(last);
-    let stored_running = if pos[depth] {
-        HVCPoly::projection_r(last_r)
-    } else {
-        HVCPoly::projection_r(last_l)
-    };
-    stored_running == *leaf_label
+    on_path(depth - 1) == *leaf_label
 }
 
 /// Exclusive upper bound on a batch combination weight: weights are uniform
@@ -690,8 +673,7 @@ const _: () = assert!(
 /// bounded by `max(β_cs, ζ)`, so `ρ · (BATCH_WEIGHT_BOUND − 1) · max(β_cs, ζ)`
 /// has to stay within `i32::MAX`.
 pub(crate) fn batch_capacity(pp: &CsParams) -> usize {
-    let largest_term =
-        (BATCH_WEIGHT_BOUND as usize - 1) * pp.beta_cs.max(chipmunk_code::ZETA) as usize;
+    let largest_term = (BATCH_WEIGHT_BOUND as usize - 1) * pp.beta_cs.max(ZETA) as usize;
     i32::MAX as usize / largest_term
 }
 
@@ -779,14 +761,14 @@ impl BatchAcc {
         if CsPoly::from_coeffs(projected) != c1 {
             return false;
         }
-        let reduce = |part: &[[i32; POLY_N]]| -> Vec<HVCPoly> {
+        let reduce = |part: &[[i32; POLY_N]]| -> Vec<HvcPoly> {
             part.iter()
                 .skip(combo)
                 .step_by(c)
-                .map(|acc| HVCPoly::from_coeffs(acc.map(|x| center_i32(x, HVC_MODULUS))))
+                .map(|acc| HvcPoly::from_coeffs(acc.map(|x| center_i32(x, HVC_MODULUS))))
                 .collect()
         };
-        let root = HVCPoly::from_coeffs(
+        let root = HvcPoly::from_coeffs(
             self.root[combo].map(|x| center_i64(x, HVC_MODULUS as i64) as i32),
         );
         let leaf_label = pp.leaf_hash.hash(&reduce(&self.u));
@@ -899,7 +881,7 @@ impl Cs for HidingMerkleCommitment {
     ///    `r_i ∈ B^{κ_cs}_{β_cs,q_cs}` (uniform `[-β_cs, β_cs]`), compute the
     ///    `ξ = 1 + μ_cs` raw CS leaf elements `(a^T r_i, B r_i + s_i)`, bridge
     ///    them to digits `u_i`, and label the leaf with the single Ajtai hash
-    ///    `g^T · u_i` (an `HVCPoly`). `u_i` is the opening body.
+    ///    `g^T · u_i` (an `HvcPoly`). `u_i` is the opening body.
     /// 2. **Chipmunk Merkle tree over leaf labels.** Build a standard chipmunk
     ///    `Tree` over `n_leaves = next_pow2(n_servers)` labels. Its `root`
     ///    is the commitment.
@@ -920,7 +902,7 @@ impl Cs for HidingMerkleCommitment {
         // randomness is forked into per-server seeds so the result is
         // deterministic regardless of thread schedule.
         let seeds = crate::fork_seeds(rng, pp.n_servers);
-        let per_server: Vec<(HVCPoly, Vec<HVCPoly>, Vec<CsPoly>)> = shares
+        let per_server: Vec<(HvcPoly, Vec<HvcPoly>, Vec<CsPoly>)> = shares
             .par_iter()
             .zip(seeds.par_iter())
             .map(|(s_vec, seed)| {
@@ -934,8 +916,8 @@ impl Cs for HidingMerkleCommitment {
             })
             .collect();
 
-        let mut labels = vec![HVCPoly::default(); pp.n_leaves];
-        let mut server_u: Vec<Vec<HVCPoly>> = Vec::with_capacity(pp.n_servers);
+        let mut labels = vec![HvcPoly::default(); pp.n_leaves];
+        let mut server_u: Vec<Vec<HvcPoly>> = Vec::with_capacity(pp.n_servers);
         let mut server_r: Vec<Vec<CsPoly>> = Vec::with_capacity(pp.n_servers);
         for (i, (label, u, r)) in per_server.into_iter().enumerate() {
             labels[i] = label;
@@ -944,8 +926,9 @@ impl Cs for HidingMerkleCommitment {
         }
 
         // Step 2: chipmunk tree over the leaf labels.
-        let tree = Tree::new_with_leaf_nodes(&labels, &pp.hasher);
+        let tree = Tree::build(labels, &pp.node_hash);
         let root = tree.root();
+        debug_assert_eq!(tree.depth(), depth);
 
         // Step 3: the openings (leaf digits already built; add the path).
         let openings: Vec<FreshOpening> = server_r
@@ -953,18 +936,10 @@ impl Cs for HidingMerkleCommitment {
             .zip(server_u)
             .enumerate()
             .map(|(i, (r, u))| {
-                let raw_path = tree.gen_proof(i);
-                debug_assert_eq!(raw_path.nodes.len(), depth);
-                debug_assert_eq!(raw_path.index, i);
-                let mut path = Vec::with_capacity(path_polys(depth));
-                for (l, r) in raw_path.nodes.iter() {
-                    path.extend_from_slice(&l.decompose_r());
-                    path.extend_from_slice(&r.decompose_r());
-                }
                 FreshOpening(Opening {
                     r: r.into_boxed_slice(),
                     u: u.into_boxed_slice(),
-                    path: path.into_boxed_slice(),
+                    path: tree.path(i).into_boxed_slice(),
                 })
             })
             .collect();
@@ -1030,8 +1005,8 @@ impl Cs for HidingMerkleCommitment {
 
         // --- HVC-ring digits: the leaf digits and the path, each summed slot
         // by slot. ---
-        let u: Vec<&[HVCPoly]> = os.iter().map(|o| &*o.0.u).collect();
-        let path: Vec<&[HVCPoly]> = os.iter().map(|o| &*o.0.path).collect();
+        let u: Vec<&[HvcPoly]> = os.iter().map(|o| &*o.0.u).collect();
+        let path: Vec<&[HvcPoly]> = os.iter().map(|o| &*o.0.path).collect();
         AggregatedOpening {
             opening: Opening {
                 r: r.into_boxed_slice(),
@@ -1045,16 +1020,16 @@ impl Cs for HidingMerkleCommitment {
 
 /// The slot-wise sum of `parts`, each `len` digit polynomials long, in
 /// centered representatives mod `q_hvc`.
-fn sum_digits(parts: &[&[HVCPoly]], len: usize) -> Box<[HVCPoly]> {
+fn sum_digits(parts: &[&[HvcPoly]], len: usize) -> Box<[HvcPoly]> {
     // Allocate the output up front and accumulate directly into its
     // coefficients (avoids acc → output transcription). Part-major loop
     // preserves the HW prefetcher's stream over each part's contiguous data.
     // i32 accumulator suffices: each input coeff ∈ (-q/2, q/2]; summing ρ
     // stays within i32 for ρ up to ~280k.
     assert!(len > 0, "a part should hold at least one polynomial");
-    let mut sum: Vec<HVCPoly> = unsafe {
-        let layout = std::alloc::Layout::array::<HVCPoly>(len).unwrap();
-        let ptr = std::alloc::alloc_zeroed(layout) as *mut HVCPoly;
+    let mut sum: Vec<HvcPoly> = unsafe {
+        let layout = std::alloc::Layout::array::<HvcPoly>(len).unwrap();
+        let ptr = std::alloc::alloc_zeroed(layout) as *mut HvcPoly;
         if ptr.is_null() {
             std::alloc::handle_alloc_error(layout);
         }
@@ -1457,7 +1432,7 @@ impl Commitment {
         }
         let (coeffs, _) = unpack_poly(bytes, 0, HVC_MODULUS)?;
         Some(Commitment {
-            root: HVCPoly::from_coeffs(coeffs),
+            root: HvcPoly::from_coeffs(coeffs),
         })
     }
 }
@@ -1513,8 +1488,8 @@ impl Opening {
         }
         let (r_bits, digit_bits) = (bits_for_signed(bounds.r), bits_for_signed(bounds.digits));
         let mut r = vec![CsPoly::default(); pp.kappa_cs];
-        let mut u = vec![HVCPoly::default(); pp.xi() * HVC_WIDTH];
-        let mut path = vec![HVCPoly::default(); path_polys(pp.depth())];
+        let mut u = vec![HvcPoly::default(); pp.xi() * HVC_WIDTH];
+        let mut path = vec![HvcPoly::default(); path_polys(pp.depth())];
         let mut byte_idx = 0usize;
         let mut tmp = [0i32; POLY_N];
         for poly in r.iter_mut() {
@@ -1547,9 +1522,7 @@ fn aggregated_bounds(beta_cs: u32, r_bound: u32, beta_agg_hvc: u32, clients: usi
     let clients = u32::try_from(clients).unwrap_or(u32::MAX);
     Bounds {
         r: clients.saturating_mul(beta_cs).min(r_bound),
-        digits: clients
-            .saturating_mul(chipmunk_code::ZETA)
-            .min(beta_agg_hvc),
+        digits: clients.saturating_mul(ZETA).min(beta_agg_hvc),
     }
 }
 
@@ -1563,7 +1536,7 @@ pub(crate) const BETA_CS: u32 = 120;
 pub(crate) const R_BOUND: u32 = RHO_MAX * BETA_CS;
 /// Aggregated HVC digit bound: `ρ_max·ζ`.
 pub(crate) fn beta_agg_hvc() -> u32 {
-    RHO_MAX * chipmunk_code::ZETA
+    RHO_MAX * ZETA
 }
 
 /// Length of a server's entry, the aggregated opening of at most `clients`
@@ -1727,7 +1700,7 @@ mod tests {
     fn commitment_round_trip() {
         let mut rng = ChaCha20Rng::from_seed([10u8; 32]);
         let comm = Commitment {
-            root: HVCPoly::rand_poly(&mut rng),
+            root: HvcPoly::rand_poly(&mut rng),
         };
         let bytes = comm.to_bytes();
         assert_eq!(bytes.len(), poly_packed_len(HVC_MODULUS));
@@ -1923,9 +1896,9 @@ mod tests {
         let (comm, mut openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         assert!(verify_fresh(&pp, &comm, 0, &openings[0]));
         // Push a single decomposition digit past ζ (still < q_hvc/2 so it's a
-        // valid HVCPoly coefficient, just out of the honest digit range).
-        let over = chipmunk_code::ZETA as i32 + 1;
-        openings[0].0.u[0] = HVCPoly::from_coeffs([over; POLY_N]);
+        // valid HvcPoly coefficient, just out of the honest digit range).
+        let over = ZETA as i32 + 1;
+        openings[0].0.u[0] = HvcPoly::from_coeffs([over; POLY_N]);
         assert!(!verify_fresh(&pp, &comm, 0, &openings[0]));
     }
 
@@ -1944,20 +1917,14 @@ mod tests {
             .map(|_| CsPoly::rand_mod_p(&mut rng, pp.r_bound))
             .collect();
         let u = bridge_leaf(&leaf_block(&pp.a_ntt, &pp.b_matrix_ntt, &r, &shares[0]));
-        let mut labels = vec![HVCPoly::default(); pp.n_leaves];
+        let mut labels = vec![HvcPoly::default(); pp.n_leaves];
         labels[0] = pp.leaf_hash.hash(&u);
-        let tree = Tree::new_with_leaf_nodes(&labels, &pp.hasher);
+        let tree = Tree::build(labels, &pp.node_hash);
         let comm = Commitment { root: tree.root() };
-        let raw_path = tree.gen_proof(0);
-        let mut path = Vec::new();
-        for (l, r) in raw_path.nodes.iter() {
-            path.extend_from_slice(&l.decompose_r());
-            path.extend_from_slice(&r.decompose_r());
-        }
         let opening = FreshOpening(Opening {
             r: r.into_boxed_slice(),
             u: u.into_boxed_slice(),
-            path: path.into_boxed_slice(),
+            path: tree.path(0).into_boxed_slice(),
         });
         assert!(!verify_fresh(&pp, &comm, 0, &opening));
 
@@ -2238,7 +2205,7 @@ mod tests {
 
         // The public decoders pass the rejection on.
         let comm = Commitment {
-            root: HVCPoly::from_coeffs(std::array::from_fn(|i| {
+            root: HvcPoly::from_coeffs(std::array::from_fn(|i| {
                 if i == 0 {
                     -(HVC_MODULUS / 2)
                 } else {
@@ -2361,9 +2328,9 @@ mod tests {
         for xi in [1usize, 2, 5] {
             let lh = LeafHash::init(&mut rng, xi);
             let len = xi * HVC_WIDTH;
-            let a: Vec<HVCPoly> = (0..len).map(|_| HVCPoly::rand_poly(&mut rng)).collect();
-            let b: Vec<HVCPoly> = (0..len).map(|_| HVCPoly::rand_poly(&mut rng)).collect();
-            let summed: Vec<HVCPoly> = a.iter().zip(&b).map(|(x, y)| *x + *y).collect();
+            let a: Vec<HvcPoly> = (0..len).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
+            let b: Vec<HvcPoly> = (0..len).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
+            let summed: Vec<HvcPoly> = a.iter().zip(&b).map(|(x, y)| *x + *y).collect();
             assert_eq!(lh.hash(&summed), lh.hash(&a) + lh.hash(&b), "xi={xi}");
         }
     }
@@ -2427,12 +2394,12 @@ mod tests {
             let (_, openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
             let o = &openings[0];
             let data_polys = opening_digit_polys(pp.xi(), pp.depth());
-            let in_mem_bytes = data_polys * std::mem::size_of::<HVCPoly>()
+            let in_mem_bytes = data_polys * std::mem::size_of::<HvcPoly>()
                 + pp.kappa_cs * std::mem::size_of::<CsPoly>();
             let packed_bytes = o.to_bytes(&pp).len();
 
             let expected = (pp.kappa_cs * POLY_N * bits_for_signed(pp.beta_cs) as usize
-                + data_polys * POLY_N * bits_for_signed(chipmunk_code::ZETA) as usize)
+                + data_polys * POLY_N * bits_for_signed(ZETA) as usize)
                 / 8;
             assert_eq!(packed_bytes, expected, "μ_cs={mu_cs}");
             assert!(
@@ -2716,7 +2683,7 @@ mod tests {
     // a power of two and runs that do not end on a byte
     #[test]
     fn bit_packing32_round_trips_at_the_bound() {
-        for bound in [1u32, 4, chipmunk_code::ZETA, BETA_CS, 1 << 15, R_BOUND] {
+        for bound in [1u32, 4, ZETA, BETA_CS, 1 << 15, R_BOUND] {
             let bits = bits_for_signed(bound);
             let b = bound as i32;
             for len in [3usize, POLY_N] {
@@ -2773,7 +2740,7 @@ mod tests {
         const DUMMY_SERVERS: usize = 4;
         let mut rng = ChaCha20Rng::from_seed([118u8; 32]);
         let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, DUMMY_SERVERS, MU_CS, KAPPA_CS);
-        let zeta = chipmunk_code::ZETA;
+        let zeta = ZETA;
         assert_eq!(R_BOUND, RHO_MAX * BETA_CS);
         let bounds = |r, digits| Bounds { r, digits };
         assert_eq!(FreshOpening::bounds(&pp), bounds(BETA_CS, zeta));

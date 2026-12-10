@@ -2,7 +2,6 @@
 //! `scripts/params/reference.json`, which ci checks against every condition
 //! of the paper's theorems.
 
-use chipmunk_code::{HVC_MODULUS, HVC_WIDTH, ZETA};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use serde_json::Value;
@@ -11,7 +10,10 @@ use crate::cs::{beta_agg_hvc, HidingMerkleCommitment, BETA_CS, KAPPA_CS, MU_CS, 
 use crate::kahe::SIGMA;
 use crate::ng::NG_OMEGA;
 use crate::protocol::setup_one_poly;
-use crate::rings::{BITS_PER_CHUNK, CS_MODULUS, KAHE_MODULUS, MU_MAX, PLAINTEXT_MODULUS, RHO_MAX};
+use crate::rings::{
+    BITS_PER_CHUNK, CS_MODULUS, HVC_MODULUS, HVC_WIDTH, KAHE_MODULUS, MU_MAX, PLAINTEXT_MODULUS,
+    RHO_MAX, ZETA,
+};
 use crate::N;
 
 pub(crate) fn reference() -> Value {
