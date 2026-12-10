@@ -60,5 +60,6 @@ fn messages_and_cover_recover_through_a_round() {
         want.sort();
         assert_eq!(output.messages(), want, "{encoding:?}");
         assert!(output.bad_entries().is_empty());
+        assert_eq!(output.complete_posts(), n_active + n_cover, "{encoding:?}");
     }
 }

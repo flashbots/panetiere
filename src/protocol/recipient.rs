@@ -58,6 +58,7 @@ pub struct BadServerEntry {
 pub struct RecipientOutput {
     messages: Vec<Vec<u8>>,
     bad_entries: Vec<BadServerEntry>,
+    complete_posts: usize,
 }
 
 impl RecipientOutput {
@@ -70,6 +71,12 @@ impl RecipientOutput {
     /// The server entries that were left out, in server order.
     pub fn bad_entries(&self) -> &[BadServerEntry] {
         &self.bad_entries
+    }
+
+    /// How many complete posts the round summed: the anonymity set of its
+    /// messages.
+    pub fn complete_posts(&self) -> usize {
+        self.complete_posts
     }
 
     /// The messages, without copying them.
@@ -185,6 +192,7 @@ impl<'a> Recipient<'a> {
         Ok(RecipientOutput {
             messages,
             bad_entries: decrypted.bad_entries,
+            complete_posts: decrypted.complete_posts,
         })
     }
 

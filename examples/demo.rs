@@ -103,7 +103,7 @@ fn main() {
 
     println!(
         "\nanonymity set {}, bad entries {:?}",
-        bulletin.complete_clients().len(),
+        output.complete_posts(),
         output.bad_entries(),
     );
     println!(

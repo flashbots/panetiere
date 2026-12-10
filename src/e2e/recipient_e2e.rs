@@ -251,6 +251,7 @@ fn empty_round_has_no_messages() {
         .expect("an empty round should decode");
     assert!(output.messages().is_empty());
     assert!(output.bad_entries().is_empty());
+    assert_eq!(output.complete_posts(), 0);
 }
 
 /// A post whose plaintext holds two messages makes the round hold more

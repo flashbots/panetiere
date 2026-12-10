@@ -220,7 +220,7 @@ let recipient = Recipient::new(&pp);
 // posts[j]: client j's ciphertext and commitment, as bytes, if its post is
 // complete, and None otherwise; entries[i]: server i's entry, if it published one
 let output = recipient.run(&session, &posts, &entries)?;
-// output.messages(), sorted; output.bad_entries()
+// output.messages(), sorted; output.bad_entries(); output.complete_posts()
 ```
 
 `posts[j]` is `Some(RecipientInput { ciphertext, commitment })` for a complete
