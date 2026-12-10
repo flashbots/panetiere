@@ -98,7 +98,7 @@ pub(crate) struct Bounds {
 
 /// `g ∈ R_{q_hvc}^{ξ·HVC_WIDTH}`: the Ajtai hash labelling one vector-commitment
 /// leaf, over `ξ = 1 + μ_cs` elements of `HVC_WIDTH` digits each.
-pub struct LeafHash {
+pub(crate) struct LeafHash {
     dot: StreamingHvcDot,
 }
 
@@ -118,7 +118,7 @@ impl LeafHash {
 }
 
 /// BDLOP matrix-form public parameters. `a`/`B` live on the CS ring.
-pub struct CsParams {
+pub(crate) struct CsParams {
     pub a_ntt: Vec<CsNTTPoly>,
     pub b_matrix_ntt: Vec<Vec<CsNTTPoly>>,
     pub mu_cs: usize,
@@ -143,7 +143,7 @@ pub struct CsParams {
 
 impl CsParams {
     /// Leaf vector width: `c¹` plus the `μ_cs` components of `c²`.
-    pub fn xi(&self) -> usize {
+    pub(crate) fn xi(&self) -> usize {
         1 + self.mu_cs
     }
 
@@ -314,7 +314,7 @@ impl AggregatedOpening {
     }
 }
 
-pub struct HidingMerkleCommitment;
+pub(crate) struct HidingMerkleCommitment;
 
 /// The first leaf element `c¹ = a^T r`, on the CS ring.
 fn leaf_c1(a_ntt: &[CsNTTPoly], r: &[CsPoly]) -> CsPoly {
@@ -448,7 +448,7 @@ impl HidingMerkleCommitment {
     }
 
     #[cfg(test)]
-    pub fn sum_commitment_refs(cs: &[&Commitment]) -> Commitment {
+    pub(crate) fn sum_commitment_refs(cs: &[&Commitment]) -> Commitment {
         let roots: Vec<&HVCPoly> = cs.iter().map(|c| &c.root).collect();
         Commitment {
             root: sum_hvc_polys(&roots),
@@ -456,7 +456,7 @@ impl HidingMerkleCommitment {
     }
 
     /// Inherent variant accepting `μ_cs` and `κ_cs` directly.
-    pub fn setup_with_dims<R: Rng>(
+    pub(crate) fn setup_with_dims<R: Rng>(
         rng: &mut R,
         num_servers: usize,
         mu_cs: usize,
@@ -653,7 +653,7 @@ fn walk_path(
 /// value is unique because both moduli are prime, so a non-zero defect is
 /// invertible. The bound also keeps the i32 accumulation of
 /// [`batch_capacity`] exact.
-pub const BATCH_WEIGHT_BOUND: u16 = 1 << 15;
+pub(crate) const BATCH_WEIGHT_BOUND: u16 = 1 << 15;
 
 /// Whether the weights in `[0, bound)` are pairwise distinct modulo both
 /// moduli: the largest weight, `bound − 1`, has to stay below the smaller
@@ -689,7 +689,7 @@ const _: () = assert!(
 /// weight is below [`BATCH_WEIGHT_BOUND`] and every accumulated coefficient is
 /// bounded by `max(β_cs, ζ)`, so `ρ · (BATCH_WEIGHT_BOUND − 1) · max(β_cs, ζ)`
 /// has to stay within `i32::MAX`.
-pub fn batch_capacity(pp: &CsParams) -> usize {
+pub(crate) fn batch_capacity(pp: &CsParams) -> usize {
     let largest_term =
         (BATCH_WEIGHT_BOUND as usize - 1) * pp.beta_cs.max(chipmunk_code::ZETA) as usize;
     i32::MAX as usize / largest_term
@@ -697,7 +697,7 @@ pub fn batch_capacity(pp: &CsParams) -> usize {
 
 /// Weights for one batched fresh check: `combos` independent rows, one
 /// weight per opening, each uniform in `[0, BATCH_WEIGHT_BOUND)`.
-pub fn batch_weights<R: Rng>(rng: &mut R, combos: usize, openings: usize) -> Vec<Vec<u16>> {
+pub(crate) fn batch_weights<R: Rng>(rng: &mut R, combos: usize, openings: usize) -> Vec<Vec<u16>> {
     (0..combos)
         .map(|_| {
             (0..openings)
@@ -1281,7 +1281,7 @@ const _: () = assert!(
 /// Bytes one polynomial occupies when bit-packed against an odd `modulus` —
 /// each of the `N` coefficients as its centered representative in
 /// `[-(modulus-1)/2, (modulus-1)/2]`, i.e. in `⌈log₂ modulus⌉` bits.
-pub fn poly_packed_len(modulus: i32) -> usize {
+pub(crate) fn poly_packed_len(modulus: i32) -> usize {
     (POLY_N * bits_for_signed((modulus / 2) as u32) as usize).div_ceil(8)
 }
 
@@ -1308,7 +1308,7 @@ const _: () = assert!(
     "KAHE_MODULUS is too large to pack: coefficients would need more than 56 bits"
 );
 
-pub fn poly_packed_len64(modulus: i64) -> usize {
+pub(crate) fn poly_packed_len64(modulus: i64) -> usize {
     (POLY_N * bits_for_signed64((modulus / 2) as u64) as usize).div_ceil(8)
 }
 
@@ -1473,7 +1473,7 @@ fn opening_len(kappa_cs: usize, xi: usize, depth: usize, bounds: Bounds) -> usiz
 
 /// Why bytes are not the wire form of an opening.
 #[derive(Debug, PartialEq, Eq)]
-pub enum OpeningDecodeError {
+pub(crate) enum OpeningDecodeError {
     /// The bytes are not as long as the parameters prescribe.
     WrongLength,
     /// A coefficient lies outside its bound, which the encoder never writes.
@@ -1558,11 +1558,11 @@ pub(crate) const MU_CS: usize = 1;
 /// BDLOP randomness width
 pub(crate) const KAPPA_CS: usize = 5;
 /// Fresh per-opening randomness radius.
-pub const BETA_CS: u32 = 120;
+pub(crate) const BETA_CS: u32 = 120;
 /// Aggregate verify bound: `ρ_max·β_cs` at `ρ_max = 300`.
-pub const R_BOUND: u32 = RHO_MAX * BETA_CS;
+pub(crate) const R_BOUND: u32 = RHO_MAX * BETA_CS;
 /// Aggregated HVC digit bound: `ρ_max·ζ`.
-pub fn beta_agg_hvc() -> u32 {
+pub(crate) fn beta_agg_hvc() -> u32 {
     RHO_MAX * chipmunk_code::ZETA
 }
 

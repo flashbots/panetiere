@@ -315,7 +315,7 @@ pub(crate) struct PostSum {
 
 impl PostSum {
     /// An empty sum of posts whose ciphertexts have `mu` ring elements.
-    pub fn new(mu: usize) -> Self {
+    pub(crate) fn new(mu: usize) -> Self {
         Self {
             mu,
             ctxt: Vec::new(),
@@ -326,7 +326,7 @@ impl PostSum {
 
     /// The sum with a post added, given as the wire bytes of its ciphertext
     /// and commitment. The ciphertext is unpacked straight into the sum.
-    pub fn add(mut self, ciphertext: &[u8], commitment: &[u8]) -> Result<Self, PostFault> {
+    pub(crate) fn add(mut self, ciphertext: &[u8], commitment: &[u8]) -> Result<Self, PostFault> {
         if ciphertext.len() != ciphertext_len(self.mu) {
             return Err(PostFault::MalformedCiphertext);
         }
@@ -342,7 +342,7 @@ impl PostSum {
     }
 
     /// Add a sum over other posts into this one.
-    pub fn merge(&mut self, other: PostSum) {
+    pub(crate) fn merge(&mut self, other: PostSum) {
         assert_eq!(self.mu, other.mu, "PostSum::merge: different μ");
         if other.posts == 0 {
             return;
@@ -368,7 +368,7 @@ impl PostSum {
 
     /// The summed ciphertext and commitment, reduced. An empty sum is `μ`
     /// zero ring elements and the zero commitment.
-    pub fn finish(self) -> (Vec<KahePoly>, Commitment) {
+    pub(crate) fn finish(self) -> (Vec<KahePoly>, Commitment) {
         if self.posts == 0 {
             return (
                 vec![KahePoly::default(); self.mu],

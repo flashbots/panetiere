@@ -50,7 +50,7 @@ use sha3::Shake256;
 /// The extension degree `ω` of the field `F = F_{t^ω}`. Two of `C`
 /// contributors draw the same key, and the round fails to decode, with
 /// probability at most `C²/t^ω`: about `2^-51.5` at `C = 300`.
-pub const NG_OMEGA: usize = 2;
+pub(crate) const NG_OMEGA: usize = 2;
 
 // Two of `RHO_MAX` keys collide with probability at most `RHO_MAX²/t^ω`, which
 // must not exceed the multiset encoding's error bound.
@@ -773,7 +773,7 @@ fn solve_symbol(d: &DualLimbs, w: &[u64], f: Fp) -> Vec<u64> {
 // ---------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Ng {
+pub(crate) struct Ng {
     /// Maximum number of contributors the encoding can resolve.
     capacity: usize,
     /// Bytes per element; an element is chunked into

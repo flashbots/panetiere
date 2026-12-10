@@ -30,7 +30,7 @@ use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
 
 /// KAHE scheme contract.
-pub trait KaheScheme {
+pub(crate) trait KaheScheme {
     type Params;
     type Key: Clone;
     type AggKey: Clone;
@@ -51,7 +51,7 @@ pub trait KaheScheme {
     fn agg_key(ks: &[Self::Key]) -> Self::AggKey;
 }
 
-pub struct KaheParams {
+pub(crate) struct KaheParams {
     pub a_ntt: Vec<KaheNTTPoly>,
     pub mu_kahe: usize,
     pub t_modulus: u64,
@@ -60,7 +60,7 @@ pub struct KaheParams {
 /// A *fresh* KAHE key — one discrete-Gaussian ring element. Only valid input to
 /// [`KaheScheme::enc`].
 #[derive(Clone)]
-pub struct KaheKey(KahePoly);
+pub(crate) struct KaheKey(KahePoly);
 
 impl KaheKey {
     pub(crate) fn inner(&self) -> &KahePoly {
@@ -70,13 +70,13 @@ impl KaheKey {
 
 /// Aggregate KAHE key — element of `R_{q_kahe}`
 #[derive(Clone)]
-pub struct KaheAggKey(KahePoly);
+pub(crate) struct KaheAggKey(KahePoly);
 
 impl KaheAggKey {
     pub(crate) fn inner(&self) -> &KahePoly {
         &self.0
     }
-    pub fn from_component(component: KahePoly) -> Self {
+    pub(crate) fn from_component(component: KahePoly) -> Self {
         Self(component)
     }
 }
@@ -122,7 +122,7 @@ pub(crate) fn poly_mod_t(poly: &KahePoly, t: u64) -> KahePoly {
 /// at q_kahe by reinterpreting coefficients as signed integers. Lossless iff
 /// `‖input‖_∞ ≤ q_cs/2`, which holds for Shamir-recovered sums of up to
 /// `RHO_MAX` fresh keys (checked below).
-pub fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
+pub(crate) fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
     // A key's coefficients are at most `MAX_ABS` in absolute value.
     const _: () = assert!(RHO_MAX as i64 * dgauss::MAX_ABS <= CS_MODULUS_OVER_TWO as i64);
     let mut q = *p;
@@ -139,7 +139,7 @@ pub fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
 /// [`dgauss::MAX_ABS`] `= 101`) into a `CsPoly` by centered-rep re-interpretation.
 /// Lossless iff `‖input‖_∞ ≤ q_cs/2`. Used at the client side to feed Shamir
 /// sharing, which operates over `R_{q_cs}`.
-pub fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
+pub(crate) fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
     let mut q = *p;
     q.center();
     debug_assert!(
@@ -154,7 +154,7 @@ pub fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
     CsPoly::from_coeffs(coeffs)
 }
 
-pub struct Kahe;
+pub(crate) struct Kahe;
 
 impl KaheParams {
     pub(crate) fn zero_message(&self) -> Vec<KahePoly> {
@@ -163,7 +163,11 @@ impl KaheParams {
 }
 
 impl Kahe {
-    pub fn setup_with_dims<R: Rng>(rng: &mut R, mu_kahe: usize, t_modulus: u64) -> KaheParams {
+    pub(crate) fn setup_with_dims<R: Rng>(
+        rng: &mut R,
+        mu_kahe: usize,
+        t_modulus: u64,
+    ) -> KaheParams {
         assert!(mu_kahe >= 1, "μ_kahe must be ≥ 1");
         assert!(
             mu_kahe <= MU_MAX,

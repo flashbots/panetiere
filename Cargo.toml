@@ -3,6 +3,9 @@ members = ["bench", "sim"]
 # Plain cargo commands at the root (build, test, clippy) cover the benchmark and the sim too.
 default-members = [".", "bench", "sim"]
 
+[workspace.lints.rust]
+unreachable_pub = "warn"
+
 [package]
 name = "panetiere"
 version = "0.1.0"
@@ -19,6 +22,9 @@ rand_chacha = "0.3"
 sha2 = "0.10"
 sha3 = "0.11"
 rayon = "1.10"
+
+[lints]
+workspace = true
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }
