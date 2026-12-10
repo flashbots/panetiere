@@ -59,11 +59,7 @@ fn main() {
     let server_keys: Vec<pke::PrivateKey> = (0..N_SERVERS)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();
-    let servers: Vec<(ServerId, pke::PublicKey)> = server_keys
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (ServerId::new(i as u32), k.public()))
-        .collect();
+    let servers: Vec<pke::PublicKey> = server_keys.iter().map(pke::PrivateKey::public).collect();
     let session = SessionId::new([0xD1; 32]);
 
     // Each client posts its whole output on the bulletin: the ciphertext and
@@ -72,10 +68,12 @@ fn main() {
     let bulletin = InMemoryBulletin::new(n_clients, N_SERVERS);
     for i in 0..n_clients {
         let cid = ClientId::new(i as u32);
-        let output = Client::new(&mut rng, &pp, &session, cid, &servers)
-            .finalize(&mut rng, messages.get(i).copied())
-            .expect("every message should fit");
-        bulletin.publish_client(output);
+        let (ciphertext, commitment, sealed_openings) =
+            Client::new(&mut rng, &pp, &session, cid, &servers)
+                .finalize(&mut rng, messages.get(i).copied())
+                .expect("every message should fit")
+                .into_parts();
+        bulletin.publish_post(cid, ciphertext, commitment, sealed_openings);
     }
 
     // The complete posts, those with a sealed opening for every server, are
@@ -84,12 +82,13 @@ fn main() {
     // Each server unseals its own openings, each holding its Shamir share of
     // a client's KAHE key, and checks every opening against the client's
     // commitment before summing, so a bad client cannot get a server blamed.
-    for ((sid, _), key) in servers.iter().zip(&server_keys) {
-        let inputs = bulletin.server_view(*sid);
-        let entry = Server::new(&pp, *sid, key)
+    for (i, key) in server_keys.iter().enumerate() {
+        let server = ServerId::new(i as u32);
+        let inputs = bulletin.server_view(server);
+        let entry = Server::new(&pp, server, key)
             .run(&session, &inputs)
             .expect("every complete post should be valid");
-        bulletin.publish_server(*sid, entry);
+        bulletin.publish_entry(server, entry);
     }
 
     // The recipient holds nothing secret: it sums the complete posts, leaves

@@ -7,7 +7,7 @@ use axum::{Json, Router};
 use eyre::WrapErr as _;
 use panetiere::pke;
 use panetiere::protocol::client::Client;
-use panetiere::protocol::{ClientId, ServerId};
+use panetiere::protocol::ClientId;
 use rand::SeedableRng as _;
 use rand_chacha::ChaCha20Rng;
 use tokio::net::TcpListener;
@@ -72,9 +72,8 @@ async fn round(
         .iter()
         .enumerate()
         .map(|(i, (bytes, _))| {
-            let key = pke::PublicKey::try_from_bytes(bytes)
-                .map_err(|e| eyre::eyre!("key of server {i} does not parse: {e:?}"))?;
-            Ok((ServerId::new(i as u32), key))
+            pke::PublicKey::try_from_bytes(bytes)
+                .map_err(|e| eyre::eyre!("key of server {i} does not parse: {e:?}"))
         })
         .collect::<eyre::Result<Vec<_>>>()?;
     let key_spans: Vec<Span> = keys.into_iter().map(|(_, span)| span).collect();
@@ -101,8 +100,7 @@ async fn round(
     post.extend_from_slice(&commitment);
     let url = format!("{}/{session}/client/{index}", node.args.bulletin);
     uploads.spawn(upload(node.http.clone(), "upload_post".into(), url, post));
-    for (sid, sealed) in sealed_openings {
-        let server = sid.get() as usize;
+    for (server, sealed) in sealed_openings.into_iter().enumerate() {
         let url = format!("{}/opening/{session}/{index}", node.args.servers[server]);
         let name = format!("upload_opening_{server}");
         uploads.spawn(upload(node.http.clone(), name, url, sealed));

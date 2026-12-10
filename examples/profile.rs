@@ -79,7 +79,7 @@ fn session(iter: usize) -> SessionId {
 
 struct Cell {
     pp: ProtocolParams,
-    servers: Vec<(ServerId, pke::PublicKey)>,
+    servers: Vec<pke::PublicKey>,
     server_keys: Vec<pke::PrivateKey>,
     client_ids: Vec<ClientId>,
 }
@@ -116,7 +116,7 @@ impl Cell {
             let cid = round.client_id();
             let (ciphertext, commitment, sealed_openings) = round.into_parts();
             posts.push((cid, ciphertext, commitment));
-            for (idx, (_, sealed)) in sealed_openings.into_iter().enumerate() {
+            for (idx, sealed) in sealed_openings.into_iter().enumerate() {
                 sealed_per_server[idx].push(sealed);
             }
         }
@@ -214,11 +214,7 @@ fn main() {
     let server_keys: Vec<pke::PrivateKey> = (0..s)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();
-    let servers: Vec<(ServerId, pke::PublicKey)> = server_keys
-        .iter()
-        .enumerate()
-        .map(|(idx, key)| (ServerId::new(idx as u32), key.public()))
-        .collect();
+    let servers: Vec<pke::PublicKey> = server_keys.iter().map(pke::PrivateKey::public).collect();
     let client_ids: Vec<ClientId> = (0..n as u32).map(ClientId::new).collect();
     let cell = Cell {
         pp,
