@@ -7,7 +7,7 @@ mod recipient_e2e;
 
 use rand::{CryptoRng, Rng};
 
-use crate::cs::{aggregated_opening_pack_bounds, Opening, PackedOpening};
+use crate::cs::{AggregatedOpening, FreshOpening};
 use crate::kahe::poly_mod_t;
 use crate::pke;
 use crate::protocol::client::{seal_opening, Client, ClientOutput, SealedOpenings};
@@ -201,13 +201,13 @@ impl Round {
         rng: &mut R,
         client: u32,
         server: u32,
-        change: impl FnOnce(&mut Opening),
+        change: impl FnOnce(&mut FreshOpening),
     ) {
         let (client, server) = (ClientId(client), ServerId(server));
         let key = &self.server_keys[server.0 as usize];
         let sealed = &mut self.sealed[client.0 as usize][server.0 as usize].1;
-        let mut opening =
-            unseal(key, &self.sid, client, server, sealed).expect("the opening should unseal");
+        let mut opening = unseal(key, &self.sid, client, server, sealed, &self.pp.cs)
+            .expect("the opening should unseal");
         change(&mut opening);
         *sealed = seal_opening(
             rng,
@@ -221,12 +221,14 @@ impl Round {
     }
 
     /// `entry`, a server's entry over all posts, changed by `change`.
-    pub(crate) fn tamper_entry(&self, entry: &[u8], change: impl FnOnce(&mut Opening)) -> Vec<u8> {
-        let packed = PackedOpening::from_bytes(entry).expect("the entry should parse");
-        let mut opening = Opening::from_packed(&packed).expect("the entry should parse");
+    pub(crate) fn tamper_entry(
+        &self,
+        entry: &[u8],
+        change: impl FnOnce(&mut AggregatedOpening),
+    ) -> Vec<u8> {
+        let mut opening = AggregatedOpening::from_bytes(&self.pp.cs, self.posts.len(), entry)
+            .expect("the entry should parse");
         change(&mut opening);
-        let (r_bound, tree_bound) =
-            aggregated_opening_pack_bounds(&self.pp.cs, self.posts.len() as u32);
-        opening.pack(r_bound, tree_bound).to_bytes()
+        opening.to_bytes(&self.pp.cs)
     }
 }

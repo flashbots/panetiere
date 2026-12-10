@@ -177,10 +177,10 @@ the commitments and its own sealed openings, the recipient the ciphertexts and
 the commitments. The sealed openings go on the bulletin too, although only their
 server can open them: a post is complete, and its client part of the round, only
 if all of them are there, and every party has to see that the same way. Each
-envelope holds a commitment
-`Opening` whose committed value is that server's Shamir share of the KAHE key —
-that share is the secret, the envelope only carries it. `servers` must be
-ordered by `ServerId`, and `sealed_openings()` comes back in that order. The key
+envelope holds a commitment `FreshOpening` whose committed value is that
+server's Shamir share of the KAHE key — that share is the secret, the envelope
+only carries it. `servers` must be ordered by `ServerId`, and
+`sealed_openings()` comes back in that order. The key
 is fresh per round — a hard requirement of the scheme.
 
 ### Server
@@ -286,16 +286,16 @@ A `PostFault::UndecryptableOpening` is a wrong session, a wrong client or
 server, or a tampered envelope.
 
 Nothing that arrives over the wire can panic a peer. Every remote input is
-validated and rejected by value: `PackedOpening::from_bytes` and
-`Opening::from_packed` bound the declared header before allocating,
-`Cs::sum_openings` returns an error if the openings disagree on shape or position,
-and `ShamirSharing::recover` checks index range and distinctness. The `assert!`s
-that remain are on locally supplied arguments — parameter constructors
-(`ShamirParams::new`, `Iblt::new`, `Ng::new`), the server keys passed to
-`Client::new`, one per server, ordered by `ServerId`, its client id, below
-`max_clients`, and the server id passed to `Server::new` — where a violation is a
-caller bug, not an attack. Range checks on the ring bridges are `debug_assert!`,
-so they only run in the debug test profile.
+validated and rejected by value: an opening parses only from exactly the
+length the parameters prescribe, so every opening has their shape before it is
+verified or summed, and `ShamirSharing::recover` checks index range and
+distinctness. The `assert!`s that remain are on what the caller passes in — the
+arguments of `ProtocolParams::setup`, the server keys passed to `Client::new`,
+one per server, ordered by `ServerId`, its client id, below `max_clients`, and
+the server id passed to `Server::new` — and on invariants inside the crate, such
+as the shapes and positions of openings; a violation of either is a bug, not an
+attack. Range checks on the ring bridges are `debug_assert!`, so they only run
+in the debug test profile.
 
 ## Side channels
 
@@ -319,12 +319,13 @@ retries and authenticated delivery are the caller's.
   (`ClientOutput::{ciphertext, commitment}`); `Commitment::from_bytes` parses a
   commitment.
 - A server's entry comes as bytes from `Server::run`: its aggregated opening,
-  bit-packed against the bounds for its client count. The bulletin slot says
-  which server published it; the position inside the entry has to match that
-  slot.
+  bit-packed against the bounds for a sum over the complete posts, with no
+  header. The recipient knows that count too. The bulletin slot says which
+  server published it: the entry verifies only at that server's position.
 - `pke::{PublicKey, PrivateKey}::{to_bytes, try_from_bytes}`.
 - Sealed openings are already bytes (`ClientOutput::sealed_openings`), opened
-  by `Server::run`.
+  by `Server::run`: each a fresh opening, bit-packed against the fresh bounds
+  with no header, then encrypted to its server.
 - `round_wire_sizes(n_servers, ctxt_polys, rho)` budgets a round without
   sampling a CRS.
 

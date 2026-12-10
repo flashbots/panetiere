@@ -277,12 +277,18 @@ impl RoundWireSizes {
     }
 }
 
-/// Sizes without sampling a CRS
+/// Sizes without sampling a CRS, for a round of `rho` complete posts: the
+/// server's entry is packed for a sum over all of them.
 pub fn round_wire_sizes(n_servers: usize, ctxt_polys: usize, rho: u32) -> RoundWireSizes {
     RoundWireSizes {
         client_ciphertext: crate::bulletin::ciphertext_len(ctxt_polys),
         client_commitment: crate::cs::commitment_len(),
-        server_entry: crate::cs::aggregated_server_crypto_len_for(n_servers, MU_CS, KAPPA_CS, rho),
+        server_entry: crate::cs::aggregated_opening_len_for(
+            n_servers,
+            MU_CS,
+            KAPPA_CS,
+            rho as usize,
+        ),
     }
 }
 

@@ -66,7 +66,7 @@ fn constants_match_reference() {
         KAPPA_CS,
     );
     assert_eq!(int(&r, "/chipmunk/xi"), cs.xi() as u64);
-    assert_eq!(int(&r, "/chipmunk/tau"), cs.total_path_len() as u64);
+    assert_eq!(int(&r, "/chipmunk/tau"), cs.depth() as u64);
 }
 
 /// The protocol parameters report the reference set's `t`, `q` and `σ`.
