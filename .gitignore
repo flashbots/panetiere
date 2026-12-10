@@ -3,3 +3,6 @@
 # parameter script: simulator build cache and bytecode
 /scripts/params/.iblt_sim_*
 __pycache__/
+
+# Lean build output
+/lean/.lake
