@@ -2906,7 +2906,7 @@ mod tests {
         }
     }
 
-    // the size a caller budgets for a server's post is the size it packs to
+    // the size a caller budgets for a server's entry is the size it packs to
     #[test]
     fn aggregated_size_estimate_matches_the_packed_bytes() {
         // the openings are summed at the position they were taken from

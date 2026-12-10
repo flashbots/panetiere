@@ -1,9 +1,11 @@
 //! Benchmark of the protocol as the paper describes it.
 //!
-//! Direct mode only: every client posts its KAHE ciphertext and key-share
-//! commitment to the bulletin and sends one sealed opening to each server; each
-//! server posts one aggregated opening; the recipient downloads everything,
-//! sums, verifies, decrypts and decodes.
+//! Direct mode only: every client posts its KAHE ciphertext, its key-share
+//! commitment and one sealed opening per server to the bulletin; each server
+//! downloads the commitments and the openings sealed for it and publishes one
+//! aggregated opening; the recipient downloads the ciphertexts, the
+//! commitments and the aggregated openings, sums, verifies, decrypts and
+//! decodes.
 //!
 //! Everything reported is either measured on this machine (time per role) or
 //! the exact length of what goes on the wire. Nothing is modelled: there is no
@@ -14,18 +16,16 @@
 //! is kept as wire bytes too. Then each role is timed as a whole:
 //! - the client, on one client's round (every client does the same work), from
 //!   its message to its ciphertext, commitment and sealed openings as bytes;
-//! - the server, on server 0's round over all ρ clients, from its sealed
-//!   openings and the parsed commitments to its entry as bytes. The
-//!   commitments are parsed once, untimed;
+//! - the server, on server 0's round over all ρ clients, from the commitments
+//!   and its sealed openings as bytes to its entry as bytes;
 //! - the recipient, from the bytes of all ρ posts and the γ server entries to
 //!   the messages.
 //!
-//! Every timed step calls the library's public API. Until the roles take and
-//! return wire bytes themselves, the benchmark also does what a caller of the
-//! current API has to: it routes the sealed openings to the servers, names the
-//! client set for the servers and the recipient, and decodes the recipient's
-//! plaintext without a count check, since the API has no check for |X| ≤ |I|
-//! with cover traffic.
+//! Every timed step calls the library's public API. Until the recipient takes
+//! and returns wire bytes itself, the benchmark also does what a caller of the
+//! current API has to: it names the client set for the recipient, and decodes
+//! the recipient's plaintext without a count check, since the API has no check
+//! for |X| ≤ |I| with cover traffic.
 //!
 //! The settings are environment variables, documented in TESTING.md.
 
@@ -38,8 +38,8 @@ use panetiere::bulletin::ServerBulletinEntry;
 use panetiere::pke;
 use panetiere::protocol::client::{Client, ClientOutput};
 use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
-use panetiere::protocol::server::{run_server_round, unseal_openings, ServerInbox};
-use panetiere::protocol::{ClientId, Commitment, Encoding, ProtocolParams, ServerId, SessionId};
+use panetiere::protocol::server::{Server, ServerInput};
+use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
@@ -282,48 +282,39 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     let post_b = wire[0].ciphertext().len() + comm_b;
     let opening_b = wire[0].sealed_openings()[0].1.len();
 
-    // The bulletin's posts (ciphertext and commitment) in client order, and
-    // each server's sealed openings, routed by the server they are for.
+    // The public parts of the posts (ciphertext and commitment) in client
+    // order, and each server's sealed openings, routed by the server they are
+    // for.
     let mut posts: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(c.rho);
-    let mut inboxes: Vec<Vec<(ClientId, Vec<u8>)>> =
+    let mut sealed_for: Vec<Vec<Vec<u8>>> =
         (0..c.gamma).map(|_| Vec::with_capacity(c.rho)).collect();
-    for (i, w) in wire.into_iter().enumerate() {
+    for w in wire {
         let (ciphertext, commitment, sealed) = w.into_parts();
         posts.push((ciphertext, commitment));
         for (server, sealed) in sealed {
-            inboxes[server.get() as usize].push((ClientId::new(i as u32), sealed));
+            sealed_for[server.get() as usize].push(sealed);
         }
     }
 
-    // Untimed: the commitments, parsed once.
-    let commitments: Vec<(ClientId, Commitment)> = posts
-        .iter()
-        .zip(&canonical)
-        .map(|((_, commitment), &cid)| {
-            let commitment =
-                Commitment::from_bytes(commitment).expect("every commitment should parse");
-            (cid, commitment)
-        })
+    // A server's work, from the commitments and its sealed openings to its
+    // entry as bytes. Every post is complete.
+    let servers: Vec<Server> = (0..c.gamma)
+        .map(|s| Server::new(&pp, ServerId::new(s as u32), &server_keys[s]))
         .collect();
-
-    // A server's work, from its sealed openings and the commitments to its
-    // entry as bytes.
     let server = |s: usize| -> Vec<u8> {
-        let server_id = ServerId::new(s as u32);
-        let items: Vec<(ClientId, _)> =
-            unseal_openings(&server_keys[s], &sid, server_id, &inboxes[s])
-                .into_iter()
-                .zip(&inboxes[s])
-                .map(|(o, (cid, _))| (*cid, o.expect("every opening should unseal")))
-                .collect();
-        run_server_round(
-            &pp,
-            &ServerInbox::new(server_id, items),
-            &canonical,
-            &commitments,
-        )
-        .expect("the server's round should succeed")
-        .to_bytes(&pp)
+        let inputs: Vec<_> = posts
+            .iter()
+            .zip(&sealed_for[s])
+            .map(|((_, commitment), sealed_opening)| {
+                Some(ServerInput {
+                    commitment,
+                    sealed_opening,
+                })
+            })
+            .collect();
+        servers[s]
+            .run(&sid, &inputs)
+            .expect("the server's round should succeed")
     };
 
     // Untimed: every server's entry, as the bytes the recipient downloads.

@@ -33,9 +33,12 @@ Merkle tree used by the commitment layer.
   decodes.
 
 Any $t$ shares reconstruct $\sum sk$, so **anonymity needs enough servers to refuse
-to decrypt over any client set other than the canonical one — at least
-$S - t + 1$ of them.** The canonical set is a slice the caller supplies; the verifier
-only checks that the servers it counts agree on it. `ProtocolParams::min_clients` and
+to decrypt over any client set other than the round's — at least
+$S - t + 1$ of them.** The round's client set is the clients whose posts are complete
+on the bulletin: every server runs over the posts it is given as complete, and
+every honest server and the recipient must be given the same ones, which a
+consistent bulletin provides. The recipient still takes the set from the caller, and only
+checks that the servers it counts agree on it. `ProtocolParams::min_clients` and
 `SetPolicy::min_clients` set its minimum size. Recovery enforces
 `ProtocolParams::max_clients`, derived from the commitment and KAHE noise budgets
 (300 with default parameters, potentially lower with custom parameters). `SetPolicy::max_clients` can tighten this cap, not raise it.
@@ -85,9 +88,8 @@ sequenceDiagram
 
     Note over C: Client::new — fresh KAHE key<br/>finalize — message or cover masked, encrypted
     C->>B: ciphertext, commitment, sealed openings (separate wire bytes)
-    B-->>S: canonical client set
-    B-->>S: client commitments, its own sealed openings (its Shamir shares)
-    Note over S: unseal_opening, then run_server_round —<br/>verify each opening, all-or-nothing over the canonical set
+    B-->>S: commitments and its own sealed openings of the complete posts (its Shamir shares)
+    Note over S: Server::run — unseal and verify each opening,<br/>all-or-nothing over the complete posts
     S->>B: summed opening (opens to the summed share)
     B-->>R: client ciphertexts and commitments + server entries
     Note over R: recover_unverified_direct_from_bytes — verify each opening, drop culprits,<br/>interpolate Σsk from t shares, decrypt Σct
@@ -175,8 +177,10 @@ real messages and covers.
 
 All three parts go on the bulletin, and each role reads what it needs: a server
 the commitments and its own sealed openings, the recipient the ciphertexts and
-the commitments. A sealed opening may also go to its server directly; it is
-already CCA2-sealed and context-bound. Each envelope holds a commitment
+the commitments. The sealed openings go on the bulletin too, although only their
+server can open them: a post is complete, and its client part of the round, only
+if all of them are there, and every party has to see that the same way. Each
+envelope holds a commitment
 `Opening` whose committed value is that server's Shamir share of the KAHE key —
 that share is the secret, the envelope only carries it. `servers` must be
 ordered by `ServerId`, and `sealed_openings()` comes back in that order. The key
@@ -185,28 +189,32 @@ is fresh per round — a hard requirement of the scheme.
 ### Server
 
 ```rust
-let op = unseal_opening(&server_key, &session, client_id, server_id, sealed)?;  // Option
-let entry = run_server_round(
-    &pp,
-    &ServerInbox::new(server_id, items),
-    canonical,
-    commitments,  // each client's, parsed with Commitment::from_bytes
-)?;
+let server = Server::new(&pp, server_id, &server_key);  // once, for every round
+// posts[j]: client j's commitment and the opening it sealed for this server,
+// as bytes, if its post is complete, and None otherwise
+let entry = server.run(&session, &posts)?;  // the server's entry, as bytes
 ```
 
-Before summing, the server checks every canonical client's opening against
-that client's own commitment at the server's position, as the paper's server
-step does. A failing opening returns `ServerRoundError::BadOpening(client)` and
-the server posts nothing, so a misbehaving client can never make an honest
-server's aggregate fail at the recipient; the named client can be dropped and
-the round re-run without it.
+A client's post is complete if its ciphertext, its commitment and all its
+sealed openings are on the bulletin. `posts[j]` is
+`Some(ServerInput { commitment, sealed_opening })` for a complete post of client
+`j` and `None` otherwise; client ids are indices below `pp.max_clients()`.
+The bytes can be owned (`Vec<u8>`) or borrowed (`&[u8]`).
+`InMemoryBulletin::server_view` gives a server its posts.
 
-The round is **all-or-nothing over `canonical`**: a client in the set with
-nothing in the inbox, or no commitment on the bulletin, returns
-`ServerRoundError::MissingClient` rather than summing a smaller set, because
-$\sum sk$ and $\sum ct$ must cover exactly the same clients or decryption yields
-noise. Extra inbox entries are ignored, so the same round can be re-run over any
-subset of what arrived. `unseal_openings` is the batch form.
+Before summing, the server unseals every opening and checks it against that
+client's own commitment at the server's position, as the paper's server step
+does. If any post has a fault, the server returns
+`ServerRoundError::BadClientPost { client, reason }`, naming one such client,
+and publishes nothing, so a misbehaving client can never make an honest
+server's aggregate fail at the recipient. The reason (`PostFault`) says whether
+the opening didn't decrypt or parse, the commitment didn't parse, or the
+opening doesn't open the commitment. The openings are checked in a batch with
+random weights from a generator the server seeds from the operating system, so
+that no client can know them when it posts.
+
+The round is **all-or-nothing over the complete posts**, because $\sum sk$ and
+$\sum ct$ must cover exactly the same clients or decryption yields noise.
 
 ### Recipient
 
@@ -214,7 +222,8 @@ subset of what arrived. `unseal_openings` is the batch form.
 instead of failing the round.
 
 ```rust
-let policy = SetPolicy::anchored(&announced, min_clients, pp.max_clients());
+// complete: the round's client set, the clients whose posts are complete
+let policy = SetPolicy::anchored(&complete, min_clients, pp.max_clients());
 // posts: each client's (ciphertext, commitment) as bytes, off the bulletin
 let recovered = recover_unverified_direct_from_bytes(
     &pp,
@@ -269,8 +278,8 @@ IBLT that is not an honest sum comes back as
 decoder checks, as the paper's does, that each peeled key hashes to the cell it
 was read from and stops after `capacity` elements, so a forged contribution
 costs the recipient at most `capacity` peels.
-A `None` from
-`unseal_opening` is wrong session, wrong client/server, or a tampered envelope.
+A `PostFault::UndecryptableOpening` is a wrong session, a wrong client or
+server, or a tampered envelope.
 
 Nothing that arrives over the wire can panic a peer. Every remote input is
 validated and rejected by value: `PackedOpening::from_bytes` and
@@ -279,8 +288,9 @@ validated and rejected by value: `PackedOpening::from_bytes` and
 `ShamirSharing::recover` checks index range and distinctness, and the verifier
 rejects an out-of-range or duplicated `ServerId` before using it. The `assert!`s
 that remain are on locally supplied arguments — parameter constructors
-(`ShamirParams::new`, `Iblt::new`, `Ng::new`) and the server keys passed to
-`Client::new`, one per server, ordered by `ServerId` — where a violation is a
+(`ShamirParams::new`, `Iblt::new`, `Ng::new`), the server keys passed to
+`Client::new`, one per server, ordered by `ServerId`, its client id, below
+`max_clients`, and the server id passed to `Server::new` — where a violation is a
 caller bug, not an attack. Range checks on the ring bridges are `debug_assert!`,
 so they only run in the debug test profile.
 
@@ -310,13 +320,14 @@ retries and authenticated delivery are the caller's.
   bounds for its client count.
 - `pke::{PublicKey, PrivateKey}::{to_bytes, try_from_bytes}`.
 - Sealed openings are already bytes (`ClientOutput::sealed_openings`), opened
-  with `unseal_opening`.
+  by `Server::run`.
 - `round_wire_sizes(n_servers, ctxt_polys, rho)` budgets a round without
   sampling a CRS.
 
-`bulletin::InMemoryBulletin` is a `Mutex`-backed vector of client outputs and
-server entries for tests and the demo — no persistence, ordering or
-authentication. It is not a bulletin board.
+`bulletin::InMemoryBulletin` is a `Mutex`-backed vector of client outputs, one
+slot per client, and server entries for tests and the demo — no persistence,
+ordering or authentication. It is not a bulletin board. `complete_clients` and
+`server_view` derive the complete posts from it.
 
 ## Contributing
 
