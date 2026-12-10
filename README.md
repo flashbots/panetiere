@@ -103,7 +103,7 @@ sequenceDiagram
 ```rust
 let pp = ProtocolParams::setup(&mut rng, n_servers, Encoding::NewtonGirard, capacity, frame_bytes);
 let server_key = pke::PrivateKey::generate(&mut rng);              // one per server
-let servers: Vec<(ServerId, pke::PublicKey)> = /* ordered by ServerId */;
+let servers: Vec<pke::PublicKey> = /* server i's key at index i */;
 let session = SessionId::new(/* 32 fresh bytes */);
 ```
 
@@ -180,8 +180,8 @@ server can open them: a post is complete, and its client part of the round, only
 if all of them are there, and every party has to see that the same way. Each
 envelope holds a commitment `FreshOpening` whose committed value is that
 server's Shamir share of the KAHE key — that share is the secret, the envelope
-only carries it. `servers` must be ordered by `ServerId`, and
-`sealed_openings()` comes back in that order. The key
+only carries it. `servers` holds server `i`'s key at index `i`, and
+`sealed_openings()` holds the opening for server `i` at index `i`. The key
 is fresh per round — a hard requirement of the scheme.
 
 ### Server
@@ -291,9 +291,9 @@ validated and rejected by value: an opening parses only from exactly the
 length the parameters prescribe, so every opening has their shape before it is
 verified or summed, and `ShamirSharing::recover` checks index range and
 distinctness. The `assert!`s that remain are on what the caller passes in — the
-arguments of `ProtocolParams::setup`, the server keys passed to `Client::new`,
-one per server, ordered by `ServerId`, its client id, below `max_clients`, and
-the server id passed to `Server::new` — and on invariants inside the crate, such
+arguments of `ProtocolParams::setup`, the server keys passed to `Client::new`
+(one per server) and its client id (below `max_clients`), and the server id
+passed to `Server::new` — and on invariants inside the crate, such
 as the shapes and positions of openings; a violation of either is a bug, not an
 attack. Range checks on the ring bridges are `debug_assert!`, so they only run
 in the debug test profile.

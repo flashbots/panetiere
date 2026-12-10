@@ -1,7 +1,7 @@
 use super::{rand_message_poly, Round};
 use crate::bulletin::InMemoryBulletin;
 use crate::kahe::poly_mod_t;
-use crate::protocol::client::{seal_opening, Client, SealedOpenings};
+use crate::protocol::client::{seal_opening, Client};
 use crate::protocol::recipient::{Recipient, RecipientInput};
 use crate::protocol::server::{unseal, Server, ServerError};
 use crate::protocol::PostFault;
@@ -27,7 +27,7 @@ fn round_of_sums(
 /// the recipient recovers.
 type Transcript = (
     Vec<RecipientInput<Vec<u8>>>,
-    Vec<SealedOpenings>,
+    Vec<Vec<Vec<u8>>>,
     Vec<Option<Vec<u8>>>,
     Vec<KahePoly>,
 );
@@ -117,21 +117,21 @@ fn session_binding_rejects_replay() {
     let (_, _, sealed_openings) = Client::new(&mut rng, &round.pp, &round_a, cid, &servers)
         .finalize_with_plaintext(&[m])
         .into_parts();
-    let (target, sealed) = &sealed_openings[0];
-    assert_eq!(*target, ServerId(0));
+    let target = ServerId(0);
+    let sealed = &sealed_openings[0];
     let key = &round.server_keys[0];
 
     assert!(
-        unseal(key, &round_a, cid, *target, sealed, &round.pp.cs).is_ok(),
+        unseal(key, &round_a, cid, target, sealed, &round.pp.cs).is_ok(),
         "the honest context should open"
     );
     assert_eq!(
-        unseal(key, &round_b, cid, *target, sealed, &round.pp.cs).err(),
+        unseal(key, &round_b, cid, target, sealed, &round.pp.cs).err(),
         Some(PostFault::UndecryptableOpening),
         "an envelope from another session should not open"
     );
     assert_eq!(
-        unseal(key, &round_a, ClientId(8), *target, sealed, &round.pp.cs).err(),
+        unseal(key, &round_a, ClientId(8), target, sealed, &round.pp.cs).err(),
         Some(PostFault::UndecryptableOpening),
         "an envelope should not be re-attributed to another client"
     );
@@ -195,11 +195,11 @@ fn opening_for_other_position_rejected() {
         &SESSION,
         ClientId(0),
         ServerId(1),
-        &round.sealed[0][1].1,
+        &round.sealed[0][1],
         &round.pp.cs,
     )
     .expect("the opening should unseal");
-    round.sealed[0][0].1 = seal_opening(
+    round.sealed[0][0] = seal_opening(
         &mut rng,
         &round.pp,
         &SESSION,
@@ -228,7 +228,7 @@ fn incomplete_post_is_left_out_by_every_server() {
         let output = Client::new(&mut rng, pp, &SESSION, ClientId(j), &servers)
             .finalize_with_plaintext(&[m]);
         if j == 2 {
-            bulletin.publish_client(output.without_opening(ServerId(3)));
+            bulletin.publish_client(output.without_an_opening());
         } else {
             sum += m;
             bulletin.publish_client(output);

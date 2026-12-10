@@ -85,12 +85,7 @@ impl InMemoryBulletin {
     /// Whether a post is complete: it has a sealed opening for every server.
     /// The ciphertext and the commitment are part of every post.
     fn complete(&self, output: &ClientOutput) -> bool {
-        (0..self.n_servers as u32).all(|i| {
-            output
-                .sealed_openings()
-                .iter()
-                .any(|(server, _)| server.get() == i)
-        })
+        output.sealed_openings().len() == self.n_servers
     }
 
     /// The clients whose posts are complete, the paper's `I`.
@@ -123,13 +118,9 @@ impl InMemoryBulletin {
             .iter()
             .map(|slot| {
                 let output = slot.as_ref().filter(|output| self.complete(output))?;
-                let (_, sealed) = output
-                    .sealed_openings()
-                    .iter()
-                    .find(|(s, _)| *s == server)?;
                 Some(ServerInput {
                     commitment: output.commitment().to_vec(),
-                    sealed_opening: sealed.clone(),
+                    sealed_opening: output.sealed_openings()[server.get() as usize].clone(),
                 })
             })
             .collect()
@@ -178,12 +169,7 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([seed; 32]);
         let pp = setup_one_poly(&mut rng, n_servers as usize);
         let servers: Vec<_> = (0..n_servers)
-            .map(|i| {
-                (
-                    ServerId(i),
-                    crate::pke::PrivateKey::generate(&mut rng).public(),
-                )
-            })
+            .map(|_| crate::pke::PrivateKey::generate(&mut rng).public())
             .collect();
         move |client| {
             Client::new(
@@ -233,7 +219,7 @@ mod tests {
         for (input, want) in inputs.iter().zip(&outputs) {
             let input = input.as_ref().expect("the post should be complete");
             assert_eq!(input.commitment, want.commitment());
-            assert_eq!(input.sealed_opening, want.sealed_openings()[1].1.as_slice());
+            assert_eq!(input.sealed_opening, want.sealed_openings()[1]);
         }
         assert!(inputs[2].is_none());
     }
@@ -246,7 +232,7 @@ mod tests {
         let mut post = poster(9, 3);
         let first = post(0);
         let second = post(0);
-        let incomplete = post(1).without_opening(ServerId(2));
+        let incomplete = post(1).without_an_opening();
 
         let bulletin = InMemoryBulletin::new(2, 3);
         bulletin.publish_client(first.clone());
