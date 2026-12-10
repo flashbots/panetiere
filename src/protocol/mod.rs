@@ -2,9 +2,8 @@ pub mod client;
 mod message;
 pub mod recipient;
 pub mod server;
-pub mod verify;
 
-pub use crate::cs::{Commitment, Opening};
+pub use crate::cs::Commitment;
 pub use crate::iblt::IbltError;
 pub use crate::mse::{Encoding, MseError};
 pub use crate::ng::NgError;
@@ -90,6 +89,24 @@ impl SessionId {
     }
 }
 
+/// Why a client's post makes a round fail, at a server or at the recipient.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PostFault {
+    /// The sealed opening doesn't decrypt under the key of the server it is
+    /// sealed for, the session, the client's slot and that server.
+    UndecryptableOpening,
+    /// The sealed opening decrypts, but not to an opening.
+    MalformedOpening,
+    /// The commitment doesn't parse.
+    MalformedCommitment,
+    /// The opening is not a fresh opening of the client's commitment at the
+    /// position of the server it is for.
+    InvalidOpening,
+    /// The ciphertext doesn't parse: it is not `μ` packed ring elements with
+    /// every coefficient below `q`. Only the recipient reads ciphertexts.
+    MalformedCiphertext,
+}
+
 /// AEAD associated data for one sealed opening.
 pub(crate) fn opening_aad(sid: &SessionId, client: ClientId, server: ServerId) -> Vec<u8> {
     const DOMAIN: &[u8] = b"panetiere/opening/v1";
@@ -119,7 +136,6 @@ pub struct ProtocolParams {
     pub(crate) kahe: KaheParams,
     pub(crate) cs: <HidingMerkleCommitment as Cs>::Params,
     pub(crate) shamir: ShamirParams,
-    pub(crate) min_clients: usize,
     /// Aggregate capacity derived at setup from commitment and KAHE bounds.
     pub(crate) max_clients: usize,
     pub(crate) mse: Mse,
@@ -164,7 +180,6 @@ impl ProtocolParams {
             kahe,
             cs,
             shamir,
-            min_clients: 1,
             mse,
         }
     }
@@ -180,13 +195,6 @@ impl ProtocolParams {
     /// [`honest_majority_threshold`]; this sets any other `1 ≤ t ≤ n_servers`.
     pub fn with_threshold(mut self, t: usize) -> Self {
         self.shamir = ShamirParams::new(t, self.shamir.n);
-        self
-    }
-
-    /// Replace the smallest client set a round decodes over (the anonymity
-    /// floor). The setup uses 1.
-    pub fn with_min_clients(mut self, min_clients: usize) -> Self {
-        self.min_clients = min_clients;
         self
     }
 
@@ -263,8 +271,7 @@ impl RoundWireSizes {
         self.client_commitment
     }
 
-    /// One server's aggregated opening, without its entry's header and client
-    /// list.
+    /// One server's entry, its aggregated opening.
     pub fn server_entry(&self) -> usize {
         self.server_entry
     }
@@ -328,13 +335,6 @@ mod tests {
         let mut rng = ChaCha20Rng::from_seed([91; 32]);
         let pp = setup_one_poly(&mut rng, 4);
         assert_eq!(pp.max_clients, 300);
-        let at_cap: Vec<_> = (0..300).map(ClientId).collect();
-        assert_eq!(verify::check_client_count(&pp, &at_cap), Ok(()));
-        let above_cap: Vec<_> = (0..301).map(ClientId).collect();
-        assert_eq!(
-            verify::check_client_count(&pp, &above_cap),
-            Err(verify::VerifyError::TooManyClients { got: 301, max: 300 })
-        );
 
         let kahe = Kahe::setup_with_dims(&mut rng, 1, PLAINTEXT_MODULUS * 2);
         let max_clients = aggregate_capacity(&kahe, &pp.cs);

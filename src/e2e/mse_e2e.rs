@@ -2,54 +2,18 @@
 //! than the encoding's capacity: the clients without a message send the empty
 //! encoding, which takes none of it.
 
-use super::server_entries;
-use crate::bulletin::ClientBulletinEntry;
-use crate::pke;
-use crate::protocol::client::Client;
-use crate::protocol::verify::aggregate_and_decrypt_unverified;
-use crate::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
-use crate::KahePoly;
-use rand::{CryptoRng, Rng, SeedableRng};
+use super::Round;
+use crate::bulletin::InMemoryBulletin;
+use crate::protocol::recipient::Recipient;
+use crate::protocol::server::Server;
+use crate::protocol::{Encoding, ProtocolParams, ServerId, SessionId};
+use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
 const SESSION: SessionId = SessionId([0x3C; 32]);
 
 /// Long enough that both encodings take more than one polynomial.
 const FRAME_BYTES: usize = 4096;
-
-/// The plaintext the recipient recovers from one round in which client `i`
-/// sends `messages[i]`, or cover traffic if it is `None`.
-fn round<R: CryptoRng + Rng>(
-    rng: &mut R,
-    pp: &ProtocolParams,
-    messages: &[Option<Vec<u8>>],
-) -> Vec<KahePoly> {
-    let n_servers = pp.n_servers();
-    let server_keys: Vec<pke::PrivateKey> = (0..n_servers)
-        .map(|_| pke::PrivateKey::generate(rng))
-        .collect();
-    let servers: Vec<(ServerId, pke::PublicKey)> = (0..n_servers)
-        .map(|i| (ServerId(i as u32), server_keys[i].public()))
-        .collect();
-    let canonical: Vec<ClientId> = (0..messages.len() as u32).map(ClientId).collect();
-
-    let mut client_entries = Vec::new();
-    let mut sealed = Vec::new();
-    for (&cid, message) in canonical.iter().zip(messages) {
-        let (ciphertext, commitment, sealed_openings) =
-            Client::new(rng, pp, &SESSION, cid, &servers)
-                .finalize(rng, message.as_deref())
-                .expect("the message should fit")
-                .into_parts();
-        let entry =
-            ClientBulletinEntry::try_from_parts(pp.message_polys(), &ciphertext, &commitment)
-                .expect("the post should parse");
-        client_entries.push((cid, entry));
-        sealed.push(sealed_openings);
-    }
-    let outputs = server_entries(pp, &server_keys, &SESSION, &client_entries, &sealed);
-    aggregate_and_decrypt_unverified(pp, &canonical, &client_entries, &outputs).expect("decrypts")
-}
 
 #[test]
 fn messages_and_cover_recover_through_a_round() {
@@ -65,20 +29,37 @@ fn messages_and_cover_recover_through_a_round() {
                     .collect()
             })
             .collect();
-        let senders: Vec<Option<Vec<u8>>> = messages
+        let mut round = Round::new(&mut rng, pp, SESSION);
+        let bulletin = InMemoryBulletin::new(n_active + n_cover, 3);
+        for message in messages
             .iter()
-            .cloned()
-            .map(Some)
+            .map(|m| Some(&m[..]))
             .chain((0..n_cover).map(|_| None))
-            .collect();
+        {
+            let output = round
+                .client(&mut rng)
+                .finalize(&mut rng, message)
+                .expect("the message should fit");
+            bulletin.publish_client(output.clone());
+            round.post(output);
+        }
+        for (i, key) in round.server_keys.iter().enumerate() {
+            let id = ServerId(i as u32);
+            let entry = Server::new(&round.pp, id, key)
+                .run(&SESSION, &bulletin.server_view(id))
+                .expect("every post should be valid");
+            bulletin.publish_server(id, entry);
+        }
 
-        let plaintext = round(&mut rng, &pp, &senders);
+        let posts = bulletin.recipient_view();
+        let entries = bulletin.entries();
+        let output = Recipient::new(&round.pp)
+            .run(&SESSION, &posts, &entries)
+            .expect("the round should decode");
         let mut want = messages;
         want.sort();
-        assert_eq!(
-            pp.decode_messages(&SESSION, &plaintext, Some(n_active)),
-            Ok(want),
-            "{encoding:?}"
-        );
+        assert_eq!(output.messages(), want, "{encoding:?}");
+        assert!(output.bad_entries().is_empty());
+        assert_eq!(output.complete_posts(), n_active + n_cover, "{encoding:?}");
     }
 }

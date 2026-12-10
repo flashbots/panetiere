@@ -33,7 +33,6 @@ async fn round_over_localhost(encoding: Encoding) -> eyre::Result<()> {
         messages: 3,
         message_bytes: 32,
         encoding,
-        min_clients: 4,
     };
     let any = "127.0.0.1:0".parse()?;
 

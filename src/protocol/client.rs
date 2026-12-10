@@ -1,3 +1,6 @@
+//! The client: from a message, or none for cover traffic, to its post as
+//! wire bytes.
+
 use rand::{CryptoRng, Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
@@ -248,35 +251,6 @@ impl ClientOutput {
         self.sealed_openings.retain(|(s, _)| *s != server);
         self
     }
-}
-
-/// A client's round over `plaintext`: its post, parsed back from the wire
-/// bytes, and its sealed openings.
-#[cfg(test)]
-pub(crate) fn client_round_from_plaintext<R: CryptoRng + Rng>(
-    rng: &mut R,
-    pp: &ProtocolParams,
-    sid: &SessionId,
-    client_id: ClientId,
-    plaintext: Vec<KahePoly>,
-    servers: &[(ServerId, pke::PublicKey)],
-) -> (crate::bulletin::ClientBulletinEntry, SealedOpenings) {
-    let output = Client::new(rng, pp, sid, client_id, servers).finalize_with_plaintext(&plaintext);
-    parse_output(pp, output)
-}
-
-/// The post in `output`, parsed back from its wire bytes, and its sealed
-/// openings.
-#[cfg(test)]
-pub(crate) fn parse_output(
-    pp: &ProtocolParams,
-    output: ClientOutput,
-) -> (crate::bulletin::ClientBulletinEntry, SealedOpenings) {
-    let mu = pp.message_polys();
-    let (ciphertext, commitment, sealed_openings) = output.into_parts();
-    let post = crate::bulletin::ClientBulletinEntry::try_from_parts(mu, &ciphertext, &commitment)
-        .expect("a client's post should parse");
-    (post, sealed_openings)
 }
 
 #[cfg(test)]

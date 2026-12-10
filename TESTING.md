@@ -43,9 +43,10 @@ sampler's kernels must contain no division. It needs Valgrind and objdump. CI
 runs it with the toolchain that `rust-toolchain.toml` pins, on x86-64 and arm64.
 
 The end-to-end tests in `src/e2e/` are the executable spec: `end_to_end.rs` (full round,
-*t*-of-*n*, replay/tamper/norm rejection, anonymity floor, thread
+*t*-of-*n*, replay and tampered openings, incomplete posts, thread
 invariance), `mse_e2e.rs` (both encodings through every role, with cover
-traffic beyond the capacity), `recipient_e2e.rs` (anchor admission, culprit exclusion, every `RejectReason`).
+traffic beyond the capacity), `recipient_e2e.rs` (faulty and missing server
+entries, faulty posts, more messages than posts, every `RecipientError`).
 `tests/smoke.rs` runs one round through the public API only, with every
 wire item sent as bytes.
 

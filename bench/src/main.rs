@@ -21,11 +21,7 @@
 //! - the recipient, from the bytes of all ρ posts and the γ server entries to
 //!   the messages.
 //!
-//! Every timed step calls the library's public API. Until the recipient takes
-//! and returns wire bytes itself, the benchmark also does what a caller of the
-//! current API has to: it names the client set for the recipient, and decodes
-//! the recipient's plaintext without a count check, since the API has no check
-//! for |X| ≤ |I| with cover traffic.
+//! Every timed step calls the library's public API.
 //!
 //! The settings are environment variables, documented in TESTING.md.
 
@@ -34,10 +30,9 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use cpu_time::ProcessTime;
-use panetiere::bulletin::ServerBulletinEntry;
 use panetiere::pke;
 use panetiere::protocol::client::{Client, ClientOutput};
-use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
+use panetiere::protocol::recipient::{Recipient, RecipientInput};
 use panetiere::protocol::server::{Server, ServerInput};
 use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::{Rng, SeedableRng};
@@ -256,7 +251,6 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
         .map(|(i, k)| (ServerId::new(i as u32), k.public()))
         .collect();
     let sid = SessionId::new(rng.gen());
-    let canonical: Vec<ClientId> = (0..c.rho as u32).map(ClientId::new).collect();
     let messages: Vec<Vec<u8>> = (0..c.capacity)
         .map(|_| (0..pp.max_message_bytes()).map(|_| rng.gen()).collect())
         .collect();
@@ -338,28 +332,24 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     // to the messages.
     let mut expected = messages.clone();
     expected.sort();
-    let policy = SetPolicy::anchored(&canonical, 1, pp.max_clients());
+    let recipient = Recipient::new(&pp);
     let mut recipient_t = Samples::default();
     for _ in 0..reps {
         let decoded = recipient_t.time(|| {
-            let entries: Vec<ServerBulletinEntry> = entry_bytes
+            let posts: Vec<_> = posts
                 .iter()
-                .map(|b| {
-                    ServerBulletinEntry::try_from_bytes(b).expect("every server entry should parse")
+                .map(|(ciphertext, commitment)| {
+                    Some(RecipientInput {
+                        ciphertext,
+                        commitment,
+                    })
                 })
                 .collect();
-            let recovered = recover_unverified_direct_from_bytes(
-                &pp,
-                &policy,
-                |cid: ClientId| {
-                    let (ciphertext, commitment) = posts.get(cid.get() as usize)?;
-                    Some((ciphertext.as_slice(), commitment.as_slice()))
-                },
-                &entries,
-            )
-            .expect("recovery should succeed");
-            pp.decode_messages(&sid, recovered.plaintext(), None)
-                .expect("decoding should succeed")
+            let entries: Vec<_> = entry_bytes.iter().map(Some).collect();
+            recipient
+                .run(&sid, &posts, &entries)
+                .expect("the recipient's round should succeed")
+                .into_messages()
         });
         assert_eq!(
             decoded, expected,

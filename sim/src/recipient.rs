@@ -1,15 +1,11 @@
-use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::routing::post;
 use axum::{Json, Router};
-use eyre::{eyre, WrapErr as _};
-use panetiere::bulletin::ServerBulletinEntry;
-use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
-use panetiere::protocol::ClientId;
+use eyre::{ensure, eyre, WrapErr as _};
+use panetiere::protocol::recipient::{Recipient, RecipientInput};
 use tokio::net::TcpListener;
 
 use crate::bulletin::split_post;
@@ -81,41 +77,29 @@ async fn round(
     let (messages, compute_spans) =
         tokio::task::spawn_blocking(move || -> eyre::Result<(Vec<Vec<u8>>, Vec<Span>)> {
             let timer = Timer::start_cpu("recover");
-            let servers = server_bytes
-                .iter()
-                .enumerate()
-                .map(|(i, b)| {
-                    ServerBulletinEntry::try_from_bytes(b)
-                        .ok_or_else(|| eyre!("entry of server {i} does not parse"))
-                })
-                .collect::<eyre::Result<Vec<_>>>()?;
-            let posts: HashMap<ClientId, Bytes> = canonical
-                .iter()
-                .map(|c| ClientId::new(*c))
-                .zip(client_bytes)
-                .collect();
-            let canonical: Vec<ClientId> = canonical.into_iter().map(ClientId::new).collect();
-            let pp = &worker.params.protocol;
-            let policy =
-                SetPolicy::anchored(&canonical, worker.setup.min_clients, pp.max_clients());
-            let recovered = recover_unverified_direct_from_bytes(
-                pp,
-                &policy,
-                |cid| posts.get(&cid).map(|post| split_post(post)),
-                &servers,
-            )
-            .map_err(|e| eyre!("recovery failed: {e:?}"))?;
-            let recover = timer.finish();
-
-            let timer = Timer::start_cpu("decode");
-            let expected = canonical
-                .iter()
-                .filter(|c| worker.setup.message(c.get()).is_some())
-                .count();
-            let messages = pp
-                .decode_messages(&sid, recovered.plaintext(), Some(expected))
-                .map_err(|e| eyre!("decoding failed: {e:?}"))?;
-            Ok((messages, vec![recover, timer.finish()]))
+            // one slot per client, filled for the canonical ones
+            let mut posts: Vec<Option<RecipientInput<&[u8]>>> = vec![None; worker.setup.clients];
+            for (&c, post) in canonical.iter().zip(&client_bytes) {
+                let (ciphertext, commitment) = split_post(post);
+                let slot = posts
+                    .get_mut(c as usize)
+                    .ok_or_else(|| eyre!("client {c} is not in the round"))?;
+                *slot = Some(RecipientInput {
+                    ciphertext,
+                    commitment,
+                });
+            }
+            let entries: Vec<Option<&[u8]>> =
+                server_bytes.iter().map(|b| Some(b.as_ref())).collect();
+            let output = Recipient::new(&worker.params.protocol)
+                .run(&sid, &posts, &entries)
+                .map_err(|e| eyre!("the round failed: {e:?}"))?;
+            ensure!(
+                output.bad_entries().is_empty(),
+                "entries were left out: {:?}",
+                output.bad_entries()
+            );
+            Ok((output.into_messages(), vec![timer.finish()]))
         })
         .await
         .wrap_err("recovery task panicked")??;

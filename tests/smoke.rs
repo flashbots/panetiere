@@ -2,12 +2,9 @@
 //! wire sent as bytes. A missing public item fails to compile here, and a
 //! round that compiles but does not recover fails the assertions.
 
-use std::collections::HashMap;
-
-use panetiere::bulletin::ServerBulletinEntry;
 use panetiere::pke;
 use panetiere::protocol::client::Client;
-use panetiere::protocol::recipient::{recover_unverified_direct_from_bytes, SetPolicy};
+use panetiere::protocol::recipient::{Recipient, RecipientInput};
 use panetiere::protocol::server::{Server, ServerInput};
 use panetiere::protocol::{
     round_wire_sizes, ClientId, Encoding, ProtocolParams, ServerId, SessionId,
@@ -31,8 +28,7 @@ fn round_over_the_wire() {
         Encoding::Iblt,
         messages.len(),
         FRAME_BYTES,
-    )
-    .with_min_clients(n_clients);
+    );
     let sizes = round_wire_sizes(pp.n_servers(), pp.message_polys(), n_clients as u32);
     let session = SessionId::new([0x5A; 32]);
 
@@ -53,7 +49,7 @@ fn round_over_the_wire() {
         })
         .collect();
 
-    let mut posts: HashMap<ClientId, (Vec<u8>, Vec<u8>)> = HashMap::new();
+    let mut posts: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
     let mut envelopes: Vec<Vec<Vec<u8>>> = vec![Vec::new(); N_SERVERS];
     for i in 0..n_clients {
         let cid = ClientId::new(i as u32);
@@ -64,7 +60,7 @@ fn round_over_the_wire() {
             .into_parts();
         assert_eq!(ciphertext.len(), sizes.client_ciphertext());
         assert_eq!(commitment.len(), sizes.client_commitment());
-        posts.insert(cid, (ciphertext, commitment));
+        posts.push((ciphertext, commitment));
         for (sid, envelope) in sealed {
             envelopes[sid.get() as usize].push(envelope);
         }
@@ -72,48 +68,40 @@ fn round_over_the_wire() {
 
     // every post is complete, so every server takes every client's
     // commitment and the opening sealed for it
-    let complete: Vec<ClientId> = (0..n_clients as u32).map(ClientId::new).collect();
-    let mut server_entries = Vec::new();
+    let mut entries = Vec::new();
     for (idx, (sid, _)) in servers.iter().enumerate() {
         let key = pke::PrivateKey::try_from_bytes(&server_keys[idx]).expect("key parses");
-        let inputs: Vec<_> = complete
+        let inputs: Vec<_> = posts
             .iter()
             .zip(&envelopes[idx])
-            .map(|(cid, envelope)| {
+            .map(|((_, commitment), envelope)| {
                 Some(ServerInput {
-                    commitment: &posts[cid].1,
+                    commitment,
                     sealed_opening: envelope,
                 })
             })
             .collect();
-        let bytes = Server::new(&pp, *sid, &key)
+        let entry = Server::new(&pp, *sid, &key)
             .run(&session, &inputs)
             .expect("every post should be valid");
-        assert_eq!(bytes.len(), 8 + 4 * n_clients + sizes.server_entry());
-        server_entries.push(bytes);
+        assert_eq!(entry.len(), sizes.server_entry());
+        entries.push(Some(entry));
     }
 
-    let server_entries: Vec<ServerBulletinEntry> = server_entries
+    let posts: Vec<_> = posts
         .iter()
-        .map(|b| ServerBulletinEntry::try_from_bytes(b).expect("server entry parses"))
+        .map(|(ciphertext, commitment)| {
+            Some(RecipientInput {
+                ciphertext,
+                commitment,
+            })
+        })
         .collect();
-    let policy = SetPolicy::anchored(&complete, n_clients, n_clients);
-    let recovered = recover_unverified_direct_from_bytes(
-        &pp,
-        &policy,
-        |cid| {
-            let (ciphertext, commitment) = posts.get(&cid)?;
-            Some((ciphertext.as_slice(), commitment.as_slice()))
-        },
-        &server_entries,
-    )
-    .expect("round recovers");
-    assert_eq!(recovered.canonical(), complete.as_slice());
-    assert!(recovered.culprits().is_empty());
-
-    let decoded = pp
-        .decode_messages(&session, recovered.plaintext(), Some(messages.len()))
-        .expect("messages decode");
+    let output = Recipient::new(&pp)
+        .run(&session, &posts, &entries)
+        .expect("the round should decode");
+    assert!(output.bad_entries().is_empty());
+    let decoded = output.messages();
     let mut want: Vec<&[u8]> = messages.to_vec();
     want.sort();
     let got: Vec<&[u8]> = decoded.iter().map(Vec::as_slice).collect();
