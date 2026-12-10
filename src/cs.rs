@@ -51,7 +51,7 @@ use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
 
-pub trait Cs {
+pub(crate) trait Cs {
     type Params;
     type Secret;
     type Commitment: Clone;
@@ -89,11 +89,11 @@ pub trait Cs {
 
 /// Bounds on the infinity norms of an opening's parts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Bounds {
+pub(crate) struct Bounds {
     /// On the leaf randomness `r`, on the CS ring.
-    pub r: u32,
+    pub(crate) r: u32,
     /// On the leaf digits and the path, on the HVC ring.
-    pub digits: u32,
+    pub(crate) digits: u32,
 }
 
 /// `g ∈ R_{q_hvc}^{ξ·HVC_WIDTH}`: the Ajtai hash labelling one vector-commitment
@@ -149,7 +149,7 @@ impl CsParams {
 
     /// Depth `τ` of the chipmunk tree over the per-server leaf labels: the
     /// number of levels an opening's path holds.
-    pub fn depth(&self) -> usize {
+    pub(crate) fn depth(&self) -> usize {
         self.n_leaves.trailing_zeros() as usize
     }
 }
@@ -176,7 +176,7 @@ struct Opening {
 
 /// One client's opening of one position, as [`Cs::commit`] makes it.
 #[derive(Clone)]
-pub struct FreshOpening(Opening);
+pub(crate) struct FreshOpening(Opening);
 
 /// The sum of the fresh openings of exactly `clients` clients at one
 /// position, as [`Cs::sum_openings`] makes it.
@@ -188,7 +188,7 @@ pub struct FreshOpening(Opening);
 /// long as `clients` times the fresh bounds stays within the aggregate
 /// bounds, which the protocol's most clients per round ensures.
 #[derive(Clone)]
-pub struct AggregatedOpening {
+pub(crate) struct AggregatedOpening {
     opening: Opening,
     clients: usize,
 }
@@ -372,7 +372,7 @@ impl HidingMerkleCommitment {
     /// fresh opening that a linear combination can't check. No ring
     /// arithmetic. What [`Self::verify_fresh_batch`] assumes of every opening
     /// it is handed.
-    pub fn check_fresh_norms(pp: &CsParams, o: &FreshOpening) -> bool {
+    pub(crate) fn check_fresh_norms(pp: &CsParams, o: &FreshOpening) -> bool {
         opening_within(pp, &o.0, FreshOpening::bounds(pp))
     }
 
@@ -1569,7 +1569,7 @@ pub fn beta_agg_hvc() -> u32 {
 /// Length of a server's entry, the aggregated opening of at most `clients`
 /// clients, from the dimensions alone, so a caller sizing a wire budget does
 /// not have to sample a CRS to ask.
-pub fn aggregated_opening_len_for(
+pub(crate) fn aggregated_opening_len_for(
     n_servers: usize,
     mu_cs: usize,
     kappa_cs: usize,
