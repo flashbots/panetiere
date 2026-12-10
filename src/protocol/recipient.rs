@@ -3,14 +3,10 @@
 
 use rayon::prelude::*;
 
-use crate::bulletin::ciphertext_len;
-use crate::cs::{add_unpacked_poly64, AggregatedOpening, Commitment, Cs, HidingMerkleCommitment};
-use crate::hvc_sum::reduce_hvc_sum;
-use crate::kahe::{lift_cs_to_kahe, Kahe, KaheAggKey, KaheScheme};
-use crate::rings::center_i32;
+use crate::cs::{AggregatedOpening, Commitment, Cs, HidingMerkleCommitment};
+use crate::kahe::{lift_cs_to_kahe, Ciphertext, Kahe, KaheAggKey, KaheScheme};
 use crate::sss::ShamirSharing;
-use crate::{CsPoly, KahePoly, KAHE_MODULUS, N};
-use chipmunk_code::HVC_MODULUS;
+use crate::{CsPoly, KahePoly};
 
 use super::{ClientId, DecodeError, PostFault, ProtocolParams, ServerId, SessionId};
 
@@ -219,27 +215,29 @@ impl<'a> Recipient<'a> {
                 max: pp.n_servers(),
             });
         }
-        let mu = pp.kahe.mu_kahe;
-        let sum = posts
-            .par_iter()
+        let complete: Vec<(ClientId, &RecipientInput<B>)> = posts
+            .iter()
             .enumerate()
-            .filter_map(|(j, post)| post.as_ref().map(|post| (ClientId(j as u32), post)))
-            .try_fold(
-                || PostSum::new(mu),
-                |sum, (client, post)| {
-                    sum.add(post.ciphertext.as_ref(), post.commitment.as_ref())
-                        .map_err(|reason| RecipientError::BadClientPost { client, reason })
-                },
-            )
-            .try_reduce(
-                || PostSum::new(mu),
-                |mut a, b| {
-                    a.merge(b);
-                    Ok(a)
-                },
-            )?;
-        let (ciphertext, commitment) = sum.finish();
-        let complete_posts = posts.iter().flatten().count();
+            .filter_map(|(j, post)| Some((ClientId(j as u32), post.as_ref()?)))
+            .collect();
+        let ciphertexts: Vec<&[u8]> = complete
+            .iter()
+            .map(|(_, p)| p.ciphertext.as_ref())
+            .collect();
+        let commitments: Vec<&[u8]> = complete
+            .iter()
+            .map(|(_, p)| p.commitment.as_ref())
+            .collect();
+        let bad_post = |i: usize, reason| RecipientError::BadClientPost {
+            client: complete[i].0,
+            reason,
+        };
+        // the commitments first: summing them costs less than the ciphertexts
+        let commitment = Commitment::sum_from_bytes(&commitments)
+            .map_err(|(i, _)| bad_post(i, PostFault::MalformedCommitment))?;
+        let ciphertext = Ciphertext::sum_from_bytes(&pp.kahe, &ciphertexts)
+            .map_err(|(i, _)| bad_post(i, PostFault::MalformedCiphertext))?;
+        let complete_posts = complete.len();
 
         let checked: Vec<Result<(ServerId, CsPoly), BadServerEntry>> = entries
             .par_iter()
@@ -292,255 +290,4 @@ fn check_entry(
     HidingMerkleCommitment::verify(&pp.cs, commitment, server.0 as usize, &opening)
         .map(|share| share[0])
         .ok_or(EntryFault::InvalidOpening)
-}
-
-/// Most posts one [`PostSum`] takes: every coefficient added is below
-/// `4q + 2` in absolute value, and the sums must stay in `i64`.
-const MAX_POSTS: usize = (i64::MAX / (4 * KAHE_MODULUS + 2)) as usize;
-
-/// A running sum of client posts, ciphertexts and commitments alike. Both are
-/// added unreduced and reduced once, in [`PostSum::finish`]. Posts are added
-/// from their wire bytes, without building their polynomials
-/// ([`PostSum::add`]), which consumes the sum, so that a sum a post could
-/// not be added to is dropped. Sums over disjoint sets of posts combine with
-/// [`PostSum::merge`], in any order.
-#[derive(Clone)]
-pub(crate) struct PostSum {
-    mu: usize,
-    /// Empty until the first post, so an unused sum costs nothing.
-    ctxt: Vec<[i64; N]>,
-    comm: Vec<i64>,
-    posts: usize,
-}
-
-impl PostSum {
-    /// An empty sum of posts whose ciphertexts have `mu` ring elements.
-    pub fn new(mu: usize) -> Self {
-        Self {
-            mu,
-            ctxt: Vec::new(),
-            comm: Vec::new(),
-            posts: 0,
-        }
-    }
-
-    /// The sum with a post added, given as the wire bytes of its ciphertext
-    /// and commitment. The ciphertext is unpacked straight into the sum.
-    pub fn add(mut self, ciphertext: &[u8], commitment: &[u8]) -> Result<Self, PostFault> {
-        if ciphertext.len() != ciphertext_len(self.mu) {
-            return Err(PostFault::MalformedCiphertext);
-        }
-        let comm = Commitment::from_bytes(commitment).ok_or(PostFault::MalformedCommitment)?;
-        self.start_post();
-        let mut start = 0;
-        for acc in &mut self.ctxt {
-            start = add_unpacked_poly64(ciphertext, start, KAHE_MODULUS, acc)
-                .ok_or(PostFault::MalformedCiphertext)?;
-        }
-        self.add_commitment(&comm);
-        Ok(self)
-    }
-
-    /// Add a sum over other posts into this one.
-    pub fn merge(&mut self, other: PostSum) {
-        assert_eq!(self.mu, other.mu, "PostSum::merge: different μ");
-        if other.posts == 0 {
-            return;
-        }
-        if self.posts == 0 {
-            *self = other;
-            return;
-        }
-        self.posts += other.posts;
-        assert!(
-            self.posts <= MAX_POSTS,
-            "PostSum: too many posts to sum in i64"
-        );
-        for (a, b) in self.ctxt.iter_mut().zip(&other.ctxt) {
-            for (x, y) in a.iter_mut().zip(b) {
-                *x += y;
-            }
-        }
-        for (x, y) in self.comm.iter_mut().zip(&other.comm) {
-            *x += y;
-        }
-    }
-
-    /// The summed ciphertext and commitment, reduced. An empty sum is `μ`
-    /// zero ring elements and the zero commitment.
-    pub fn finish(self) -> (Vec<KahePoly>, Commitment) {
-        if self.posts == 0 {
-            return (
-                vec![KahePoly::default(); self.mu],
-                Commitment {
-                    root: reduce_hvc_sum([0; N]),
-                },
-            );
-        }
-        let ctxt = self
-            .ctxt
-            .into_iter()
-            .map(|coeffs| {
-                let mut p = KahePoly::from_coeffs(coeffs);
-                p.center();
-                p
-            })
-            .collect();
-        let comm: [i64; N] = self
-            .comm
-            .try_into()
-            .expect("the sum should have N coefficients");
-        (
-            ctxt,
-            Commitment {
-                root: reduce_hvc_sum(comm),
-            },
-        )
-    }
-
-    fn start_post(&mut self) {
-        if self.posts == 0 {
-            self.ctxt = vec![[0; N]; self.mu];
-            self.comm = vec![0; N];
-        }
-        self.posts += 1;
-        assert!(
-            self.posts <= MAX_POSTS,
-            "PostSum: too many posts to sum in i64"
-        );
-    }
-
-    fn add_commitment(&mut self, comm: &Commitment) {
-        for (x, &c) in self.comm.iter_mut().zip(comm.root.coeffs()) {
-            *x += center_i32(c, HVC_MODULUS) as i64;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::bulletin::ciphertext_to_bytes;
-    use crate::cs::poly_packed_len64;
-    use chipmunk_code::HVCPoly;
-    use rand::SeedableRng;
-    use rand_chacha::ChaCha20Rng;
-
-    /// A random ciphertext of `mu` ring elements and a random commitment.
-    fn rand_post(rng: &mut ChaCha20Rng, mu: usize) -> (Vec<KahePoly>, Commitment) {
-        let ctxt = (0..mu).map(|_| KahePoly::rand_poly(rng)).collect();
-        let comm = Commitment {
-            root: HVCPoly::rand_poly(rng),
-        };
-        (ctxt, comm)
-    }
-
-    fn bytes((ctxt, comm): &(Vec<KahePoly>, Commitment)) -> (Vec<u8>, Vec<u8>) {
-        (ciphertext_to_bytes(ctxt), comm.to_bytes())
-    }
-
-    fn reference_sum(posts: &[(Vec<KahePoly>, Commitment)]) -> (Vec<KahePoly>, Commitment) {
-        let mut ctxt = vec![KahePoly::default(); posts[0].0.len()];
-        for (c, _) in posts {
-            for (sum, &p) in ctxt.iter_mut().zip(c) {
-                *sum += p;
-            }
-        }
-        for p in &mut ctxt {
-            p.center();
-        }
-        let comms: Vec<&Commitment> = posts.iter().map(|(_, comm)| comm).collect();
-        (
-            ctxt,
-            crate::cs::HidingMerkleCommitment::sum_commitment_refs(&comms),
-        )
-    }
-
-    /// Adding posts from their bytes, and merging partial sums in either
-    /// order, all give the sum of the posts.
-    #[test]
-    fn post_sum_from_bytes_and_merged_agree() {
-        let mut rng = ChaCha20Rng::from_seed([5u8; 32]);
-        let posts: Vec<_> = (0..5).map(|_| rand_post(&mut rng, 3)).collect();
-        let (want_ctxt, want_comm) = reference_sum(&posts);
-
-        let add = |sum: PostSum, post| {
-            let (ciphertext, commitment) = bytes(post);
-            sum.add(&ciphertext, &commitment).unwrap()
-        };
-        let all = posts.iter().fold(PostSum::new(3), add);
-        let front = posts[..2].iter().fold(PostSum::new(3), add);
-        let back = posts[2..].iter().fold(PostSum::new(3), add);
-        let mut merged_ab = front.clone();
-        merged_ab.merge(back.clone());
-        let mut merged_ba = back;
-        merged_ba.merge(front);
-        let mut with_empty = PostSum::new(3);
-        with_empty.merge(merged_ab.clone());
-        with_empty.merge(PostSum::new(3));
-
-        for sum in [all, merged_ab, merged_ba, with_empty] {
-            assert_eq!(sum.posts, 5);
-            let (ctxt, comm) = sum.finish();
-            assert_eq!(ctxt, want_ctxt);
-            assert_eq!(comm.root, want_comm.root);
-        }
-    }
-
-    /// An empty sum is μ zero ring elements and the zero commitment.
-    #[test]
-    fn empty_post_sum_is_zero() {
-        let (ctxt, comm) = PostSum::new(2).finish();
-        assert_eq!(ctxt, vec![KahePoly::default(); 2]);
-        assert!(comm.root.coeffs().iter().all(|&c| c == 0));
-    }
-
-    /// A post that cannot be added is reported, after other posts too.
-    #[test]
-    fn post_sum_rejects_bad_posts() {
-        let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
-        let (ciphertext, commitment) = bytes(&rand_post(&mut rng, 2));
-        let sum = || {
-            PostSum::new(2)
-                .add(&ciphertext, &commitment)
-                .expect("a valid post should be added")
-        };
-
-        let (longer, _) = bytes(&rand_post(&mut rng, 3));
-        let mut extended = commitment.clone();
-        extended.push(0);
-        // A ciphertext field above q - 1, in the second polynomial, after the
-        // first has been added: all ones in the 46 bits of its coefficient 5.
-        let mut non_canonical = ciphertext.clone();
-        let bits = 8 * poly_packed_len64(KAHE_MODULUS) / N;
-        let at = 8 * poly_packed_len64(KAHE_MODULUS) + 5 * bits;
-        for k in at..at + bits {
-            non_canonical[k / 8] |= 1 << (k % 8);
-        }
-        for (ciphertext, commitment, why) in [
-            (
-                &ciphertext[..],
-                &commitment[..commitment.len() - 1],
-                PostFault::MalformedCommitment,
-            ),
-            (
-                &ciphertext[..],
-                &extended[..],
-                PostFault::MalformedCommitment,
-            ),
-            (
-                &ciphertext[1..],
-                &commitment[..],
-                PostFault::MalformedCiphertext,
-            ),
-            (&longer[..], &commitment[..], PostFault::MalformedCiphertext),
-            (
-                &non_canonical[..],
-                &commitment[..],
-                PostFault::MalformedCiphertext,
-            ),
-        ] {
-            assert_eq!(sum().add(ciphertext, commitment).err(), Some(why));
-        }
-    }
 }

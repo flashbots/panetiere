@@ -6,9 +6,7 @@ use panetiere::pke;
 use panetiere::protocol::client::Client;
 use panetiere::protocol::recipient::{Recipient, RecipientInput};
 use panetiere::protocol::server::{Server, ServerInput};
-use panetiere::protocol::{
-    round_wire_sizes, ClientId, Encoding, ProtocolParams, ServerId, SessionId,
-};
+use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
@@ -29,7 +27,6 @@ fn round_over_the_wire() {
         messages.len(),
         FRAME_BYTES,
     );
-    let sizes = round_wire_sizes(pp.n_servers(), pp.message_polys(), n_clients as u32);
     let session = SessionId::new([0x5A; 32]);
 
     // servers publish their keys as bytes and keep the private half as bytes.
@@ -58,10 +55,11 @@ fn round_over_the_wire() {
             .finalize(&mut rng, messages.get(i).copied())
             .expect("message fits")
             .into_parts();
-        assert_eq!(ciphertext.len(), sizes.client_ciphertext());
-        assert_eq!(commitment.len(), sizes.client_commitment());
+        assert_eq!(ciphertext.len(), pp.ciphertext_len());
+        assert_eq!(commitment.len(), pp.commitment_len());
         posts.push((ciphertext, commitment));
         for (sid, envelope) in sealed {
+            assert_eq!(envelope.len(), pp.sealed_opening_len());
             envelopes[sid.get() as usize].push(envelope);
         }
     }
@@ -84,7 +82,7 @@ fn round_over_the_wire() {
         let entry = Server::new(&pp, *sid, &key)
             .run(&session, &inputs)
             .expect("every post should be valid");
-        assert_eq!(entry.len(), sizes.server_entry());
+        assert_eq!(entry.len(), pp.entry_len(n_clients));
         entries.push(Some(entry));
     }
 

@@ -60,12 +60,13 @@ are internal.
 
 | Module | |
 |---|---|
-| `kahe` | key-additive homomorphic encryption, plus the CS↔KAHE bridge |
+| `kahe` | key-additive homomorphic encryption, its ciphertexts and their wire form, plus the CS↔KAHE bridge |
 | `dgauss` | constant-time discrete Gaussian sampler for KAHE keys and errors |
 | `sss` | Shamir *t*-of-*n* sharing over the CS ring |
 | `cs` | additive vector commitment with addition hiding, its openings and their wire form |
 | `pke` | ML-KEM-768 + AES-GCM envelopes for the key shares |
-| `bulletin` | the wire form of ciphertexts, an in-memory bulletin |
+| `packing` | bit-packing of integers and ring elements, used by every wire form |
+| `bulletin` | an in-memory bulletin |
 | `protocol::*` | the three roles: `client`, `server`, `recipient` |
 | `protocol::message` | message layer: frames, masks and encodes messages |
 | `iblt` / `ng` | the two multiset encodings (IBLT with peeling; Newton–Girard, MDS) |
@@ -316,8 +317,11 @@ The crate serialises the crypto objects and nothing else — framing, transport,
 retries and authenticated delivery are the caller's.
 
 - A client's ciphertext and commitment come as bytes
-  (`ClientOutput::{ciphertext, commitment}`); `Commitment::from_bytes` parses a
-  commitment.
+  (`ClientOutput::{ciphertext, commitment}`): the ciphertext's ring elements and
+  the commitment's, each bit-packed against its modulus, with no header. The
+  roles take them as bytes too: a server parses each commitment, and the
+  recipient parses and sums the commitments, and sums the ciphertexts straight
+  from their bytes.
 - A server's entry comes as bytes from `Server::run`: its aggregated opening,
   bit-packed against the bounds for a sum over the complete posts, with no
   header. The recipient knows that count too. The bulletin slot says which
@@ -326,8 +330,9 @@ retries and authenticated delivery are the caller's.
 - Sealed openings are already bytes (`ClientOutput::sealed_openings`), opened
   by `Server::run`: each a fresh opening, bit-packed against the fresh bounds
   with no header, then encrypted to its server.
-- `round_wire_sizes(n_servers, ctxt_polys, rho)` budgets a round without
-  sampling a CRS.
+- `ProtocolParams::{ciphertext_len, commitment_len, sealed_opening_len,
+  entry_len}` give the length of each, for a transport or a size check before
+  parsing.
 
 `bulletin::InMemoryBulletin` is a `Mutex`-backed vector of client outputs, one
 slot per client, and of server entries, one slot per server, for tests and the

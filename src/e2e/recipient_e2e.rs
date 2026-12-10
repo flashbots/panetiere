@@ -193,6 +193,22 @@ fn malformed_post_names_its_client() {
         .contains(&named),
         "{named:?}"
     );
+
+    // with an empty slot before it, a post's index among the complete posts
+    // is not its client's
+    let mut posts: Vec<_> = r.posts.iter().cloned().map(Some).collect();
+    posts[0] = None;
+    posts[3]
+        .as_mut()
+        .expect("slot 3 should hold a post")
+        .ciphertext
+        .pop();
+    assert_eq!(
+        Recipient::new(&r.pp)
+            .run_to_plaintext(&posts, &entries)
+            .err(),
+        fault(3, PostFault::MalformedCiphertext)
+    );
 }
 
 /// More slots than the parameters support are an error.
