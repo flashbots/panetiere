@@ -8,8 +8,8 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use eyre::{eyre, WrapErr as _};
 use panetiere::pke;
-use panetiere::protocol::server::{run_server_round, unseal_openings, ServerInbox};
-use panetiere::protocol::{ClientId, Commitment, ServerId};
+use panetiere::protocol::server::{Server, ServerInput};
+use panetiere::protocol::ServerId;
 use rand::rngs::OsRng;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
@@ -33,7 +33,7 @@ pub(crate) struct Args {
 /// Sealed openings received for one session, and when they arrived.
 #[derive(Default)]
 struct Inbox {
-    sealed: Vec<(ClientId, Vec<u8>)>,
+    sealed: HashMap<u32, Bytes>,
     received: Window,
 }
 
@@ -75,7 +75,7 @@ async fn opening(
     let mut inboxes = node.inboxes.lock().await;
     let inbox = inboxes.entry(session).or_default();
     inbox.received.record(body.len());
-    inbox.sealed.push((ClientId::new(client), body.to_vec()));
+    inbox.sealed.insert(client, body);
 }
 
 async fn round(
@@ -102,19 +102,10 @@ async fn round(
         })
         .collect();
     let downloads = http::get_all(&node.http, requests).await?;
-    let commitments = downloads
-        .iter()
-        .zip(&canonical)
-        .map(|((bytes, _), c)| {
-            Commitment::from_bytes(bytes)
-                .map(|comm| (ClientId::new(*c), comm))
-                .ok_or_else(|| eyre!("commitment of client {c} does not parse"))
-        })
-        .collect::<eyre::Result<Vec<_>>>()?;
-    let download_spans: Vec<Span> = downloads.into_iter().map(|(_, span)| span).collect();
+    let (commitments, download_spans): (Vec<Bytes>, Vec<Span>) = downloads.into_iter().unzip();
     spans.push(metrics::merge("download_commitments", &download_spans));
 
-    let inbox = node
+    let mut inbox = node
         .inboxes
         .lock()
         .await
@@ -122,29 +113,30 @@ async fn round(
         .unwrap_or_default();
     spans.extend(inbox.received.span("receive_openings"));
 
+    // the server takes one slot per client, holding its commitment and the
+    // opening it sealed for this server if its post is in the canonical set
+    let slots = canonical.iter().max().map_or(0, |c| *c as usize + 1);
+    let mut posts: Vec<Option<ServerInput<Bytes>>> = vec![None; slots];
+    for (c, commitment) in canonical.iter().zip(commitments) {
+        let sealed_opening = inbox
+            .sealed
+            .remove(c)
+            .ok_or_else(|| eyre!("no opening from client {c}"))?;
+        posts[*c as usize] = Some(ServerInput {
+            commitment,
+            sealed_opening,
+        });
+    }
+
     let worker = node.clone();
     let (entry, compute_spans) =
         tokio::task::spawn_blocking(move || -> eyre::Result<(Vec<u8>, Vec<Span>)> {
-            let timer = Timer::start_cpu("unseal");
-            let opened = unseal_openings(&worker.key, &sid, worker.id, &inbox.sealed);
-            let unseal = timer.finish();
-            let items = inbox
-                .sealed
-                .iter()
-                .zip(opened)
-                .map(|((cid, _), op)| {
-                    op.map(|op| (*cid, op))
-                        .ok_or_else(|| eyre!("opening from client {} does not unseal", cid.get()))
-                })
-                .collect::<eyre::Result<Vec<_>>>()?;
-            let server_inbox = ServerInbox::new(worker.id, items);
-            let canonical: Vec<ClientId> = canonical.into_iter().map(ClientId::new).collect();
-            let pp = &worker.params.protocol;
+            let server = Server::new(&worker.params.protocol, worker.id, &worker.key);
             let timer = Timer::start_cpu("server_round");
-            let entry = run_server_round(pp, &server_inbox, &canonical, &commitments)
+            let entry = server
+                .run(&sid, &posts)
                 .map_err(|e| eyre!("server round failed: {e:?}"))?;
-            let bytes = entry.to_bytes(pp);
-            Ok((bytes, vec![unseal, timer.finish()]))
+            Ok((entry, vec![timer.finish()]))
         })
         .await
         .wrap_err("server round task panicked")??;

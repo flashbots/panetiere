@@ -139,7 +139,7 @@ if $csv; then
             post_kb: med("upload_post"; .bytes / 1e3),
             recipient_download_mb: ([($spans.download_post // [])[], ($spans.download_entry // [])[] | .bytes] | add // 0 | . / 1e6 | . * 100 | round / 100)
           }
-        + ([("client_round", "unseal", "server_round", "recover", "decode") as $n | {key: "\($n)_ms", value: med($n; ms)}] | from_entries)
+        + ([("client_round", "server_round", "recover", "decode") as $n | {key: "\($n)_ms", value: med($n; ms)}] | from_entries)
         + ([by_role[] | .role as $role | (.nodes | map(.usage)) as $u
             | {key: "\($role)_cpu_ms", value: ($u | map(.cpu_us) | max / 1000 | r1)},
               {key: "\($role)_peak_mb", value: ([$u[] | .peak_rss_bytes // empty] | if length > 0 then max / 1e6 | r1 else null end)},
