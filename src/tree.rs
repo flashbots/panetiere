@@ -9,6 +9,9 @@ use rayon::prelude::*;
 use crate::hvc_stream::StreamingHvcDot;
 use crate::rings::{HvcPoly, HVC_WIDTH};
 
+/// Digit polynomials in one level of a path: the two children's.
+const LEVEL: usize = 2 * HVC_WIDTH;
+
 /// `h ∈ R_{q_hvc}^{2·HVC_WIDTH}`: the Ring-SIS hash of a node from the digits
 /// of its two children.
 pub(crate) struct NodeHash {
@@ -18,29 +21,59 @@ pub(crate) struct NodeHash {
 impl NodeHash {
     pub(crate) fn init<R: Rng>(rng: &mut R) -> Self {
         NodeHash {
-            dot: StreamingHvcDot::init(rng, 2 * HVC_WIDTH),
+            dot: StreamingHvcDot::init(rng, LEVEL),
         }
     }
 
     /// `h^T · digits` over one level of a path: the digits of the left child,
     /// then of the right.
     pub(crate) fn hash(&self, digits: &[HvcPoly]) -> HvcPoly {
-        debug_assert_eq!(digits.len(), 2 * HVC_WIDTH);
+        debug_assert_eq!(digits.len(), LEVEL);
         self.dot.hash(digits)
     }
 
-    fn hash_children(&self, left: &HvcPoly, right: &HvcPoly) -> HvcPoly {
-        let mut digits = Vec::with_capacity(2 * HVC_WIDTH);
-        digits.extend_from_slice(&left.decompose());
-        digits.extend_from_slice(&right.decompose());
-        self.hash(&digits)
+    /// Whether `path`, laid out as [`Tree::path`] gives it, leads from `leaf`
+    /// at `index` up to `root`: the first level hashes to the root, every
+    /// level below hashes to the child on the path above it, and the last
+    /// level's child on the path is the leaf.
+    pub(crate) fn walk(
+        &self,
+        root: &HvcPoly,
+        path: &[HvcPoly],
+        index: usize,
+        leaf: &HvcPoly,
+    ) -> bool {
+        debug_assert_eq!(path.len() % LEVEL, 0);
+        let depth = path.len() / LEVEL;
+        if depth == 0 {
+            return root == leaf;
+        }
+        let level = |i: usize| &path[i * LEVEL..(i + 1) * LEVEL];
+        // the child of level `i` on the path, from its digits
+        let on_path = |i: usize| {
+            let (left, right) = level(i).split_at(HVC_WIDTH);
+            let right_child = (index >> (depth - 1 - i)) & 1 == 1;
+            HvcPoly::project(if right_child { right } else { left })
+        };
+
+        if self.hash(level(0)) != *root {
+            return false;
+        }
+        for i in 1..depth {
+            if self.hash(level(i)) != on_path(i - 1) {
+                return false;
+            }
+        }
+        on_path(depth - 1) == *leaf
     }
 }
 
 /// A Merkle tree over a power of two of leaf labels.
 pub(crate) struct Tree {
-    /// the nodes of each level, the leaves first and the root last
-    levels: Vec<Vec<HvcPoly>>,
+    /// the digits of the nodes of each level below the root, the leaves
+    /// first: node `j` of a level holds `j·HVC_WIDTH..(j+1)·HVC_WIDTH`
+    digits: Vec<Vec<HvcPoly>>,
+    root: HvcPoly,
 }
 
 impl Tree {
@@ -48,41 +81,47 @@ impl Tree {
     pub(crate) fn build(leaves: Vec<HvcPoly>, hash: &NodeHash) -> Self {
         assert!(
             leaves.len().is_power_of_two(),
-            "a tree has a power of two of leaves"
+            "the number of leaves should be a power of two"
         );
-        let mut levels = vec![leaves];
-        while levels.last().is_some_and(|level| level.len() > 1) {
-            let above: Vec<HvcPoly> = levels[levels.len() - 1]
-                .par_chunks_exact(2)
-                .map(|pair| hash.hash_children(&pair[0], &pair[1]))
+        let mut digits = Vec::new();
+        let mut nodes = leaves;
+        while nodes.len() > 1 {
+            let level: Vec<HvcPoly> = nodes
+                .par_iter()
+                .flat_map_iter(|node| node.decompose())
                 .collect();
-            levels.push(above);
+            nodes = level
+                .par_chunks_exact(LEVEL)
+                .map(|pair| hash.hash(pair))
+                .collect();
+            digits.push(level);
         }
-        Tree { levels }
+        Tree {
+            digits,
+            root: nodes[0],
+        }
     }
 
     /// The levels above the leaves: the length of a path.
     pub(crate) fn depth(&self) -> usize {
-        self.levels.len() - 1
+        self.digits.len()
     }
 
     /// The root, the commitment to the leaves.
     pub(crate) fn root(&self) -> HvcPoly {
-        self.levels[self.depth()][0]
+        self.root
     }
 
     /// The path of leaf `index` as an opening stores it: for each level from
     /// the root down, the digits of the left child, then of the right, one of
     /// which is on the path. The last level's are the leaf and its sibling.
     pub(crate) fn path(&self, index: usize) -> Vec<HvcPoly> {
-        assert!(index < self.levels[0].len(), "leaf {index} is in the tree");
         let depth = self.depth();
-        let mut path = Vec::with_capacity(depth * 2 * HVC_WIDTH);
+        assert!(index < 1 << depth, "leaf {index} should be in the tree");
+        let mut path = Vec::with_capacity(depth * LEVEL);
         for level in (0..depth).rev() {
             let left = (index >> level) & !1;
-            let nodes = &self.levels[level];
-            path.extend_from_slice(&nodes[left].decompose());
-            path.extend_from_slice(&nodes[left + 1].decompose());
+            path.extend_from_slice(&self.digits[level][left * HVC_WIDTH..(left + 2) * HVC_WIDTH]);
         }
         path
     }
@@ -94,10 +133,10 @@ mod tests {
     use rand::SeedableRng;
     use rand_chacha::ChaCha20Rng;
 
-    /// Every path hashes up to the root, each level's on-path child being
-    /// the node the level below hashes to, down to the leaf.
+    /// Every leaf's path walks up to the root, and not from another leaf or
+    /// another position.
     #[test]
-    fn paths_walk_from_the_leaf_to_the_root() {
+    fn paths_walk_from_their_leaf_to_the_root() {
         let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
         let hash = NodeHash::init(&mut rng);
         for leaves in [2usize, 4, 8] {
@@ -107,26 +146,19 @@ mod tests {
             assert_eq!(tree.depth(), depth);
             for (index, label) in labels.iter().enumerate() {
                 let path = tree.path(index);
-                assert_eq!(path.len(), depth * 2 * HVC_WIDTH);
-                let level = |i: usize| &path[i * 2 * HVC_WIDTH..(i + 1) * 2 * HVC_WIDTH];
-                let on_path = |i: usize| {
-                    let (left, right) = level(i).split_at(HVC_WIDTH);
-                    let right_child = (index >> (depth - 1 - i)) & 1 == 1;
-                    HvcPoly::recompose(if right_child { right } else { left })
-                };
-                assert_eq!(
-                    hash.hash(level(0)),
-                    tree.root(),
-                    "{leaves} leaves, leaf {index}"
+                assert_eq!(path.len(), depth * LEVEL);
+                let walks =
+                    |index: usize, leaf: &HvcPoly| hash.walk(&tree.root(), &path, index, leaf);
+                assert!(walks(index, label), "{leaves} leaves, leaf {index}");
+                let other = (index + 1) % leaves;
+                assert!(
+                    !walks(index, &labels[other]),
+                    "{leaves} leaves, leaf {index}: another leaf"
                 );
-                for i in 1..depth {
-                    assert_eq!(
-                        hash.hash(level(i)),
-                        on_path(i - 1),
-                        "{leaves} leaves, leaf {index}"
-                    );
-                }
-                assert_eq!(on_path(depth - 1), *label, "{leaves} leaves, leaf {index}");
+                assert!(
+                    !walks(other, label),
+                    "{leaves} leaves, leaf {index}: another position"
+                );
             }
         }
     }
@@ -141,6 +173,8 @@ mod tests {
         assert_eq!(tree.depth(), 0);
         assert_eq!(tree.root(), label);
         assert!(tree.path(0).is_empty());
+        assert!(hash.walk(&label, &[], 0, &label));
+        assert!(!hash.walk(&label, &[], 0, &HvcPoly::default()));
     }
 
     #[test]

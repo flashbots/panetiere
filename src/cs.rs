@@ -9,10 +9,10 @@
 //!
 //! **CS → HVC bridge.** A BDLOP leaf is a `CsPoly` whose coefficients span
 //! `[-q_cs/2, q_cs/2]`, larger than `q_hvc`. To feed it into the HVC tree hash
-//! we base-`(2ζ+1)=791` decompose each leaf element into `HVC_WIDTH = 2`
-//! `HvcPoly` digits (`CsPoly::decompose_r_to_hvc`); the digits are tiny
-//! (`|·| ≤ ζ = 395 ≪ q_hvc`) so they embed losslessly. The left-inverse
-//! `CsPoly::project_r_from_hvc` is linear in the digits, so summed opening
+//! we base-`(2η+1)=791` decompose each leaf element into `HVC_WIDTH = 2`
+//! `HvcPoly` digits (`CsPoly::decompose`); the digits are tiny
+//! (`|·| ≤ η = 395 ≪ q_hvc`) so they embed losslessly. The left-inverse
+//! `CsPoly::project` is linear in the digits, so summed opening
 //! digits project to the summed leaf — keeping `sum_openings` correct.
 //!
 //! **Leaf label.** The `ξ = 1 + μ_cs` raw leaf elements are bridged into
@@ -44,7 +44,7 @@ use crate::packing::{
     bits_for_signed, pack_bits, pack_poly, poly_packed_len, unpack_bits, unpack_poly,
 };
 use crate::rings::{
-    center_i32, center_i64, HvcPoly, HVC_MODULUS, HVC_WIDTH, RHO_MAX, TWO_ZETA_PLUS_ONE, ZETA,
+    center_i32, center_i64, HvcPoly, ETA, HVC_MODULUS, HVC_WIDTH, RHO_MAX, TWO_ETA_PLUS_ONE,
 };
 use crate::tree::{NodeHash, Tree};
 use crate::{pointwise_dot_cs, CsNTTPoly, CsPoly, CS_MODULUS, N as POLY_N};
@@ -225,11 +225,11 @@ impl Opening {
 }
 
 impl FreshOpening {
-    /// The bounds of a fresh opening: `β_cs` on `r`, `ζ` on the digits.
+    /// The bounds of a fresh opening: `β_cs` on `r`, `η` on the digits.
     pub(crate) fn bounds(pp: &CsParams) -> Bounds {
         Bounds {
             r: pp.beta_cs,
-            digits: ZETA,
+            digits: ETA,
         }
     }
 
@@ -274,7 +274,7 @@ impl AggregatedOpening {
         let clients = u32::try_from(clients).unwrap_or(u32::MAX);
         Bounds {
             r: clients.saturating_mul(pp.beta_cs).min(pp.r_bound),
-            digits: clients.saturating_mul(ZETA).min(pp.beta_agg_hvc),
+            digits: clients.saturating_mul(ETA).min(pp.beta_agg_hvc),
         }
     }
 
@@ -363,12 +363,8 @@ fn leaf_block(
 fn bridge_leaf(raw_leaves: &[CsPoly]) -> Vec<HvcPoly> {
     raw_leaves
         .iter()
-        .flat_map(|leaf| leaf.decompose_r_to_hvc())
+        .flat_map(|leaf| leaf.decompose())
         .collect()
-}
-
-pub(crate) fn position_list(index: usize, depth: usize) -> Vec<bool> {
-    (0..=depth).map(|i| ((index >> i) & 1) != 0).rev().collect()
 }
 
 impl HidingMerkleCommitment {
@@ -512,7 +508,7 @@ fn assert_position(pp: &CsParams, position: usize) {
 /// 1. Norm checks within `bounds` (`r` on the CS ring, the digits on the HVC
 ///    ring).
 /// 2. The first digit group must project to `c¹ = a^T r`
-///    (`project_r_from_hvc`). The other groups project to `c²_k`, and the
+///    (`CsPoly::project`). The other groups project to `c²_k`, and the
 ///    share is `s_k = c²_k − B[k]·r`.
 /// 3. Label the leaf from its digits: `g^T · u`.
 /// 4. Walk the chipmunk path above the leaf label, at `position`, to the
@@ -535,20 +531,22 @@ fn verify_within(
 
     // Step 2: c¹ against the leaf digits, then the share.
     let (c1, b_r) = commit_zero(&pp.a_ntt, &pp.b_matrix_ntt, &o.r);
-    if CsPoly::project_r_from_hvc(o.u_element(0)) != c1 {
+    if CsPoly::project(o.u_element(0)) != c1 {
         return None;
     }
     let share: Vec<CsPoly> = b_r
         .iter()
         .enumerate()
-        .map(|(k, b_r)| CsPoly::project_r_from_hvc(o.u_element(k + 1)) - *b_r)
+        .map(|(k, b_r)| CsPoly::project(o.u_element(k + 1)) - *b_r)
         .collect();
 
     // Step 3: one flat Ajtai hash over the leaf digits.
     let leaf_label = pp.leaf_hash.hash(&o.u);
 
     // Step 4: chipmunk path above the leaf label.
-    walk_path(pp, &c.root, &o.path, position, &leaf_label).then_some(share)
+    pp.node_hash
+        .walk(&c.root, &o.path, position, &leaf_label)
+        .then_some(share)
 }
 
 /// `‖r‖∞ ≤ bounds.r` on the CS ring and `‖digits‖∞ ≤ bounds.digits` on the
@@ -561,10 +559,10 @@ fn opening_within(pp: &CsParams, o: &Opening, bounds: Bounds) -> bool {
     if !o.r.iter().all(|p| norm_within(p.coeffs(), bounds.r)) {
         return false;
     }
-    // Bound the base-(2ζ+1) decomposition digits (leaf digits and path), so
+    // Bound the base-(2η+1) decomposition digits (leaf digits and path), so
     // a forged opening can't substitute out-of-range digits that still
-    // project and hash correctly. Honest digits are ζ-bounded, and a sum of
-    // `clients` of them `clients`·ζ-bounded, which is the bound an aggregated
+    // project and hash correctly. Honest digits are η-bounded, and a sum of
+    // `clients` of them `clients`·η-bounded, which is the bound an aggregated
     // opening is checked against.
     o.digits().all(|p| norm_within(p.coeffs(), bounds.digits))
 }
@@ -596,38 +594,6 @@ unsafe fn infinity_norm_avx2(coeffs: &[i32; POLY_N]) -> u32 {
     let mut lanes = [0u32; 8];
     _mm256_storeu_si256(lanes.as_mut_ptr() as *mut __m256i, m);
     lanes.into_iter().max().unwrap_or(0)
-}
-
-/// Walk `path`, laid out as an opening's, from `leaf_label` at `position`
-/// up to `root`.
-fn walk_path(
-    pp: &CsParams,
-    root: &HvcPoly,
-    path: &[HvcPoly],
-    position: usize,
-    leaf_label: &HvcPoly,
-) -> bool {
-    let depth = pp.depth();
-    if depth == 0 {
-        return root == leaf_label;
-    }
-    let level = |i: usize| &path[i * 2 * HVC_WIDTH..(i + 1) * 2 * HVC_WIDTH];
-    let pos = position_list(position, depth);
-    // the child of level `i` on the path, from its digits
-    let on_path = |i: usize| {
-        let (left, right) = level(i).split_at(HVC_WIDTH);
-        HvcPoly::recompose(if pos[i + 1] { right } else { left })
-    };
-
-    if pp.node_hash.hash(level(0)) != *root {
-        return false;
-    }
-    for i in 1..depth {
-        if pp.node_hash.hash(level(i)) != on_path(i - 1) {
-            return false;
-        }
-    }
-    on_path(depth - 1) == *leaf_label
 }
 
 /// Exclusive upper bound on a batch combination weight: weights are uniform
@@ -672,10 +638,10 @@ const _: () = assert!(
 
 /// Largest batch the fresh check can accumulate in i32: every combination
 /// weight is below [`BATCH_WEIGHT_BOUND`] and every accumulated coefficient is
-/// bounded by `max(β_cs, ζ)`, so `ρ · (BATCH_WEIGHT_BOUND − 1) · max(β_cs, ζ)`
+/// bounded by `max(β_cs, η)`, so `ρ · (BATCH_WEIGHT_BOUND − 1) · max(β_cs, η)`
 /// has to stay within `i32::MAX`.
 pub(crate) fn batch_capacity(pp: &CsParams) -> usize {
-    let largest_term = (BATCH_WEIGHT_BOUND as usize - 1) * pp.beta_cs.max(ZETA) as usize;
+    let largest_term = (BATCH_WEIGHT_BOUND as usize - 1) * pp.beta_cs.max(ETA) as usize;
     i32::MAX as usize / largest_term
 }
 
@@ -756,7 +722,7 @@ impl BatchAcc {
         for (j, out) in projected.iter_mut().enumerate() {
             let mut acc = 0i64;
             for w in (0..HVC_WIDTH).rev() {
-                acc = acc * TWO_ZETA_PLUS_ONE as i64 + digit(w)[j] as i64;
+                acc = acc * TWO_ETA_PLUS_ONE as i64 + digit(w)[j] as i64;
             }
             *out = center_i64(acc, CS_MODULUS as i64) as i32;
         }
@@ -774,7 +740,8 @@ impl BatchAcc {
             self.root[combo].map(|x| center_i64(x, HVC_MODULUS as i64) as i32),
         );
         let leaf_label = pp.leaf_hash.hash(&reduce(&self.u));
-        walk_path(pp, &root, &reduce(&self.path), position, &leaf_label)
+        pp.node_hash
+            .walk(&root, &reduce(&self.path), position, &leaf_label)
     }
 }
 
@@ -1180,7 +1147,7 @@ pub(crate) enum CommitmentDecodeError {
 //
 // Tight pack uses just enough bits per coefficient for each region's bound b,
 // ⌈log₂(2b + 1)⌉: for a fresh opening 8 bits for r (β_cs = 120) and
-// ⌈log₂(2·ZETA + 1)⌉ = ⌈log₂(791)⌉ = 10 bits for the digits.
+// ⌈log₂(2·ETA + 1)⌉ = ⌈log₂(791)⌉ = 10 bits for the digits.
 
 /// Byte length of the wire form of an opening with `kappa_cs` polynomials
 /// in `r` and `xi` leaf elements under a path of `depth` levels, packed at the
@@ -1269,9 +1236,9 @@ pub(crate) const KAPPA_CS: usize = 5;
 pub(crate) const BETA_CS: u32 = 120;
 /// Aggregate verify bound: `ρ_max·β_cs` at `ρ_max = 300`.
 pub(crate) const R_BOUND: u32 = RHO_MAX * BETA_CS;
-/// Aggregated HVC digit bound: `ρ_max·ζ`.
+/// Aggregated HVC digit bound: `ρ_max·η`.
 pub(crate) fn beta_agg_hvc() -> u32 {
-    RHO_MAX * ZETA
+    RHO_MAX * ETA
 }
 
 #[cfg(test)]
@@ -1582,9 +1549,9 @@ mod tests {
         let shares = rand_shares(&mut rng, 4, pp.mu_cs);
         let (comm, mut openings) = HidingMerkleCommitment::commit(&mut rng, &pp, &shares);
         assert!(verify_fresh(&pp, &comm, 0, &openings[0]));
-        // Push a single decomposition digit past ζ (still < q_hvc/2 so it's a
+        // Push a single decomposition digit past η (still < q_hvc/2 so it's a
         // valid HvcPoly coefficient, just out of the honest digit range).
-        let over = ZETA as i32 + 1;
+        let over = ETA as i32 + 1;
         openings[0].0.u[0] = HvcPoly::from_coeffs([over; POLY_N]);
         assert!(!verify_fresh(&pp, &comm, 0, &openings[0]));
     }
@@ -1943,7 +1910,7 @@ mod tests {
             let packed_bytes = o.to_bytes(&pp).len();
 
             let expected = (pp.kappa_cs * POLY_N * bits_for_signed(pp.beta_cs) as usize
-                + data_polys * POLY_N * bits_for_signed(ZETA) as usize)
+                + data_polys * POLY_N * bits_for_signed(ETA) as usize)
                 / 8;
             assert_eq!(packed_bytes, expected, "μ_cs={mu_cs}");
             assert!(
@@ -2231,14 +2198,14 @@ mod tests {
         const DUMMY_SERVERS: usize = 4;
         let mut rng = ChaCha20Rng::from_seed([118u8; 32]);
         let pp = HidingMerkleCommitment::setup_with_dims(&mut rng, DUMMY_SERVERS, MU_CS, KAPPA_CS);
-        let zeta = ZETA;
+        let eta = ETA;
         assert_eq!(R_BOUND, RHO_MAX * BETA_CS);
         let bounds = |r, digits| Bounds { r, digits };
-        assert_eq!(FreshOpening::bounds(&pp), bounds(BETA_CS, zeta));
+        assert_eq!(FreshOpening::bounds(&pp), bounds(BETA_CS, eta));
         let agg = |clients| AggregatedOpening::bounds(&pp, clients);
         assert_eq!(agg(0), bounds(0, 0));
-        assert_eq!(agg(1), bounds(BETA_CS, zeta));
-        assert_eq!(agg(7), bounds(7 * BETA_CS, 7 * zeta));
+        assert_eq!(agg(1), bounds(BETA_CS, eta));
+        assert_eq!(agg(7), bounds(7 * BETA_CS, 7 * eta));
         for clients in [RHO_MAX as usize, RHO_MAX as usize + 1, usize::MAX] {
             assert_eq!(
                 agg(clients),

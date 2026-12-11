@@ -26,15 +26,16 @@ pub(crate) const CS_MODULUS_OVER_TWO: i32 = (CS_MODULUS - 1) / 2;
 /// and `≡ 1 mod 2N`, for the NTT.
 pub(crate) const HVC_MODULUS: i32 = 557_057;
 pub(crate) const HVC_MODULUS_OVER_TWO: i32 = (HVC_MODULUS - 1) / 2;
-/// Digits of a decomposed ring element lie in `[−ζ, ζ]` (the paper's η).
-pub(crate) const ZETA: u32 = 395;
-/// Base of the decomposition, `2ζ + 1`.
-pub(crate) const TWO_ZETA_PLUS_ONE: u32 = 2 * ZETA + 1;
-/// Digits of one decomposed element, enough to hold an element of either
-/// the HVC ring or the leaf commitment ring.
+/// Digits of a decomposed ring element lie in `[−η, η]`.
+pub(crate) const ETA: u32 = 395;
+/// Base of the decomposition, `2η + 1`.
+pub(crate) const TWO_ETA_PLUS_ONE: u32 = 2 * ETA + 1;
+/// Digits of one decomposed element: the paper's κ for an element of the
+/// HVC ring and κ′ for one of the leaf commitment ring, one constant since
+/// both are 2.
 pub(crate) const HVC_WIDTH: usize = 2;
-const _: () = assert!((TWO_ZETA_PLUS_ONE as u64).pow(HVC_WIDTH as u32) > HVC_MODULUS as u64);
-const _: () = assert!((TWO_ZETA_PLUS_ONE as u64).pow(HVC_WIDTH as u32) > CS_MODULUS as u64);
+const _: () = assert!((TWO_ETA_PLUS_ONE as u64).pow(HVC_WIDTH as u32) > HVC_MODULUS as u64);
+const _: () = assert!((TWO_ETA_PLUS_ONE as u64).pow(HVC_WIDTH as u32) > CS_MODULUS as u64);
 
 /// KAHE ciphertext modulus of the reference parameter set: the prime the
 /// paper's parameter generator picks at 300 clients, 1 MiB messages and
@@ -470,26 +471,35 @@ impl CsPoly {
         }
     }
 
-    pub(crate) fn decompose_r_to_hvc(&self) -> [HvcPoly; HVC_WIDTH] {
-        decomposition::decompose_i32::<N, HVC_WIDTH>(
-            &self.coeffs,
-            Some(CS_MODULUS),
-            TWO_ZETA_PLUS_ONE as i32,
-            true,
-        )
-        .map(HvcPoly::from_coeffs)
+    /// The digits of the centered representative, see [`decompose`].
+    pub(crate) fn decompose(&self) -> [HvcPoly; HVC_WIDTH] {
+        decompose(&self.coeffs, CS_MODULUS)
     }
 
-    pub(crate) fn project_r_from_hvc(decomposed: &[HvcPoly]) -> Self {
-        assert_eq!(decomposed.len(), HVC_WIDTH);
-        let digits: [[i32; N]; HVC_WIDTH] = core::array::from_fn(|i| *decomposed[i].coeffs());
-        Self::from_coeffs(decomposition::recompose_i32(
-            &digits,
-            TWO_ZETA_PLUS_ONE as i32,
-            None,
-            Some(CS_MODULUS),
-        ))
+    /// The element `digits` stand for, mod `q_cs`, see [`project`].
+    pub(crate) fn project(digits: &[HvcPoly]) -> Self {
+        Self::from_coeffs(project(digits, CS_MODULUS))
     }
+}
+
+/// The `HVC_WIDTH` base-`(2η+1)` digits of the centered representative of
+/// `coeffs` modulo `modulus`, each with coefficients in `[−η, η]`.
+fn decompose(coeffs: &[i32; N], modulus: i32) -> [HvcPoly; HVC_WIDTH] {
+    decomposition::decompose_i32::<N, HVC_WIDTH>(
+        coeffs,
+        Some(modulus),
+        TWO_ETA_PLUS_ONE as i32,
+        true,
+    )
+    .map(HvcPoly::from_coeffs)
+}
+
+/// The element `HVC_WIDTH` digits stand for, modulo `modulus`. Linear in the
+/// digits, so summed digits project to the summed element.
+fn project(digits: &[HvcPoly], modulus: i32) -> [i32; N] {
+    assert_eq!(digits.len(), HVC_WIDTH);
+    let digits: [[i32; N]; HVC_WIDTH] = core::array::from_fn(|i| digits[i].coeffs);
+    decomposition::recompose_i32(&digits, TWO_ETA_PLUS_ONE as i32, None, Some(modulus))
 }
 
 /// An element of the HVC ring `R_{q_hvc}`: a commitment root, a leaf label
@@ -553,29 +563,14 @@ impl HvcPoly {
         ))
     }
 
-    /// The `HVC_WIDTH` base-`(2ζ+1)` digits of the centered representative,
-    /// each with coefficients in `[−ζ, ζ]`.
+    /// The digits of the centered representative, see [`decompose`].
     pub(crate) fn decompose(&self) -> [HvcPoly; HVC_WIDTH] {
-        decomposition::decompose_i32::<N, HVC_WIDTH>(
-            &self.coeffs,
-            Some(HVC_MODULUS),
-            TWO_ZETA_PLUS_ONE as i32,
-            true,
-        )
-        .map(HvcPoly::from_coeffs)
+        decompose(&self.coeffs, HVC_MODULUS)
     }
 
-    /// The element `HVC_WIDTH` digits stand for, mod `q_hvc`. Linear in the
-    /// digits, so summed digits recompose to the summed element.
-    pub(crate) fn recompose(digits: &[HvcPoly]) -> Self {
-        assert_eq!(digits.len(), HVC_WIDTH);
-        let digits: [[i32; N]; HVC_WIDTH] = core::array::from_fn(|i| digits[i].coeffs);
-        Self::from_coeffs(decomposition::recompose_i32(
-            &digits,
-            TWO_ZETA_PLUS_ONE as i32,
-            None,
-            Some(HVC_MODULUS),
-        ))
+    /// The element `digits` stand for, mod `q_hvc`, see [`project`].
+    pub(crate) fn project(digits: &[HvcPoly]) -> Self {
+        Self::from_coeffs(project(digits, HVC_MODULUS))
     }
 
     #[cfg(test)]
@@ -732,9 +727,9 @@ mod ring_tests {
         }
     }
 
-    /// the digits recompose to the element, and a sum of digits to the sum
+    /// the digits project to the element, and a sum of digits to the sum
     #[test]
-    fn hvc_digits_recompose_and_add() {
+    fn hvc_digits_project_and_add() {
         let mut rng = ChaCha20Rng::from_seed([43u8; 32]);
         let a = HvcPoly::rand_poly(&mut rng);
         let b = HvcPoly::rand_poly(&mut rng);
@@ -744,9 +739,9 @@ mod ring_tests {
         for poly in [a, b, edge] {
             let digits = poly.decompose();
             for digit in &digits {
-                assert!(arithmetic::infinity_norm_i32(&digit.coeffs) <= ZETA);
+                assert!(arithmetic::infinity_norm_i32(&digit.coeffs) <= ETA);
             }
-            assert_eq!(HvcPoly::recompose(&digits), poly);
+            assert_eq!(HvcPoly::project(&digits), poly);
         }
         let summed: Vec<HvcPoly> = a
             .decompose()
@@ -754,7 +749,7 @@ mod ring_tests {
             .zip(b.decompose())
             .map(|(x, y)| *x + y)
             .collect();
-        assert_eq!(HvcPoly::recompose(&summed), a + b);
+        assert_eq!(HvcPoly::project(&summed), a + b);
     }
 
     #[test]
