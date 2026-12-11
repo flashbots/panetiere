@@ -27,11 +27,8 @@ use crate::dgauss;
 use crate::packing::{
     add_unpacked_poly64, bits_for_signed64, pack_poly64, poly_packed_len64, MAX_BITS64,
 };
-use crate::rings::{center_i64, MU_MAX, RHO_MAX};
-use crate::{
-    pointwise_dot_kahe, CsPoly, KaheNTTPoly, KahePoly, CS_MODULUS_OVER_TWO, KAHE_MODULUS,
-    KAHE_MODULUS_OVER_TWO, N,
-};
+use crate::rings::{center_i64, MU_MAX};
+use crate::{pointwise_dot_kahe, KaheNTTPoly, KahePoly, KAHE_MODULUS, N};
 use rand::{CryptoRng, Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
@@ -265,46 +262,6 @@ pub(crate) fn poly_mod_t(poly: &KahePoly, t: u64) -> KahePoly {
     KahePoly::from_coeffs(coeffs)
 }
 
-// ---------------------------------------------------------------
-// Bridge: HVC ↔ KAHE via centered-representative re-interpretation
-// ---------------------------------------------------------------
-
-/// Lift a `CsPoly` (centered repr in `[-q_cs/2, q_cs/2]`) into a `KahePoly`
-/// at q_kahe by reinterpreting coefficients as signed integers. Lossless iff
-/// `‖input‖_∞ ≤ q_cs/2`, which holds for Shamir-recovered sums of up to
-/// `RHO_MAX` fresh keys (checked below).
-pub fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
-    // A key's coefficients are at most `MAX_ABS` in absolute value.
-    const _: () = assert!(RHO_MAX as i64 * dgauss::MAX_ABS <= CS_MODULUS_OVER_TWO as i64);
-    let mut q = *p;
-    q.center();
-    debug_assert!(
-        q.coeffs().iter().all(|&c| c.abs() <= CS_MODULUS_OVER_TWO),
-        "lift_cs_to_kahe: input not centered after center()"
-    );
-    let coeffs: [i64; N] = core::array::from_fn(|i| q.coeffs()[i] as i64);
-    KahePoly::from_signed_coeffs(&coeffs)
-}
-
-/// Reduce a small `KahePoly` (a fresh KAHE secret key, `‖·‖_∞ ≤`
-/// [`dgauss::MAX_ABS`] `= 101`) into a `CsPoly` by centered-rep re-interpretation.
-/// Lossless iff `‖input‖_∞ ≤ q_cs/2`. Used at the client side to feed Shamir
-/// sharing, which operates over `R_{q_cs}`.
-pub fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
-    let mut q = *p;
-    q.center();
-    debug_assert!(
-        q.coeffs()
-            .iter()
-            .all(|&c| c.abs() <= CS_MODULUS_OVER_TWO as i64),
-        "kahe_to_cs_centered: coefficient magnitude exceeds q_cs/2 = {} \
-         (callers must only bridge small Gaussian-bounded values)",
-        CS_MODULUS_OVER_TWO
-    );
-    let coeffs: [i32; N] = core::array::from_fn(|i| q.coeffs()[i] as i32);
-    CsPoly::from_coeffs(coeffs)
-}
-
 pub(crate) struct Kahe;
 
 impl Kahe {
@@ -414,10 +371,6 @@ impl KaheScheme for Kahe {
     }
 }
 
-// Suppress unused warning for re-exported KAHE_MODULUS_OVER_TWO consumers
-// (used by bridge debug assertions transitively).
-const _: i64 = KAHE_MODULUS_OVER_TWO;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -510,32 +463,6 @@ mod tests {
         assert_eq!(Kahe::dec(&pp, &agg_c, &agg_k), agg_m_expected);
     }
 
-    #[test]
-    fn shamir_recovered_agg_key_round_trip() {
-        use crate::sss::{ShamirParams, ShamirSharing};
-
-        let mut rng = ChaCha20Rng::from_seed([23u8; 32]);
-        let pp = one_poly(&mut rng);
-        let n_servers = 4;
-        let t = 3;
-        let shamir = ShamirParams::new(t, n_servers);
-        let k = Kahe::gen(&mut rng, &pp);
-
-        // Shamir runs over CsPoly (R_{q_cs}). Bridge KAHE → CS for shares,
-        // recover at q_cs, bridge CS → KAHE for decryption.
-        let secret_cs = kahe_to_cs_centered(k.inner());
-        let shares = ShamirSharing::share(&mut rng, &shamir, &secret_cs);
-        let samples: Vec<(usize, CsPoly)> = (0..t).map(|i| (i, shares[i])).collect();
-        let recovered_cs = ShamirSharing::recover(&shamir, &samples).unwrap();
-        let agg = KaheAggKey::from_component(lift_cs_to_kahe(&recovered_cs));
-
-        let m: Vec<KahePoly> = (0..pp.mu_kahe)
-            .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
-            .collect();
-        let c = encrypt(&mut rng, &pp, &k, &m);
-        assert_eq!(Kahe::dec(&pp, &c, &agg), m);
-    }
-
     /// Aggregating ρ=200 ciphertexts decrypts to `Σm mod t` at the default
     /// parameters (sanity check for the noise budget at the bench operating point).
     #[test]
@@ -616,33 +543,6 @@ mod tests {
             })
             .collect();
         assert_eq!(Kahe::dec(&pp, &agg_c, &agg_k), agg_m_expected);
-    }
-
-    #[test]
-    fn bridge_round_trip_small_values() {
-        // The sum of up to `RHO_MAX` keys, as Shamir recovers it.
-        let bound = RHO_MAX as i32 * dgauss::MAX_ABS as i32;
-        let mut rng = ChaCha20Rng::from_seed([41u8; 32]);
-        for i in 0..50 {
-            let mut coeffs = [0i32; N];
-            for c in coeffs.iter_mut() {
-                *c = rng.gen_range(-bound..=bound);
-            }
-            if i == 0 {
-                (coeffs[0], coeffs[1]) = (bound, -bound);
-            }
-            let cs = CsPoly::from_coeffs(coeffs);
-            let kahe = lift_cs_to_kahe(&cs);
-            // The lift preserves centered representatives for small inputs.
-            for (a, b) in cs.coeffs().iter().zip(kahe.coeffs().iter()) {
-                assert_eq!(*a as i64, *b);
-            }
-            // Round trip via kahe_to_cs_centered.
-            let back = kahe_to_cs_centered(&kahe);
-            for (a, b) in cs.coeffs().iter().zip(back.coeffs().iter()) {
-                assert_eq!(*a, *b);
-            }
-        }
     }
 
     fn mean_and_variance(samples: &[i64]) -> (f64, f64) {

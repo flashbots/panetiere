@@ -31,7 +31,7 @@ pub use rings::{KahePoly, N};
 
 pub(crate) use rings::{
     pointwise_dot_cs, pointwise_dot_kahe, CsNTTPoly, CsPoly, KaheNTTPoly, CS_MODULUS,
-    CS_MODULUS_OVER_TWO, KAHE_MODULUS, KAHE_MODULUS_OVER_TWO,
+    CS_MODULUS_OVER_TWO, KAHE_MODULUS,
 };
 
 /// Draw `n` independent 256-bit seeds from `rng`, serially and in order
