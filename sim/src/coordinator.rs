@@ -27,7 +27,7 @@ pub(crate) struct Args {
     #[arg(long, env = "SIM_ROUNDS", default_value_t = 1)]
     pub(crate) rounds: usize,
     /// How long to wait for every node to come up.
-    #[arg(long, env = "SIM_READY_TIMEOUT_SECS", default_value_t = 60)]
+    #[arg(long, env = "SIM_READY_TIMEOUT_SECS", default_value_t = 120)]
     pub(crate) ready_timeout_secs: u64,
 }
 
