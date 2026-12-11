@@ -239,17 +239,12 @@ fn pad_poly(a_ntt: &[KaheNTTPoly], sk_ntt: &KaheNTTPoly, i: usize) -> KahePoly {
     ))
 }
 
-/// `poly[i] · scale` mod q. Products reach `q/2 · t ≈ 2^83`,
-/// so i128.
-fn scale_poly(poly: &KahePoly, scale: i64) -> KahePoly {
-    let mut coeffs = [0i64; N];
-    let q = crate::KAHE_MODULUS as i128;
-    for (out, &c) in coeffs.iter_mut().zip(poly.coeffs().iter()) {
-        *out = ((c as i128) * (scale as i128) % q) as i64;
-    }
-    let mut p = KahePoly::from_coeffs(coeffs);
-    p.center();
-    p
+/// `t · e` for an error `e` of the sampler, as a centered polynomial. The
+/// product is at most `t ·` [`dgauss::MAX_ABS`], which setup checks is below
+/// `q/2`, so it needs no reduction and gets none: a `%` on it would take time
+/// that depends on the error.
+fn scale_error(e: &KahePoly, t: i64) -> KahePoly {
+    KahePoly::from_coeffs(e.coeffs().map(|c| c * t))
 }
 
 /// Crucially centers mod `q` first and doesn't lift into `[0, q)`, which
@@ -319,6 +314,10 @@ impl Kahe {
             "μ_kahe must be ≤ {MU_MAX}, the widest ciphertext q is chosen for"
         );
         assert!(t_modulus >= 2, "t_modulus must be ≥ 2");
+        assert!(
+            t_modulus <= (KAHE_MODULUS_OVER_TWO / dgauss::MAX_ABS) as u64,
+            "t_modulus · MAX_ABS must stay below q/2, so that errors scale without a reduction"
+        );
         // Sample directly NTT-resident — uniform-in-NTT slot is statistically
         // equivalent to NTT(uniform coeff poly) and saves `μ` forward NTTs.
         let a_ntt: Vec<KaheNTTPoly> = {
@@ -367,7 +366,7 @@ impl KaheScheme for Kahe {
                 let pad = pad_poly(&pp.a_ntt, &sk_ntt, i);
                 let mut item_rng = ChaCha20Rng::from_seed(seeds[i]);
                 let e = dgauss::sample_poly(&mut item_rng);
-                let te = scale_poly(&e, t);
+                let te = scale_error(&e, t);
                 pad + te
             })
             .collect();
