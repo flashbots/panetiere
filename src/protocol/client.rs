@@ -7,12 +7,12 @@ use rayon::prelude::*;
 
 use crate::{CsPoly, KahePoly};
 
+use super::key_share::share_key;
 use super::{opening_aad, ClientId, ServerId, SessionId};
 use super::{EncodeError, ProtocolParams};
 use crate::cs::{Commitment, Cs, FreshOpening, HidingMerkleCommitment};
-use crate::kahe::{kahe_to_cs_centered, Ciphertext, Kahe, KaheKey, KaheScheme};
+use crate::kahe::{Ciphertext, Kahe, KaheKey, KaheScheme};
 use crate::pke;
-use crate::sss::ShamirSharing;
 
 /// Pack one per-server opening, bound to `(sid, client_id, server_id)`.
 pub(crate) fn seal_opening<R: CryptoRng + Rng>(
@@ -34,7 +34,7 @@ pub(crate) fn seal_opening<R: CryptoRng + Rng>(
 
 /// Batch form of [`seal_opening`]: `openings[i]` sealed for server `i`,
 /// under `servers[i]`.
-pub(crate) fn seal_openings<R: CryptoRng + Rng>(
+fn seal_openings<R: CryptoRng + Rng>(
     rng: &mut R,
     pp: &ProtocolParams,
     sid: &SessionId,
@@ -57,21 +57,13 @@ pub(crate) fn seal_openings<R: CryptoRng + Rng>(
 }
 
 /// Sample a fresh KAHE secret key.
-pub(crate) fn kahe_keygen<R: CryptoRng + Rng>(rng: &mut R, pp: &ProtocolParams) -> KaheKey {
+fn kahe_keygen<R: CryptoRng + Rng>(rng: &mut R, pp: &ProtocolParams) -> KaheKey {
     Kahe::gen(rng, &pp.kahe)
-}
-
-/// Bridge the KAHE key into R_{q_cs} via centered-rep and Shamir-share it. One
-/// share per server, `pp.shamir.n` of them.
-/// The protocol assumes clients execute this honestly: the share commitment
-/// does not prove degree consistency.
-pub(crate) fn shamir_share<R: Rng>(rng: &mut R, pp: &ProtocolParams, key: &KaheKey) -> Vec<CsPoly> {
-    ShamirSharing::share(rng, &pp.shamir, &kahe_to_cs_centered(key.inner()))
 }
 
 /// Commit to the per-server shares.
 /// Returns the public commitment and the per-server openings.
-pub(crate) fn cs_commit<R: Rng>(
+fn cs_commit<R: Rng>(
     rng: &mut R,
     pp: &ProtocolParams,
     shares_per_server: &[CsPoly],
@@ -121,7 +113,7 @@ impl<'a> Client<'a> {
         );
         let key = kahe_keygen(rng, pp);
         let encrypted_zero = Kahe::enc_zero(rng, &pp.kahe, &key);
-        let shares_per_server = shamir_share(rng, pp, &key);
+        let shares_per_server = share_key(rng, pp, &key);
         let (commitment, openings) = cs_commit(rng, pp, &shares_per_server);
         let sealed_openings = seal_openings(rng, pp, sid, client_id, &openings, servers);
         Self {

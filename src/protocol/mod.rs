@@ -1,4 +1,5 @@
 pub mod client;
+mod key_share;
 mod message;
 pub mod recipient;
 pub mod server;
@@ -263,7 +264,8 @@ impl ProtocolParams {
 
 fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
     // The reference parameters are generated for at most `RHO_MAX` clients, and
-    // the bridge of the summed keys back into KAHE's ring relies on it.
+    // the conversion of the summed keys back into KAHE's ring (`key_share`)
+    // relies on it.
     let commitment_cap = ((cs.r_bound / cs.beta_cs).min(cs.beta_agg_hvc / chipmunk_code::ZETA)
         as usize)
         .min(RHO_MAX as usize);

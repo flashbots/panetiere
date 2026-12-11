@@ -60,7 +60,7 @@ are internal.
 
 | Module | |
 |---|---|
-| `kahe` | key-additive homomorphic encryption, its ciphertexts and their wire form, plus the CS↔KAHE bridge |
+| `kahe` | key-additive homomorphic encryption, its ciphertexts and their wire form |
 | `dgauss` | constant-time discrete Gaussian sampler for KAHE keys and errors |
 | `sss` | Shamir *t*-of-*n* sharing over the CS ring |
 | `cs` | additive vector commitment with addition hiding, its openings and their wire form |
@@ -68,6 +68,7 @@ are internal.
 | `packing` | bit-packing of integers and ring elements, used by every wire form |
 | `bulletin` | an in-memory bulletin |
 | `protocol::*` | the three roles: `client`, `server`, `recipient` |
+| `protocol::key_share` | the KAHE key through Shamir sharing: into the CS ring and back |
 | `protocol::message` | message layer: frames, masks and encodes messages |
 | `iblt` / `ng` | the two multiset encodings (IBLT with peeling; Newton–Girard, MDS) |
 
