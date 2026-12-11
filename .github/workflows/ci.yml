@@ -16,6 +16,7 @@ env:
 jobs:
   lint:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install --no-self-update
@@ -24,6 +25,7 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: 1
       RUST_MIN_STACK: 33554432
@@ -43,6 +45,7 @@ jobs:
           - runner: ubuntu-26.04-arm
             flag: aarch64
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: 1
       RUST_MIN_STACK: 33554432
@@ -64,6 +67,7 @@ jobs:
   # x86 jobs skip because their runners have AVX2.
   test-aarch64:
     runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: 1
       RUST_MIN_STACK: 33554432
@@ -81,14 +85,16 @@ jobs:
       matrix:
         runner: [ubuntu-latest, ubuntu-26.04-arm]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install --no-self-update
-      - run: sudo apt-get update && sudo apt-get install -y valgrind
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
       - run: python3 scripts/ct_check.py
 
   params:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
