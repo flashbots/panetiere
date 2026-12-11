@@ -89,7 +89,25 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install --no-self-update
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends valgrind
+      # The x86 runners' package mirror is sometimes very slow, so the packages
+      # are cached, keyed on the files apt would download (name, size and
+      # checksum, not the mirror's URL).
+      - run: |
+          sudo apt-get update
+          apt-get install --print-uris -qq --no-install-recommends valgrind \
+            | awk '{ print $2, $3, $4 }' > apt-packages.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/apt-archives
+          key: apt-valgrind-${{ runner.arch }}-${{ hashFiles('apt-packages.txt') }}
+          # an older cache still holds the packages that didn't change
+          restore-keys: apt-valgrind-${{ runner.arch }}-
+      - run: |
+          mkdir -p ~/apt-archives/partial
+          archives=(-o Dir::Cache::Archives="$HOME/apt-archives")
+          sudo apt-get install -y --no-install-recommends "${archives[@]}" valgrind
+          sudo apt-get autoclean "${archives[@]}"
+          sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
       - run: python3 scripts/ct_check.py
 
   params:
