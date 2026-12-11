@@ -7,13 +7,14 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use panetiere::protocol::{round_wire_sizes, Commitment};
+use eyre::WrapErr as _;
 use tokio::net::TcpListener;
 use tokio::sync::Mutex;
 
 use crate::http;
 use crate::metrics::{self, Window};
 use crate::report::NodeReport;
+use crate::setup::Setup;
 
 #[derive(clap::Args)]
 pub(crate) struct Args {
@@ -37,9 +38,32 @@ struct Session {
 
 type Sessions = Arc<Mutex<HashMap<String, Session>>>;
 
-pub(crate) async fn run(listener: TcpListener) -> eyre::Result<()> {
+/// The lengths of a client's post, from the parameters.
+#[derive(Clone, Copy)]
+struct PostLen {
+    ciphertext: usize,
+    commitment: usize,
+}
+
+pub(crate) async fn run(listener: TcpListener, setup: Setup) -> eyre::Result<()> {
+    let pp = setup
+        .params()
+        .wrap_err("failed to derive parameters")?
+        .protocol;
+    let len = PostLen {
+        ciphertext: pp.ciphertext_len(),
+        commitment: pp.commitment_len(),
+    };
     let router = Router::new()
-        .route("/{session}/client/{id}", post(post_client).get(get_client))
+        .route(
+            "/{session}/client/{id}",
+            post(
+                move |sessions: State<Sessions>, path: Path<(String, u32)>, body: Bytes| {
+                    post_client(sessions, path, body, len)
+                },
+            )
+            .get(get_client),
+        )
         .route("/{session}/commitment/{id}", get(get_commitment))
         .route("/{session}/server/{id}", post(post_server).get(get_server))
         .route(
@@ -51,30 +75,33 @@ pub(crate) async fn run(listener: TcpListener) -> eyre::Result<()> {
     http::serve(listener, router).await
 }
 
-/// A client's post: its ciphertext followed by its commitment. The
-/// commitment's length doesn't depend on the parameters, so the arguments of
-/// `round_wire_sizes` don't matter here. A post shorter than a commitment
-/// gives an empty ciphertext and a commitment of the wrong length, which
-/// whoever parses it rejects.
-pub(crate) fn split_post(post: &[u8]) -> (&[u8], &[u8]) {
-    let at = post
-        .len()
-        .saturating_sub(round_wire_sizes(1, 0, 1).client_commitment());
-    post.split_at(at)
+/// A client's post: its ciphertext followed by its commitment of
+/// `commitment_len` bytes. A post shorter than a commitment gives an empty
+/// ciphertext and a commitment of the wrong length, which whoever parses it
+/// rejects.
+pub(crate) fn split_post(post: &[u8], commitment_len: usize) -> (&[u8], &[u8]) {
+    post.split_at(post.len().saturating_sub(commitment_len))
 }
 
 /// Servers only need the commitment, so it is split out here and served on
-/// its own instead of making every server download every ciphertext.
+/// its own instead of making every server download every ciphertext. The
+/// servers and the recipient parse what they download.
 async fn post_client(
     State(sessions): State<Sessions>,
     Path((session, id)): Path<(String, u32)>,
     body: Bytes,
+    len: PostLen,
 ) -> Result<(), (StatusCode, String)> {
-    let (_, commitment) = split_post(&body);
-    Commitment::from_bytes(commitment).ok_or((
-        StatusCode::BAD_REQUEST,
-        format!("post from client {id} does not end in a commitment"),
-    ))?;
+    if body.len() != len.ciphertext + len.commitment {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "post from client {id} is {} bytes, not a ciphertext and a commitment",
+                body.len()
+            ),
+        ));
+    }
+    let (_, commitment) = split_post(&body, len.commitment);
     let commitment = Bytes::copy_from_slice(commitment);
     let mut sessions = sessions.lock().await;
     let s = sessions.entry(session).or_default();

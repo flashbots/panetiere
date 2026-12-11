@@ -38,13 +38,13 @@
 //! projections are linear, so summing stored digits pointwise keeps
 //! `sum_openings` correct.
 
-use std::borrow::Borrow;
-
 use crate::hvc_stream::StreamingHvcDot;
-#[cfg(test)]
 use crate::hvc_sum::sum_hvc_polys;
+use crate::packing::{
+    bits_for_signed, pack_bits, pack_poly, poly_packed_len, unpack_bits, unpack_poly,
+};
 use crate::rings::{center_i32, center_i64, RHO_MAX};
-use crate::{pointwise_dot_cs, CsNTTPoly, CsPoly, CS_MODULUS, KAHE_MODULUS, N as POLY_N};
+use crate::{pointwise_dot_cs, CsNTTPoly, CsPoly, CS_MODULUS, N as POLY_N};
 use chipmunk_code::{HVCHash, HVCPoly, Tree, HVC_MODULUS, HVC_WIDTH, TWO_ZETA_PLUS_ONE};
 use negacyclic_rings::arithmetic;
 use rand::{Rng, SeedableRng};
@@ -155,7 +155,7 @@ impl CsParams {
 }
 
 #[derive(Clone)]
-pub struct Commitment {
+pub(crate) struct Commitment {
     pub(crate) root: HVCPoly,
 }
 
@@ -232,7 +232,6 @@ impl FreshOpening {
     }
 
     /// Length of the wire form, [`Self::to_bytes`].
-    #[cfg(test)]
     pub(crate) fn wire_len(pp: &CsParams) -> usize {
         Opening::len_within(pp, Self::bounds(pp))
     }
@@ -270,12 +269,17 @@ impl AggregatedOpening {
     /// The bounds of a sum of at most `clients` fresh openings: `clients`
     /// times the fresh bounds, capped at the parameters' aggregate bounds.
     pub(crate) fn bounds(pp: &CsParams, clients: usize) -> Bounds {
-        aggregated_bounds(pp.beta_cs, pp.r_bound, pp.beta_agg_hvc, clients)
+        let clients = u32::try_from(clients).unwrap_or(u32::MAX);
+        Bounds {
+            r: clients.saturating_mul(pp.beta_cs).min(pp.r_bound),
+            digits: clients
+                .saturating_mul(chipmunk_code::ZETA)
+                .min(pp.beta_agg_hvc),
+        }
     }
 
     /// Length of the wire form of a sum of at most `clients` openings,
     /// [`Self::to_bytes`].
-    #[cfg(test)]
     pub(crate) fn wire_len(pp: &CsParams, clients: usize) -> usize {
         Opening::len_within(pp, Self::bounds(pp, clients))
     }
@@ -1123,6 +1127,74 @@ unsafe fn wrapping_add_avx2_impl(acc: &mut [i32; POLY_N], v: &[i32; POLY_N]) {
     }
 }
 
+// The commitment goes on the wire with each coefficient packed as its
+// centered representative, in `[-(q-1)/2, (q-1)/2]`, unique only for an odd
+// `q`.
+const _: () = assert!(HVC_MODULUS % 2 == 1, "HVC_MODULUS should be odd");
+
+impl Commitment {
+    /// Length of the wire form, [`Self::to_bytes`]: one HVC polynomial.
+    pub(crate) fn wire_len() -> usize {
+        poly_packed_len(HVC_MODULUS)
+    }
+
+    /// Bit-packed wire form: the single HVC root packed against `HVC_MODULUS`.
+    pub(crate) fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(Self::wire_len());
+        pack_poly(self.root.coeffs(), HVC_MODULUS, &mut out);
+        out
+    }
+
+    /// The commitment from its wire form, as
+    /// [`ClientOutput::commitment`](crate::protocol::client::ClientOutput::commitment)
+    /// gives it.
+    ///
+    /// # Errors
+    ///
+    /// [`CommitmentDecodeError::WrongLength`] unless `bytes` is as long as
+    /// one packed HVC polynomial, and [`CommitmentDecodeError::OutOfRange`]
+    /// if a coefficient is not a canonical residue.
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Result<Self, CommitmentDecodeError> {
+        if bytes.len() != Self::wire_len() {
+            return Err(CommitmentDecodeError::WrongLength);
+        }
+        let (coeffs, _) =
+            unpack_poly(bytes, 0, HVC_MODULUS).ok_or(CommitmentDecodeError::OutOfRange)?;
+        Ok(Commitment {
+            root: HVCPoly::from_coeffs(coeffs),
+        })
+    }
+
+    /// The sum of the commitments in `inputs`, given as their wire forms
+    /// ([`Self::to_bytes`]); the sum of none is the zero commitment.
+    ///
+    /// # Errors
+    ///
+    /// The index of an input that doesn't parse, any one if there are
+    /// several, and why.
+    pub(crate) fn sum_from_bytes(inputs: &[&[u8]]) -> Result<Self, (usize, CommitmentDecodeError)> {
+        let commitments = inputs
+            .par_iter()
+            .enumerate()
+            .map(|(i, bytes)| Self::from_bytes(bytes).map_err(|e| (i, e)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let roots: Vec<&HVCPoly> = commitments.iter().map(|c| &c.root).collect();
+        Ok(Commitment {
+            root: sum_hvc_polys(&roots),
+        })
+    }
+}
+
+/// Why bytes are not the wire form of a commitment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CommitmentDecodeError {
+    /// The bytes are not as long as a commitment.
+    WrongLength,
+    /// A coefficient is not a canonical residue, which the encoder never
+    /// writes.
+    OutOfRange,
+}
+
 // ============================================================
 // Tight bit-packing for Openings (wire-format compaction).
 // ============================================================
@@ -1137,331 +1209,6 @@ unsafe fn wrapping_add_avx2_impl(acc: &mut [i32; POLY_N], v: &[i32; POLY_N]) {
 // ⌈log₂(2b + 1)⌉: for a fresh opening 8 bits for r (β_cs = 120) and
 // ⌈log₂(2·ZETA + 1)⌉ = ⌈log₂(791)⌉ = 10 bits for the digits.
 
-/// Number of bits to encode signed values in [-bound, bound].
-#[inline]
-pub(crate) fn bits_for_signed(bound: u32) -> u32 {
-    let n = 2u64 * bound as u64 + 1;
-    (64 - n.leading_zeros()).max(1)
-}
-
-/// Pack signed values in [-bound, bound] into `out` at `bits` bits each
-/// (LSB-first within each byte), offset by `bound` to become unsigned.
-/// Takes a slice or any iterator, so callers can transform values on the fly.
-fn pack_bits<V: Borrow<i32>>(
-    out: &mut Vec<u8>,
-    values: impl IntoIterator<Item = V>,
-    bound: u32,
-    bits: u32,
-) {
-    assert!(bits <= 32, "u64 accumulator supports up to 32-bit values");
-    let offset = bound as i64;
-    let max_u: u64 = (1u64 << bits) - 1;
-    let mut acc: u64 = 0;
-    let mut acc_bits: u32 = 0;
-    for v in values {
-        let v = *v.borrow();
-        debug_assert!(
-            v >= -(bound as i32) && v <= bound as i32,
-            "pack_bits: value {} outside [{}, {}]",
-            v,
-            -(bound as i32),
-            bound as i32
-        );
-        let u = ((v as i64) + offset) as u64;
-        debug_assert!(u <= max_u);
-        acc |= u << acc_bits;
-        acc_bits += bits;
-        while acc_bits >= 8 {
-            out.push(acc as u8);
-            acc >>= 8;
-            acc_bits -= 8;
-        }
-    }
-    if acc_bits > 0 {
-        out.push(acc as u8);
-    }
-}
-
-/// Inverse of `pack_bits`. Reads `values.len()` signed integers each `bits`
-/// wide from `input` starting at `start_byte`; returns the next byte index,
-/// or `None` if a value lies outside `[-bound, bound]`, which `pack_bits`
-/// never writes. Either way, `values` holds every decoded value. Panics if
-/// `input` ends before the last value.
-fn unpack_bits(
-    input: &[u8],
-    start_byte: usize,
-    values: &mut [i32],
-    bound: u32,
-    bits: u32,
-) -> Option<usize> {
-    assert!(
-        (1..=32).contains(&bits),
-        "unpack_bits: width {bits} outside 1..=32"
-    );
-    let offset = bound as i64;
-    unpack_fields(input, start_byte, values, bound as u64, bits, |v, u| {
-        *v = (u as i64 - offset) as i32
-    })
-}
-
-/// Shared body of [`unpack_bits`] and [`unpack_bits64`]: decodes each field
-/// `u` of up to 56 bits, checks `u <= 2 * bound` and hands `u` to `apply`
-/// with its slot in `values`, which stores it there or adds it in.
-///
-/// Every field is read with one unaligned 8-byte little-endian load at its
-/// byte, shifted down by its bit offset and masked; a field of up to 56 bits
-/// starting at bit `bit % 8 < 8` always fits in that word. The window may
-/// extend past `end` into whatever follows in `input`; those bits are masked
-/// off. Only fields whose window would run past the end of `input` itself
-/// read from a zero-padded copy of its last bytes.
-#[inline(always)]
-fn unpack_fields<T>(
-    input: &[u8],
-    start_byte: usize,
-    values: &mut [T],
-    bound: u64,
-    bits: u32,
-    apply: impl Fn(&mut T, u64),
-) -> Option<usize> {
-    let end = start_byte + (values.len() * bits as usize).div_ceil(8);
-    assert!(end <= input.len(), "input ends before the last value");
-    let bytes = &input[start_byte..];
-    // Fields whose whole window lies inside `bytes`: field i starts at byte
-    // ⌊i·bits/8⌋, which must be at most `bytes.len() - 8`.
-    let direct = bytes.len().checked_sub(8).map_or(0, |room| {
-        ((room * 8 + 7) / bits as usize + 1).min(values.len())
-    });
-    let (head, tail) = values.split_at_mut(direct);
-    let mut in_range = decode_fields(bytes, 0, head, bound, bits, &apply);
-    if !tail.is_empty() {
-        let first = direct * bits as usize;
-        // The rest of `input` from the first such field: at most 7 bytes, and
-        // every window then starts within the first 8 bytes of `padded`.
-        let rest = &bytes[first / 8..];
-        let mut padded = [0u8; 16];
-        padded[..rest.len()].copy_from_slice(rest);
-        in_range &= decode_fields(&padded, first % 8, tail, bound, bits, &apply);
-    }
-    in_range.then_some(end)
-}
-
-/// Decode `values.len()` fields of `bits` bits from `bytes`, the first at bit
-/// `bit0`, into `apply`. Each field's 8-byte window must lie inside
-/// `bytes`. Returns whether every field is at most `2 * bound`.
-#[inline(always)]
-fn decode_fields<T>(
-    bytes: &[u8],
-    bit0: usize,
-    values: &mut [T],
-    bound: u64,
-    bits: u32,
-    apply: &impl Fn(&mut T, u64),
-) -> bool {
-    let mask = (1u64 << bits) - 1;
-    let max_u = 2 * bound;
-    let mut in_range = true;
-    for (i, v) in values.iter_mut().enumerate() {
-        let bit = bit0 + i * bits as usize;
-        let window: [u8; 8] = bytes[bit / 8..bit / 8 + 8].try_into().expect("8 bytes");
-        let u = (u64::from_le_bytes(window) >> (bit % 8)) & mask;
-        in_range &= u <= max_u;
-        apply(v, u);
-    }
-    in_range
-}
-
-// Centered packing (`pack_poly`, `pack_poly64`, `poly_packed_len*`) is exact
-// only for an odd modulus: then every residue has exactly one centered
-// representative in `[-(m-1)/2, (m-1)/2]`. Every caller passes one of these.
-const _: () = assert!(
-    CS_MODULUS % 2 == 1 && HVC_MODULUS % 2 == 1 && KAHE_MODULUS % 2 == 1,
-    "centered packing needs odd moduli"
-);
-
-/// Bytes one polynomial occupies when bit-packed against an odd `modulus` —
-/// each of the `N` coefficients as its centered representative in
-/// `[-(modulus-1)/2, (modulus-1)/2]`, i.e. in `⌈log₂ modulus⌉` bits.
-pub(crate) fn poly_packed_len(modulus: i32) -> usize {
-    (POLY_N * bits_for_signed((modulus / 2) as u32) as usize).div_ceil(8)
-}
-
-/// 64-bit variants for the KAHE ring.
-#[inline]
-const fn bits_for_signed64(bound: u64) -> u32 {
-    let n = 2u128 * bound as u128 + 1;
-    let bits = 128 - n.leading_zeros();
-    if bits == 0 {
-        1
-    } else {
-        bits
-    }
-}
-
-/// Widest value the 64-bit packers support: `pack_bits64` keeps up to 7
-/// leftover bits in a `u64` next to the incoming value.
-const MAX_BITS64: u32 = 56;
-
-/// KAHE coefficients are packed as centered representatives, with bound
-/// `(q-1)/2`, so they must fit the 64-bit packers: `q < 2^56`.
-const _: () = assert!(
-    bits_for_signed64((KAHE_MODULUS / 2) as u64) <= MAX_BITS64,
-    "KAHE_MODULUS is too large to pack: coefficients would need more than 56 bits"
-);
-
-pub(crate) fn poly_packed_len64(modulus: i64) -> usize {
-    (POLY_N * bits_for_signed64((modulus / 2) as u64) as usize).div_ceil(8)
-}
-
-/// [`pack_bits`] for `i64` values.
-fn pack_bits64<V: Borrow<i64>>(
-    out: &mut Vec<u8>,
-    values: impl IntoIterator<Item = V>,
-    bound: u64,
-    bits: u32,
-) {
-    assert!(
-        bits <= MAX_BITS64,
-        "u64 accumulator supports up to 56-bit values"
-    );
-    let offset = bound as i64;
-    let max_u: u64 = (1u64 << bits) - 1;
-    let mut acc: u64 = 0;
-    let mut acc_bits: u32 = 0;
-    for v in values {
-        let v = *v.borrow();
-        debug_assert!(
-            v >= -(bound as i64) && v <= bound as i64,
-            "pack_bits64: value {v} outside [-{bound}, {bound}]"
-        );
-        let u = (v + offset) as u64;
-        debug_assert!(u <= max_u);
-        acc |= u << acc_bits;
-        acc_bits += bits;
-        while acc_bits >= 8 {
-            out.push(acc as u8);
-            acc >>= 8;
-            acc_bits -= 8;
-        }
-    }
-    if acc_bits > 0 {
-        out.push(acc as u8);
-    }
-}
-
-/// [`unpack_bits`] for `i64` values of up to 56 bits.
-#[cfg(test)]
-fn unpack_bits64(
-    input: &[u8],
-    start_byte: usize,
-    values: &mut [i64],
-    bound: u64,
-    bits: u32,
-) -> Option<usize> {
-    assert!(
-        (1..=MAX_BITS64).contains(&bits),
-        "unpack_bits64: width {bits} outside 1..=56"
-    );
-    let offset = bound as i64;
-    unpack_fields(input, start_byte, values, bound, bits, |v, u| {
-        *v = u as i64 - offset
-    })
-}
-
-/// [`pack_poly`] for i64 coefficient arrays (KAHE ring).
-pub(crate) fn pack_poly64(coeffs: &[i64], modulus: i64, out: &mut Vec<u8>) {
-    let bound = (modulus / 2) as u64;
-    let centered = coeffs.iter().map(|&x| center_i64(x, modulus));
-    pack_bits64(out, centered, bound, bits_for_signed64(bound));
-}
-
-/// [`unpack_poly`] for i64 coefficient arrays (KAHE ring).
-#[cfg(test)]
-pub(crate) fn unpack_poly64(
-    input: &[u8],
-    start: usize,
-    modulus: i64,
-) -> Option<([i64; POLY_N], usize)> {
-    let bound = (modulus / 2) as u64;
-    let mut coeffs = [0i64; POLY_N];
-    let next = unpack_bits64(input, start, &mut coeffs, bound, bits_for_signed64(bound))?;
-    Some((coeffs, next))
-}
-
-/// [`unpack_poly64`], but adding each coefficient into `acc` instead of
-/// returning the polynomial, so a sum of packed polynomials never holds them
-/// individually. `None` under the same condition as [`unpack_poly64`]; `acc`
-/// then already holds the sum including this polynomial's decoded values.
-pub(crate) fn add_unpacked_poly64(
-    input: &[u8],
-    start: usize,
-    modulus: i64,
-    acc: &mut [i64; POLY_N],
-) -> Option<usize> {
-    let bound = (modulus / 2) as u64;
-    let offset = bound as i64;
-    unpack_fields(
-        input,
-        start,
-        acc,
-        bound,
-        bits_for_signed64(bound),
-        |x, u| *x += u as i64 - offset,
-    )
-}
-
-/// Append one polynomial's coefficients to `out`, packed against an odd
-/// `modulus`. Each coefficient is first reduced to its centered representative
-/// in `[-(modulus-1)/2, (modulus-1)/2]`, so it takes `⌈log₂ modulus⌉` bits and
-/// any input representative is accepted. The wire bytes therefore depend only
-/// on the residues, and unpacking returns the centered representatives, which
-/// compare equal (mod `modulus`) to the packed polynomial.
-pub(crate) fn pack_poly(coeffs: &[i32], modulus: i32, out: &mut Vec<u8>) {
-    let bound = (modulus / 2) as u32;
-    let centered = coeffs.iter().map(|&x| center_i32(x, modulus));
-    pack_bits(out, centered, bound, bits_for_signed(bound));
-}
-
-/// Inverse of [`pack_poly`]: read one polynomial's `N` coefficients starting at
-/// `start`, returning them (centered) and the next byte index. `None` if a
-/// field holds a value above `modulus - 1`, i.e. a second encoding of a
-/// residue, so every polynomial has exactly one encoding.
-pub(crate) fn unpack_poly(
-    input: &[u8],
-    start: usize,
-    modulus: i32,
-) -> Option<([i32; POLY_N], usize)> {
-    let bound = (modulus / 2) as u32;
-    let mut coeffs = [0i32; POLY_N];
-    let next = unpack_bits(input, start, &mut coeffs, bound, bits_for_signed(bound))?;
-    Some((coeffs, next))
-}
-
-pub(crate) fn commitment_len() -> usize {
-    poly_packed_len(HVC_MODULUS)
-}
-
-impl Commitment {
-    /// Bit-packed wire form: the single HVC root packed against `HVC_MODULUS`.
-    pub(crate) fn to_bytes(&self) -> Vec<u8> {
-        let mut out = Vec::with_capacity(commitment_len());
-        pack_poly(self.root.coeffs(), HVC_MODULUS, &mut out);
-        out
-    }
-
-    /// The commitment from its wire form, as
-    /// [`ClientOutput::commitment`](crate::protocol::client::ClientOutput::commitment)
-    /// gives it; `None` unless `bytes` is exactly one packed HVC polynomial.
-    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        if bytes.len() != commitment_len() {
-            return None;
-        }
-        let (coeffs, _) = unpack_poly(bytes, 0, HVC_MODULUS)?;
-        Some(Commitment {
-            root: HVCPoly::from_coeffs(coeffs),
-        })
-    }
-}
-
 /// Byte length of the wire form of an opening with `kappa_cs` polynomials
 /// in `r` and `xi` leaf elements under a path of `depth` levels, packed at the
 /// widths for `bounds`.
@@ -1472,7 +1219,7 @@ fn opening_len(kappa_cs: usize, xi: usize, depth: usize, bounds: Bounds) -> usiz
 }
 
 /// Why bytes are not the wire form of an opening.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OpeningDecodeError {
     /// The bytes are not as long as the parameters prescribe.
     WrongLength,
@@ -1541,18 +1288,6 @@ impl Opening {
     }
 }
 
-/// Bounds for a sum of the openings of at most `clients` clients: `clients`
-/// times the fresh bounds, capped at the aggregate bounds.
-fn aggregated_bounds(beta_cs: u32, r_bound: u32, beta_agg_hvc: u32, clients: usize) -> Bounds {
-    let clients = u32::try_from(clients).unwrap_or(u32::MAX);
-    Bounds {
-        r: clients.saturating_mul(beta_cs).min(r_bound),
-        digits: clients
-            .saturating_mul(chipmunk_code::ZETA)
-            .min(beta_agg_hvc),
-    }
-}
-
 /// One committed value per server: the Shamir share of the single KAHE key
 pub(crate) const MU_CS: usize = 1;
 /// BDLOP randomness width
@@ -1566,23 +1301,10 @@ pub(crate) fn beta_agg_hvc() -> u32 {
     RHO_MAX * chipmunk_code::ZETA
 }
 
-/// Length of a server's entry, the aggregated opening of at most `clients`
-/// clients, from the dimensions alone, so a caller sizing a wire budget does
-/// not have to sample a CRS to ask.
-pub(crate) fn aggregated_opening_len_for(
-    n_servers: usize,
-    mu_cs: usize,
-    kappa_cs: usize,
-    clients: usize,
-) -> usize {
-    let depth = n_servers.next_power_of_two().max(2).trailing_zeros() as usize;
-    let bounds = aggregated_bounds(BETA_CS, R_BOUND, beta_agg_hvc(), clients);
-    opening_len(kappa_cs, 1 + mu_cs, depth, bounds)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::packing::set_field;
 
     /// What the server's gate does: the per-opening norm check, then the
     /// batched equations.
@@ -1614,115 +1336,6 @@ mod tests {
         (0..n).map(|_| rand_share_vec(rng, mu)).collect()
     }
 
-    /// The byte-at-a-time decoder `unpack_bits` and `unpack_bits64` used to
-    /// be, kept as the reference they must agree with.
-    fn unpack_reference(
-        input: &[u8],
-        start: usize,
-        n: usize,
-        bound: u64,
-        bits: u32,
-    ) -> (Vec<i64>, usize) {
-        let mut out = Vec::with_capacity(n);
-        let (mut acc, mut acc_bits, mut idx) = (0u128, 0u32, start);
-        for _ in 0..n {
-            while acc_bits < bits {
-                acc |= (input[idx] as u128) << acc_bits;
-                idx += 1;
-                acc_bits += 8;
-            }
-            out.push((acc & ((1u128 << bits) - 1)) as i64 - bound as i64);
-            acc >>= bits;
-            acc_bits -= bits;
-        }
-        (out, idx)
-    }
-
-    /// The word-at-a-time decoders agree with the byte-at-a-time reference at
-    /// every width, start offset and length: when the region ends exactly at
-    /// the end of the input, so its last values go through the zero-padded
-    /// copy, and when other bytes follow it, which the 8-byte windows read
-    /// into but must not affect the result.
-    #[test]
-    fn unpack_matches_the_bytewise_reference() {
-        let mut rng = ChaCha20Rng::from_seed([105u8; 32]);
-        for bits in [1u32, 7, 8, 9, 17, 31, 32, 33, 46, 47, 55, 56] {
-            for start in [0usize, 1, 3] {
-                for n in [0usize, 1, 7, 8, 9, 2048] {
-                    let len = start + (n * bits as usize).div_ceil(8);
-                    let input: Vec<u8> = (0..len).map(|_| rng.gen()).collect();
-                    let bound = (1u64 << (bits - 1)) - 1;
-                    let (expected, end) = unpack_reference(&input, start, n, bound, bits);
-                    // The decoders reject any value outside [-bound, bound].
-                    let expected_end = expected.iter().all(|&v| v <= bound as i64).then_some(end);
-
-                    for trailing in [0usize, 1, 7, 8, 20] {
-                        let mut buf = input.clone();
-                        buf.extend((0..trailing).map(|_| rng.gen::<u8>()));
-                        let case = format!("bits={bits} start={start} n={n} trailing={trailing}");
-
-                        let mut got64 = vec![0i64; n];
-                        let end = unpack_bits64(&buf, start, &mut got64, bound, bits);
-                        assert_eq!((got64, end), (expected.clone(), expected_end), "64: {case}");
-
-                        if bits <= 32 {
-                            let mut got32 = vec![0i32; n];
-                            let end = unpack_bits(&buf, start, &mut got32, bound as u32, bits);
-                            let got32: Vec<i64> = got32.into_iter().map(i64::from).collect();
-                            assert_eq!(
-                                (got32, end),
-                                (expected.clone(), expected_end),
-                                "32: {case}"
-                            );
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /// Input that ends before the last value panics before decoding.
-    #[test]
-    #[should_panic(expected = "input ends before the last value")]
-    fn unpack_panics_on_short_input() {
-        let mut values = [0i64; 4];
-        unpack_bits64(&[0u8; 22], 0, &mut values, 1 << 44, 46);
-    }
-
-    /// Adding a packed polynomial into a sum gives the same sum as unpacking
-    /// it and adding the result, ends at the same byte, and rejects the same
-    /// non-canonical field.
-    #[test]
-    fn add_unpacked_matches_unpack_then_add() {
-        let mut rng = ChaCha20Rng::from_seed([109u8; 32]);
-        let q = KAHE_MODULUS;
-        let polys: Vec<[i64; POLY_N]> = (0..3)
-            .map(|_| core::array::from_fn(|_| rng.gen_range(-q..=q)))
-            .collect();
-        let mut bytes = vec![0xA5u8; 3];
-        for p in &polys {
-            pack_poly64(p, q, &mut bytes);
-        }
-        let (mut want, mut got) = ([0i64; POLY_N], [0i64; POLY_N]);
-        let (mut s1, mut s2) = (3, 3);
-        for _ in &polys {
-            let (p, next) = unpack_poly64(&bytes, s1, q).unwrap();
-            for (w, c) in want.iter_mut().zip(p) {
-                *w += c;
-            }
-            s1 = next;
-            s2 = add_unpacked_poly64(&bytes, s2, q, &mut got).unwrap();
-        }
-        assert_eq!(got, want);
-        assert_eq!((s1, s2), (bytes.len(), bytes.len()));
-
-        // A field holding q decodes to (q + 1) / 2 ≡ -(q - 1) / 2 and is rejected.
-        let bits = bits_for_signed64((q / 2) as u64);
-        set_field(&mut bytes, 3 * 8 + 7 * bits as usize, bits, q as u64);
-        assert!(unpack_poly64(&bytes, 3, q).is_none());
-        assert!(add_unpacked_poly64(&bytes, 3, q, &mut [0; POLY_N]).is_none());
-    }
-
     #[test]
     fn commitment_round_trip() {
         let mut rng = ChaCha20Rng::from_seed([10u8; 32]);
@@ -1733,7 +1346,81 @@ mod tests {
         assert_eq!(bytes.len(), poly_packed_len(HVC_MODULUS));
         assert!(bytes.len() < POLY_N * 4);
         assert_eq!(Commitment::from_bytes(&bytes).unwrap().root, comm.root);
-        assert!(Commitment::from_bytes(&[0u8; 3]).is_none());
+        assert_eq!(
+            Commitment::from_bytes(&[0u8; 3]).err(),
+            Some(CommitmentDecodeError::WrongLength)
+        );
+    }
+
+    /// Commitments sum from their wire forms, the sum of none being zero,
+    /// and an input that doesn't parse is named by its index.
+    #[test]
+    fn commitments_sum_from_their_bytes() {
+        let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
+        let comms: Vec<Commitment> = (0..4)
+            .map(|_| Commitment {
+                root: HVCPoly::rand_poly(&mut rng),
+            })
+            .collect();
+        let bytes: Vec<Vec<u8>> = comms.iter().map(Commitment::to_bytes).collect();
+        let inputs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+        let refs: Vec<&Commitment> = comms.iter().collect();
+        assert_eq!(
+            Commitment::sum_from_bytes(&inputs).unwrap().root,
+            HidingMerkleCommitment::sum_commitment_refs(&refs).root
+        );
+        assert_eq!(
+            Commitment::sum_from_bytes(&[]).unwrap().root,
+            HidingMerkleCommitment::sum_commitment_refs(&[]).root
+        );
+        let short = &bytes[2][1..];
+        assert_eq!(
+            Commitment::sum_from_bytes(&[inputs[0], inputs[1], short]).err(),
+            Some((2, CommitmentDecodeError::WrongLength))
+        );
+        let mut long = bytes[2].clone();
+        long.push(0);
+        assert_eq!(
+            Commitment::sum_from_bytes(&[inputs[0], inputs[1], &long]).err(),
+            Some((2, CommitmentDecodeError::WrongLength))
+        );
+        let mut non_canonical = bytes[2].clone();
+        set_field(
+            &mut non_canonical,
+            0,
+            bits_for_signed((HVC_MODULUS / 2) as u32),
+            HVC_MODULUS as u64,
+        );
+        assert_eq!(
+            Commitment::sum_from_bytes(&[inputs[0], inputs[1], &non_canonical]).err(),
+            Some((2, CommitmentDecodeError::OutOfRange))
+        );
+    }
+
+    /// A commitment holding a non-canonical field is rejected.
+    #[test]
+    fn commitment_rejects_non_canonical_encodings() {
+        let comm = Commitment {
+            root: HVCPoly::from_coeffs(std::array::from_fn(|i| {
+                if i == 0 {
+                    -(HVC_MODULUS / 2)
+                } else {
+                    0
+                }
+            })),
+        };
+        let mut bytes = comm.to_bytes();
+        assert!(Commitment::from_bytes(&bytes).is_ok());
+        set_field(
+            &mut bytes,
+            0,
+            bits_for_signed((HVC_MODULUS / 2) as u32),
+            HVC_MODULUS as u64,
+        );
+        assert_eq!(
+            Commitment::from_bytes(&bytes).err(),
+            Some(CommitmentDecodeError::OutOfRange)
+        );
     }
 
     /// The top weight may be one below the smaller modulus, never equal to it.
@@ -2072,79 +1759,6 @@ mod tests {
         }
     }
 
-    /// Polynomials are packed as centered representatives: any input
-    /// representative in (-m, m) round-trips to an equal residue, in
-    /// ⌈log₂ m⌉ bits per coefficient.
-    #[test]
-    fn poly_packing_is_centered_and_tight() {
-        // edge cases of the centering, and inputs outside (-m, m)
-        for m in [CS_MODULUS, HVC_MODULUS] {
-            let h = m / 2;
-            for extra in [0, 3 * m + 5, i32::MIN + 1] {
-                let mut coeffs = [0i32; POLY_N];
-                for (c, x) in coeffs
-                    .iter_mut()
-                    .zip([h, h + 1, -h, -h - 1, m - 1, -(m - 1), extra])
-                {
-                    *c = x;
-                }
-                let mut out = Vec::new();
-                pack_poly(&coeffs, m, &mut out);
-                let (back, _) = unpack_poly(&out, 0, m).unwrap();
-                for (&a, &b) in coeffs.iter().zip(&back) {
-                    assert_eq!(a.rem_euclid(m), b.rem_euclid(m));
-                    assert!(2 * b.abs() < m);
-                }
-            }
-        }
-        let (m, h) = (KAHE_MODULUS, KAHE_MODULUS / 2);
-        for extra in [0, 3 * m + 5, i64::MIN + 1] {
-            let mut coeffs = [0i64; POLY_N];
-            for (c, x) in coeffs
-                .iter_mut()
-                .zip([h, h + 1, -h, -h - 1, m - 1, -(m - 1), extra])
-            {
-                *c = x;
-            }
-            let mut out = Vec::new();
-            pack_poly64(&coeffs, m, &mut out);
-            let (back, _) = unpack_poly64(&out, 0, m).unwrap();
-            for (&a, &b) in coeffs.iter().zip(&back) {
-                assert_eq!(a.rem_euclid(m), b.rem_euclid(m));
-                assert!(2 * b.abs() < m);
-            }
-        }
-        let mut rng = ChaCha20Rng::from_seed([9u8; 32]);
-        for modulus in [CS_MODULUS, HVC_MODULUS] {
-            let coeffs: [i32; POLY_N] =
-                std::array::from_fn(|_| rng.gen_range(-(modulus - 1)..modulus));
-            let mut out = Vec::new();
-            pack_poly(&coeffs, modulus, &mut out);
-            let bits = 32 - ((modulus - 1) as u32).leading_zeros();
-            assert_eq!(out.len(), (POLY_N * bits as usize).div_ceil(8));
-            assert_eq!(out.len(), poly_packed_len(modulus));
-            let (back, next) = unpack_poly(&out, 0, modulus).unwrap();
-            assert_eq!(next, out.len());
-            for (&a, &b) in coeffs.iter().zip(&back) {
-                assert_eq!(a.rem_euclid(modulus), b.rem_euclid(modulus));
-                assert!(2 * b.abs() < modulus);
-            }
-        }
-        let coeffs: [i64; POLY_N] =
-            std::array::from_fn(|_| rng.gen_range(-(KAHE_MODULUS - 1)..KAHE_MODULUS));
-        let mut out = Vec::new();
-        pack_poly64(&coeffs, KAHE_MODULUS, &mut out);
-        let bits = 64 - ((KAHE_MODULUS - 1) as u64).leading_zeros();
-        assert_eq!(out.len(), (POLY_N * bits as usize).div_ceil(8));
-        assert_eq!(out.len(), poly_packed_len64(KAHE_MODULUS));
-        let (back, next) = unpack_poly64(&out, 0, KAHE_MODULUS).unwrap();
-        assert_eq!(next, out.len());
-        for (&a, &b) in coeffs.iter().zip(&back) {
-            assert_eq!(a.rem_euclid(KAHE_MODULUS), b.rem_euclid(KAHE_MODULUS));
-            assert!(2 * b.abs() < KAHE_MODULUS);
-        }
-    }
-
     #[test]
     fn pack_round_trip_fresh_opening() {
         let mut rng = ChaCha20Rng::from_seed([100u8; 32]);
@@ -2185,76 +1799,6 @@ mod tests {
             AggregatedOpening::from_bytes(&pp, 2, &bytes).err(),
             Some(OpeningDecodeError::WrongLength)
         );
-    }
-
-    /// Overwrite the `bits`-wide field at bit offset `at` of `bytes` with `u`.
-    fn set_field(bytes: &mut [u8], at: usize, bits: u32, u: u64) {
-        for k in 0..bits as usize {
-            let (byte, bit) = ((at + k) / 8, (at + k) % 8);
-            bytes[byte] = (bytes[byte] & !(1 << bit)) | ((((u >> k) & 1) as u8) << bit);
-        }
-    }
-
-    /// A field holding `u + m` instead of `u` decodes to the same residue, so
-    /// without a range check a polynomial would have several encodings. The
-    /// decoders accept the largest canonical value `m - 1` and reject `m`.
-    #[test]
-    fn unpack_poly_rejects_non_canonical_encodings() {
-        let mut rng = ChaCha20Rng::from_seed([107u8; 32]);
-        for m in [CS_MODULUS, HVC_MODULUS] {
-            let h = m / 2;
-            let bits = bits_for_signed(h as u32);
-            let mut coeffs: [i32; POLY_N] = std::array::from_fn(|_| rng.gen_range(-h..=h));
-            coeffs[5] = -h; // field value u = 0, whose second encoding is m
-            let mut good = Vec::new();
-            pack_poly(&coeffs, m, &mut good);
-            assert!(unpack_poly(&good, 0, m).is_some());
-
-            let mut largest = good.clone();
-            set_field(&mut largest, 5 * bits as usize, bits, (m - 1) as u64);
-            let (back, _) = unpack_poly(&largest, 0, m).expect("m - 1 is canonical");
-            assert_eq!(back[5], h);
-
-            let mut second = good.clone();
-            set_field(&mut second, 5 * bits as usize, bits, m as u64);
-            assert!(unpack_poly(&second, 0, m).is_none(), "m = {m}");
-        }
-        let (m, h) = (KAHE_MODULUS, KAHE_MODULUS / 2);
-        let bits = bits_for_signed64(h as u64);
-        let mut coeffs: [i64; POLY_N] = std::array::from_fn(|_| rng.gen_range(-h..=h));
-        coeffs[5] = -h;
-        let mut good = Vec::new();
-        pack_poly64(&coeffs, m, &mut good);
-        assert!(unpack_poly64(&good, 0, m).is_some());
-        let mut largest = good.clone();
-        set_field(&mut largest, 5 * bits as usize, bits, (m - 1) as u64);
-        assert_eq!(
-            unpack_poly64(&largest, 0, m).expect("m - 1 is canonical").0[5],
-            h
-        );
-        let mut second = good;
-        set_field(&mut second, 5 * bits as usize, bits, m as u64);
-        assert!(unpack_poly64(&second, 0, m).is_none());
-
-        // The public decoders pass the rejection on.
-        let comm = Commitment {
-            root: HVCPoly::from_coeffs(std::array::from_fn(|i| {
-                if i == 0 {
-                    -(HVC_MODULUS / 2)
-                } else {
-                    0
-                }
-            })),
-        };
-        let mut bytes = comm.to_bytes();
-        assert!(Commitment::from_bytes(&bytes).is_some());
-        set_field(
-            &mut bytes,
-            0,
-            bits_for_signed((HVC_MODULUS / 2) as u32),
-            HVC_MODULUS as u64,
-        );
-        assert!(Commitment::from_bytes(&bytes).is_none());
     }
 
     /// An opening's coefficients lie within its bounds; a field
@@ -2712,59 +2256,6 @@ mod tests {
         assert!(gate_and_batch(&pp, ANY_POSITION, &comms, &opens, &weights));
     }
 
-    // packing is exact at the edges of the range, including bounds that are
-    // a power of two and runs that do not end on a byte
-    #[test]
-    fn bit_packing32_round_trips_at_the_bound() {
-        for bound in [1u32, 4, chipmunk_code::ZETA, BETA_CS, 1 << 15, R_BOUND] {
-            let bits = bits_for_signed(bound);
-            let b = bound as i32;
-            for len in [3usize, POLY_N] {
-                let values: Vec<i32> = (0..len).map(|i| [b, -b, 0, b - 1][i % 4]).collect();
-                let mut bytes = Vec::new();
-                pack_bits(&mut bytes, &values, bound, bits);
-                assert_eq!(
-                    bytes.len(),
-                    (len * bits as usize).div_ceil(8),
-                    "bound {bound}, len {len}"
-                );
-                let mut back = vec![0i32; len];
-                assert_eq!(
-                    unpack_bits(&bytes, 0, &mut back, bound, bits),
-                    Some(bytes.len()),
-                    "bound {bound}, len {len}"
-                );
-                assert_eq!(back, values, "bound {bound}, len {len}");
-            }
-        }
-    }
-
-    // the same for the 64-bit packing the KAHE ciphertexts use
-    #[test]
-    fn bit_packing64_round_trips_at_the_bound() {
-        for bound in [1u64, 4, 1 << 40, crate::KAHE_MODULUS as u64] {
-            let bits = bits_for_signed64(bound);
-            let b = bound as i64;
-            for len in [3usize, POLY_N] {
-                let values: Vec<i64> = (0..len).map(|i| [b, -b, 0, b - 1][i % 4]).collect();
-                let mut bytes = Vec::new();
-                pack_bits64(&mut bytes, &values, bound, bits);
-                assert_eq!(
-                    bytes.len(),
-                    (len * bits as usize).div_ceil(8),
-                    "bound {bound}, len {len}"
-                );
-                let mut back = vec![0i64; len];
-                assert_eq!(
-                    unpack_bits64(&bytes, 0, &mut back, bound, bits),
-                    Some(bytes.len()),
-                    "bound {bound}, len {len}"
-                );
-                assert_eq!(back, values, "bound {bound}, len {len}");
-            }
-        }
-    }
-
     // the aggregate bounds grow with the clients and stop at what the
     // parameters allow
     #[test]
@@ -2814,9 +2305,10 @@ mod tests {
         );
     }
 
-    // the size a caller budgets for a server's entry is the size it packs to
+    /// The length a caller budgets for a server's entry is the length it
+    /// packs to.
     #[test]
-    fn aggregated_size_estimate_matches_the_packed_bytes() {
+    fn aggregated_wire_len_matches_the_packed_bytes() {
         // the openings are summed at the position they were taken from
         const POSITION: usize = 0;
         let mut rng = ChaCha20Rng::from_seed([119u8; 32]);
@@ -2835,11 +2327,6 @@ mod tests {
             let wire = agg.to_bytes(&pp).len();
             assert_eq!(
                 AggregatedOpening::wire_len(&pp, clients),
-                wire,
-                "n_servers={n_servers} μ_cs={mu_cs}"
-            );
-            assert_eq!(
-                aggregated_opening_len_for(n_servers, mu_cs, KAPPA_CS, clients),
                 wire,
                 "n_servers={n_servers} μ_cs={mu_cs}"
             );

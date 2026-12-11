@@ -2,7 +2,7 @@
 //! than the encoding's capacity: the clients without a message send the empty
 //! encoding, which takes none of it.
 
-use super::Round;
+use super::{publish, Round};
 use crate::bulletin::InMemoryBulletin;
 use crate::protocol::recipient::Recipient;
 use crate::protocol::server::Server;
@@ -40,7 +40,7 @@ fn messages_and_cover_recover_through_a_round() {
                 .client(&mut rng)
                 .finalize(&mut rng, message)
                 .expect("the message should fit");
-            bulletin.publish_client(output.clone());
+            publish(&bulletin, output.clone());
             round.post(output);
         }
         for (i, key) in round.server_keys.iter().enumerate() {
@@ -48,7 +48,7 @@ fn messages_and_cover_recover_through_a_round() {
             let entry = Server::new(&round.pp, id, key)
                 .run(&SESSION, &bulletin.server_view(id))
                 .expect("every post should be valid");
-            bulletin.publish_server(id, entry);
+            bulletin.publish_entry(id, entry);
         }
 
         let posts = bulletin.recipient_view();

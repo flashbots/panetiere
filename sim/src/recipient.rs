@@ -77,10 +77,11 @@ async fn round(
     let (messages, compute_spans) =
         tokio::task::spawn_blocking(move || -> eyre::Result<(Vec<Vec<u8>>, Vec<Span>)> {
             let timer = Timer::start_cpu("recover");
+            let pp = &worker.params.protocol;
             // one slot per client, filled for the canonical ones
             let mut posts: Vec<Option<RecipientInput<&[u8]>>> = vec![None; worker.setup.clients];
             for (&c, post) in canonical.iter().zip(&client_bytes) {
-                let (ciphertext, commitment) = split_post(post);
+                let (ciphertext, commitment) = split_post(post, pp.commitment_len());
                 let slot = posts
                     .get_mut(c as usize)
                     .ok_or_else(|| eyre!("client {c} is not in the round"))?;
@@ -91,7 +92,7 @@ async fn round(
             }
             let entries: Vec<Option<&[u8]>> =
                 server_bytes.iter().map(|b| Some(b.as_ref())).collect();
-            let output = Recipient::new(&worker.params.protocol)
+            let output = Recipient::new(pp)
                 .run(&sid, &posts, &entries)
                 .map_err(|e| eyre!("the round failed: {e:?}"))?;
             ensure!(

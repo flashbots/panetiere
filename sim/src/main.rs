@@ -45,7 +45,7 @@ async fn main() -> eyre::Result<()> {
 
     let cli = Cli::parse();
     match cli.role {
-        Role::Bulletin(args) => bulletin::run(http::bind(args.listen)?).await,
+        Role::Bulletin(args) => bulletin::run(http::bind(args.listen)?, cli.setup).await,
         Role::Server(args) => server::run(http::bind(args.listen)?, cli.setup, args).await,
         Role::Client(args) => client::run(http::bind(args.listen)?, cli.setup, args).await,
         Role::Recipient(args) => recipient::run(http::bind(args.listen)?, cli.setup, args).await,

@@ -7,14 +7,22 @@ mod recipient_e2e;
 
 use rand::{CryptoRng, Rng};
 
+use crate::bulletin::InMemoryBulletin;
 use crate::cs::{AggregatedOpening, FreshOpening};
 use crate::kahe::poly_mod_t;
 use crate::pke;
-use crate::protocol::client::{seal_opening, Client, ClientOutput, SealedOpenings};
+use crate::protocol::client::{seal_opening, Client, ClientOutput};
 use crate::protocol::recipient::{Decrypted, Recipient, RecipientError, RecipientInput};
 use crate::protocol::server::{unseal, Server, ServerError, ServerInput};
 use crate::protocol::{setup_one_poly, ClientId, ProtocolParams, ServerId, SessionId};
 use crate::{KahePoly, N};
+
+/// Publishes `output` on `bulletin` as its client would, part by part.
+pub(crate) fn publish(bulletin: &InMemoryBulletin, output: ClientOutput) {
+    let client = output.client_id();
+    let (ciphertext, commitment, sealed_openings) = output.into_parts();
+    bulletin.publish_post(client, ciphertext, commitment, sealed_openings);
+}
 
 /// A polynomial with centered coefficients in `[−(t−1)/2, (t−1)/2]`, the
 /// KAHE plaintext space `R_t`.
@@ -36,8 +44,8 @@ pub(crate) struct Round {
     pub(crate) server_keys: Vec<pke::PrivateKey>,
     /// Client `j`'s ciphertext and commitment.
     pub(crate) posts: Vec<RecipientInput<Vec<u8>>>,
-    /// Client `j`'s sealed openings, in server order.
-    pub(crate) sealed: Vec<SealedOpenings>,
+    /// Client `j`'s sealed openings, server `i`'s at index `i`.
+    pub(crate) sealed: Vec<Vec<Vec<u8>>>,
 }
 
 impl Round {
@@ -86,11 +94,10 @@ impl Round {
     }
 
     /// The servers' public keys, as the clients take them.
-    pub(crate) fn servers(&self) -> Vec<(ServerId, pke::PublicKey)> {
+    pub(crate) fn servers(&self) -> Vec<pke::PublicKey> {
         self.server_keys
             .iter()
-            .enumerate()
-            .map(|(i, key)| (ServerId(i as u32), key.public()))
+            .map(pke::PrivateKey::public)
             .collect()
     }
 
@@ -141,11 +148,7 @@ impl Round {
             .iter()
             .zip(&self.sealed)
             .map(|(post, sealed)| {
-                let (id, sealed_opening) = &sealed[server];
-                assert_eq!(
-                    id.0 as usize, server,
-                    "the openings should be in server order"
-                );
+                let sealed_opening = &sealed[server];
                 Some(ServerInput {
                     commitment: &post.commitment,
                     sealed_opening,
@@ -205,7 +208,7 @@ impl Round {
     ) {
         let (client, server) = (ClientId(client), ServerId(server));
         let key = &self.server_keys[server.0 as usize];
-        let sealed = &mut self.sealed[client.0 as usize][server.0 as usize].1;
+        let sealed = &mut self.sealed[client.0 as usize][server.0 as usize];
         let mut opening = unseal(key, &self.sid, client, server, sealed, &self.pp.cs)
             .expect("the opening should unseal");
         change(&mut opening);
