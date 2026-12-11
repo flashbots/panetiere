@@ -153,19 +153,31 @@ def _load_lib():
     here = os.path.dirname(os.path.abspath(__file__))
     for d in (here, tempfile.gettempdir()):
         tag = hashlib.sha256(C_SOURCE.encode()).hexdigest()[:12]
-        so = os.path.join(d, f".iblt_sim_{tag}.so")  # recompiled whenever the C source changes
+        so = os.path.join(
+            d, f".iblt_sim_{tag}.so"
+        )  # recompiled whenever the C source changes
         src = os.path.join(d, f".iblt_sim_{tag}.c")
         try:
             if not os.path.exists(so):
                 with open(src, "w") as f:
                     f.write(C_SOURCE)
-                subprocess.run([cc, "-O3", "-shared", "-fPIC", "-o", so, src], check=True)
+                subprocess.run(
+                    [cc, "-O3", "-shared", "-fPIC", "-o", so, src], check=True
+                )
             lib = ctypes.CDLL(so)
             lib.simulate.restype = ctypes.c_longlong
-            lib.simulate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_longlong,
-                                     ctypes.c_ulonglong, ctypes.c_longlong, ctypes.c_int,
-                                     ctypes.c_longlong, ctypes.POINTER(ctypes.c_longlong),
-                                     ctypes.POINTER(ctypes.c_longlong)]
+            lib.simulate.argtypes = [
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_longlong,
+                ctypes.c_ulonglong,
+                ctypes.c_longlong,
+                ctypes.c_int,
+                ctypes.c_longlong,
+                ctypes.POINTER(ctypes.c_longlong),
+                ctypes.POINTER(ctypes.c_longlong),
+            ]
             _lib = lib
             return _lib
         except (OSError, subprocess.CalledProcessError):
@@ -181,7 +193,9 @@ def _simulate_py(rho, theta, delta, trials, seed, maxfail, s0, maxlarge):
     t = 0
     while t < trials and fails <= maxfail and large <= maxlarge:
         t += 1
-        cell = [[r * delta + rng.randrange(delta) for r in range(theta)] for _ in range(rho)]
+        cell = [
+            [r * delta + rng.randrange(delta) for r in range(theta)] for _ in range(rho)
+        ]
         cnt = [0] * (theta * delta)
         acc = [0] * (theta * delta)
         for i, cs in enumerate(cell):
@@ -218,8 +232,18 @@ def _worker(args):
     lib = _load_lib()
     if lib:
         done, large = ctypes.c_longlong(0), ctypes.c_longlong(0)
-        f = lib.simulate(rho, theta, delta, trials, seed, maxfail, s0, maxlarge,
-                         ctypes.byref(done), ctypes.byref(large))
+        f = lib.simulate(
+            rho,
+            theta,
+            delta,
+            trials,
+            seed,
+            maxfail,
+            s0,
+            maxlarge,
+            ctypes.byref(done),
+            ctypes.byref(large),
+        )
         return f, done.value, large.value
     return _simulate_py(rho, theta, delta, trials, seed, maxfail, s0, maxlarge)
 
@@ -229,10 +253,12 @@ def _exit_with_parent(parent):
     parent is killed (e.g. SIGTERM or SIGKILL), multiprocessing cannot shut the pool
     down, and idle workers would otherwise wait for the next task forever (each holds
     the write end of the task pipe, so it never sees EOF)."""
+
     def watch():
         while os.getppid() == parent:
             time.sleep(1)
         os._exit(1)
+
     threading.Thread(target=watch, daemon=True).start()
 
 
@@ -245,29 +271,56 @@ class Simulator:
         self.calls = 0
         self.pool = None  # created on first use
 
-    def run(self, rho, theta, delta, trials, maxfail=1 << 62, s0=None, maxlarge=1 << 62,
-            round_size=200000):
+    def run(
+        self,
+        rho,
+        theta,
+        delta,
+        trials,
+        maxfail=1 << 62,
+        s0=None,
+        maxlarge=1 << 62,
+        round_size=200000,
+    ):
         """Runs up to `trials` trials and returns (failures, trials run, large
         failures), where large failures leave more than s0 elements stuck
         (default s0 = rho: none).  Stops early once failures > maxfail or large
         failures > maxlarge; since each round runs in parallel, the returned
         counts can then exceed these limits."""
         if self.pool is None and self.workers > 1:
-            self.pool = mp.Pool(self.workers, initializer=_exit_with_parent,
-                                initargs=(os.getpid(),))
+            self.pool = mp.Pool(
+                self.workers, initializer=_exit_with_parent, initargs=(os.getpid(),)
+            )
         s0 = rho if s0 is None else s0
         fails = done = large = 0
         while done < trials and fails <= maxfail and large <= maxlarge:
             n = min(round_size * self.workers, trials - done)
-            per = [n // self.workers + (1 if k < n % self.workers else 0) for k in range(self.workers)]
+            per = [
+                n // self.workers + (1 if k < n % self.workers else 0)
+                for k in range(self.workers)
+            ]
             jobs = []
             for k, m in enumerate(per):
                 if m == 0:
                     continue
                 self.calls += 1
-                jobs.append((rho, theta, delta, m, (self.seed * 1000003 + self.calls) & (2**64 - 1),
-                             maxfail - fails, s0, maxlarge - large))
-            res = self.pool.map(_worker, jobs) if self.pool else [_worker(j) for j in jobs]
+                jobs.append(
+                    (
+                        rho,
+                        theta,
+                        delta,
+                        m,
+                        (self.seed * 1000003 + self.calls) & (2**64 - 1),
+                        maxfail - fails,
+                        s0,
+                        maxlarge - large,
+                    )
+                )
+            res = (
+                self.pool.map(_worker, jobs)
+                if self.pool
+                else [_worker(j) for j in jobs]
+            )
             for f, d, lg in res:
                 fails += f
                 done += d
@@ -284,6 +337,7 @@ class Simulator:
 # Statistics
 # ---------------------------------------------------------------------------
 
+
 def binom_cdf(k, n, q):
     """P[Bin(n, q) <= k] for small k (summed in log space)."""
     if q <= 0:
@@ -293,7 +347,13 @@ def binom_cdf(k, n, q):
     lq, l1q = math.log(q), math.log1p(-q)
     total = 0.0
     for i in range(0, k + 1):
-        lt = math.lgamma(n + 1) - math.lgamma(i + 1) - math.lgamma(n - i + 1) + i * lq + (n - i) * l1q
+        lt = (
+            math.lgamma(n + 1)
+            - math.lgamma(i + 1)
+            - math.lgamma(n - i + 1)
+            + i * lq
+            + (n - i) * l1q
+        )
         total += math.exp(lt)
     return min(total, 1.0)
 
@@ -334,7 +394,7 @@ def nosingleton_count(delta, s):
     tot, fall = 0, 1
     for j in range(0, min(s, delta) + 1):
         if j > 0:
-            fall *= (s - j + 1)
+            fall *= s - j + 1
         tot += (-1) ** j * math.comb(delta, j) * fall * (delta - j) ** (s - j)
     return tot
 
@@ -381,17 +441,27 @@ def nosingleton_probs(delta, rho):
 
     def combine(pa, a, pb, b):
         r = a / (a + b)
-        w = np.exp(np.where(lower, logC + Kc * math.log(r) + SK * math.log1p(-r), -np.inf))
+        w = np.exp(
+            np.where(lower, logC + Kc * math.log(r) + SK * math.log1p(-r), -np.inf)
+        )
         return (w * pb[SK]) @ pa
 
     acc, acc_n = None, 0
     d, k = delta, 0
     while d:
         while len(chain) <= k:
-            chain.append(combine(chain[-1], 1 << (len(chain) - 1), chain[-1], 1 << (len(chain) - 1)))
+            chain.append(
+                combine(
+                    chain[-1], 1 << (len(chain) - 1), chain[-1], 1 << (len(chain) - 1)
+                )
+            )
         if d & 1:
             pw, pw_n = chain[k], 1 << k
-            acc, acc_n = (pw, pw_n) if acc is None else (combine(acc, acc_n, pw, pw_n), acc_n + pw_n)
+            acc, acc_n = (
+                (pw, pw_n)
+                if acc is None
+                else (combine(acc, acc_n, pw, pw_n), acc_n + pw_n)
+            )
         d >>= 1
         k += 1
     _probs_cache[key] = acc
@@ -401,8 +471,12 @@ def nosingleton_probs(delta, rho):
 @functools.lru_cache(maxsize=None)
 def _log2_binomials(rho):
     """log2 C(rho, s) for s = 0..rho (numpy array)."""
-    return np.array([math.lgamma(rho + 1) - math.lgamma(i + 1) - math.lgamma(rho - i + 1)
-                     for i in range(rho + 1)]) / math.log(2)
+    return np.array(
+        [
+            math.lgamma(rho + 1) - math.lgamma(i + 1) - math.lgamma(rho - i + 1)
+            for i in range(rho + 1)
+        ]
+    ) / math.log(2)
 
 
 def union_bound_log2(rho, theta, delta, s_max=None):
@@ -416,12 +490,18 @@ def union_bound_log2(rho, theta, delta, s_max=None):
     s_max = rho if s_max is None else min(s_max, rho)
     if np is None:
         c = nosingleton_counts(delta, rho)
-        num = sum(math.comb(rho, s) * c[s] ** theta * delta ** (theta * (rho - s))
-                  for s in range(2, s_max + 1))
-        return float("-inf") if num == 0 else math.log2(num) - theta * rho * math.log2(delta)
-    p = nosingleton_probs(delta, rho)[2:s_max + 1]
+        num = sum(
+            math.comb(rho, s) * c[s] ** theta * delta ** (theta * (rho - s))
+            for s in range(2, s_max + 1)
+        )
+        return (
+            float("-inf")
+            if num == 0
+            else math.log2(num) - theta * rho * math.log2(delta)
+        )
+    p = nosingleton_probs(delta, rho)[2 : s_max + 1]
     with np.errstate(divide="ignore"):
-        t = _log2_binomials(rho)[2:s_max + 1] + theta * np.log2(p)
+        t = _log2_binomials(rho)[2 : s_max + 1] + theta * np.log2(p)
     t = t[np.isfinite(t)]
     if t.size == 0:
         return float("-inf")
@@ -451,13 +531,16 @@ def smallest_delta(bound_log2, target_log2, start, limit=None):
 
 def provable_delta(rho, theta, target, start):
     """Smallest delta whose union bound is at most target."""
-    return smallest_delta(lambda d: union_bound_log2(rho, theta, d), math.log2(target), start)
+    return smallest_delta(
+        lambda d: union_bound_log2(rho, theta, d), math.log2(target), start
+    )
 
 
 # ---------------------------------------------------------------------------
 # Rigorous lower bounds on the failure probability (used to exclude thetas
 # without simulation; no monotonicity assumptions)
 # ---------------------------------------------------------------------------
+
 
 @functools.lru_cache(maxsize=None)
 def peeling_factor(theta):
@@ -534,6 +617,7 @@ def all_larger_excluded(rho, theta, max_cells, target):
 # Command line and the search over theta (shared by both scripts)
 # ---------------------------------------------------------------------------
 
+
 def parse_range(s):
     """'3-8' -> [3, ..., 8], '3,4,6' -> [3, 4, 6]."""
     if "-" in s:
@@ -545,8 +629,9 @@ def parse_range(s):
 def make_args(rho, target, thetas=None, no_bound=False, quiet=True):
     """Arguments for search_thetas when used as a library (target is the failure
     probability, e.g. 2.0 ** -eps)."""
-    return types.SimpleNamespace(rho=rho, target=target, thetas=thetas, no_bound=no_bound,
-                                 quiet=quiet)
+    return types.SimpleNamespace(
+        rho=rho, target=target, thetas=thetas, no_bound=no_bound, quiet=quiet
+    )
 
 
 def provable_shape(rho, target, thetas=None, quiet=True):
@@ -555,31 +640,59 @@ def provable_shape(rho, target, thetas=None, quiet=True):
     theta (automatic range, see search_thetas).  Uses the floating-point union bound
     if numpy is available; callers that need a rigorous result should confirm it with
     exact arithmetic."""
-    res = search_thetas(make_args(rho, target, thetas, quiet=quiet), None, simulate=False,
-                        report=False)
+    res = search_thetas(
+        make_args(rho, target, thetas, quiet=quiet), None, simulate=False, report=False
+    )
     return res["provable"]
 
 
 def common_arguments(ap):
     """Command-line options of iblt_empirical.py."""
-    ap.add_argument("--rho", type=int, required=True, help="number of elements (capacity)")
-    ap.add_argument("--eps", type=float, default=20,
-                    help="target decoding failure probability 2^-eps (default 20)")
-    ap.add_argument("--alpha", type=float, default=0.05,
-                    help="upper confidence bounds on failure rates are at confidence 1 - alpha "
-                         "(default 0.05, i.e. 95%%)")
-    ap.add_argument("--thetas", default=None,
-                    help="only try these numbers of rows, e.g. 3-8 or 3,4,6 (default: all, the range "
-                         "is determined automatically)")
-    ap.add_argument("--workers", type=int, default=os.cpu_count() or 1,
-                    help="number of parallel simulation processes (default: number of CPUs)")
-    ap.add_argument("--seed", type=int, default=1,
-                    help="random seed; runs with the same seed and number of workers are "
-                         "reproducible (default 1)")
-    ap.add_argument("--no-bound", action="store_true",
-                    help="skip the union bound (no provable column; faster for large rho)")
-    ap.add_argument("--quiet", action="store_true",
-                    help="only print the result table, not every simulated shape")
+    ap.add_argument(
+        "--rho", type=int, required=True, help="number of elements (capacity)"
+    )
+    ap.add_argument(
+        "--eps",
+        type=float,
+        default=20,
+        help="target decoding failure probability 2^-eps (default 20)",
+    )
+    ap.add_argument(
+        "--alpha",
+        type=float,
+        default=0.05,
+        help="upper confidence bounds on failure rates are at confidence 1 - alpha "
+        "(default 0.05, i.e. 95%%)",
+    )
+    ap.add_argument(
+        "--thetas",
+        default=None,
+        help="only try these numbers of rows, e.g. 3-8 or 3,4,6 (default: all, the range "
+        "is determined automatically)",
+    )
+    ap.add_argument(
+        "--workers",
+        type=int,
+        default=os.cpu_count() or 1,
+        help="number of parallel simulation processes (default: number of CPUs)",
+    )
+    ap.add_argument(
+        "--seed",
+        type=int,
+        default=1,
+        help="random seed; runs with the same seed and number of workers are "
+        "reproducible (default 1)",
+    )
+    ap.add_argument(
+        "--no-bound",
+        action="store_true",
+        help="skip the union bound (no provable column; faster for large rho)",
+    )
+    ap.add_argument(
+        "--quiet",
+        action="store_true",
+        help="only print the result table, not every simulated shape",
+    )
 
 
 def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), report=True):
@@ -622,8 +735,12 @@ def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), repor
         # (the approximation is poor for delta >> rho, where this condition never
         # binds anyway; the limit stops the search there)
         d = max(d_pair, d_peel)
-        if nosingle_approx_log2(d) > math.log2(T):  # only then the third condition matters
-            d = smallest_delta(nosingle_approx_log2, math.log2(T), d, limit=max(4 * d, 4 * rho))
+        if nosingle_approx_log2(d) > math.log2(
+            T
+        ):  # only then the third condition matters
+            d = smallest_delta(
+                nosingle_approx_log2, math.log2(T), d, limit=max(4 * d, 4 * rho)
+            )
         return theta * d
 
     if args.thetas:
@@ -633,20 +750,35 @@ def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), repor
         start = min(range(2, 65), key=lambda th: (estimate(th), th))
         order = None
     if not args.quiet:
-        print("order: " + (", ".join(map(str, order)) if order else
-                           f"from theta = {start} outwards (fewest estimated cells) until the "
-                           f"remaining thetas are excluded"), flush=True)
+        print(
+            "order: "
+            + (
+                ", ".join(map(str, order))
+                if order
+                else f"from theta = {start} outwards (fewest estimated cells) until the "
+                f"remaining thetas are excluded"
+            ),
+            flush=True,
+        )
 
-    best_cells = None   # smallest solved shape so far
-    best_prov = None    # smallest provable shape so far
+    best_cells = None  # smallest solved shape so far
+    best_prov = None  # smallest provable shape so far
 
     def stop_limit():
         # thetas are visited until no shape with fewer cells than both results
         # is possible for the remaining ones
-        if (simulate and best_cells is None) or (not args.no_bound and best_prov is None):
+        if (simulate and best_cells is None) or (
+            not args.no_bound and best_prov is None
+        ):
             return None
-        vals = [c for c in (best_cells if simulate else None,
-                            None if args.no_bound else best_prov) if c is not None]
+        vals = [
+            c
+            for c in (
+                best_cells if simulate else None,
+                None if args.no_bound else best_prov,
+            )
+            if c is not None
+        ]
         return max(vals) if vals else None
 
     def candidates():
@@ -657,7 +789,11 @@ def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), repor
         down, upw = start - 1, start + 1
         while True:
             lim = stop_limit()
-            go_up = upw <= 64 if lim is None else not all_larger_excluded(rho, upw - 1, lim - 1, T)
+            go_up = (
+                upw <= 64
+                if lim is None
+                else not all_larger_excluded(rho, upw - 1, lim - 1, T)
+            )
             if not go_up and down < 2:
                 return
             if go_up:
@@ -674,7 +810,9 @@ def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), repor
             # skip the provable search if a rigorous lower bound already shows that
             # it cannot beat the best provable shape (union bound >= Pr[fail])
             if best_prov is None or not excluded(rho, theta, best_prov - 1, T):
-                pdelta = provable_delta(rho, theta, T, math.ceil(peeling_factor(theta) * rho / theta))
+                pdelta = provable_delta(
+                    rho, theta, T, math.ceil(peeling_factor(theta) * rho / theta)
+                )
                 if best_prov is None or theta * pdelta < best_prov:
                     best_prov = theta * pdelta
         if simulate:
@@ -682,19 +820,30 @@ def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), repor
                 reason = excluded(rho, theta, best_cells - 1, T)
             if reason:
                 if not args.quiet:
-                    print(f"  theta = {theta}: excluded without simulation ({reason})", flush=True)
+                    print(
+                        f"  theta = {theta}: excluded without simulation ({reason})",
+                        flush=True,
+                    )
             else:
                 if not args.quiet:
                     print(f"  theta = {theta}", flush=True)
                 # only shapes strictly smaller than the best one so far
-                res = solve(theta, pdelta, None if best_cells is None else best_cells - 1)
+                res = solve(
+                    theta, pdelta, None if best_cells is None else best_cells - 1
+                )
                 if res is None and not args.quiet:
-                    print(f"    theta={theta:2d}: no shape with fewer than {best_cells} cells found"
-                          if best_cells is not None else f"    theta={theta:2d}: no shape found",
-                          flush=True)
+                    print(
+                        f"    theta={theta:2d}: no shape with fewer than {best_cells} cells found"
+                        if best_cells is not None
+                        else f"    theta={theta:2d}: no shape found",
+                        flush=True,
+                    )
         elif not args.quiet:
-            print(f"  theta = {theta}: provable delta "
-                  f"{pdelta if pdelta is not None else 'excluded (lower bound)'}", flush=True)
+            print(
+                f"  theta = {theta}: provable delta "
+                f"{pdelta if pdelta is not None else 'excluded (lower bound)'}",
+                flush=True,
+            )
         delta = cols = None
         if res is not None:
             delta, cols = res
@@ -706,25 +855,41 @@ def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), repor
         prov = [r for r in rows if r[3] is not None]
         b = min(sol, key=lambda r: (r[0] * r[1], r[0])) if sol else None
         bp = min(prov, key=lambda r: (r[0] * r[3], r[0])) if prov else None
-        return {"rows": rows, "best": (b[0], b[1], b[2]) if b else None,
-                "provable": (bp[0], bp[3]) if bp else None}
+        return {
+            "rows": rows,
+            "best": (b[0], b[1], b[2]) if b else None,
+            "provable": (bp[0], bp[3]) if bp else None,
+        }
 
-    full_head = ["theta", "delta", "cells", "cells/rho"] + list(head) + ["delta", "cells", "cells/rho"]
+    full_head = (
+        ["theta", "delta", "cells", "cells/rho"]
+        + list(head)
+        + ["delta", "cells", "cells/rho"]
+    )
     split = 4 + len(head)
     table = []
     for theta, delta, cols, pdelta, reason in rows:
         if delta is None:
-            e = ["-" if not simulate else "excluded" if reason else "pruned"] + [""] * (split - 2)
+            e = ["-" if not simulate else "excluded" if reason else "pruned"] + [""] * (
+                split - 2
+            )
         else:
-            e = [str(delta), str(theta * delta), f"{theta * delta / rho:.2f}"] + list(cols)
-        pr = (["-" if args.no_bound else "excluded", "", ""]) if pdelta is None else \
-            [str(pdelta), str(theta * pdelta), f"{theta * pdelta / rho:.2f}"]
+            e = [str(delta), str(theta * delta), f"{theta * delta / rho:.2f}"] + list(
+                cols
+            )
+        pr = (
+            (["-" if args.no_bound else "excluded", "", ""])
+            if pdelta is None
+            else [str(pdelta), str(theta * pdelta), f"{theta * pdelta / rho:.2f}"]
+        )
         table.append([str(theta)] + e + pr)
     w = [max(len(r[i]) for r in [full_head] + table) for i in range(len(full_head))]
 
     def fmt(r):
-        left = "  ".join(x.ljust(w[i]) if x in ("pruned", "excluded") else x.rjust(w[i])
-                         for i, x in enumerate(r[:split]))
+        left = "  ".join(
+            x.ljust(w[i]) if x in ("pruned", "excluded") else x.rjust(w[i])
+            for i, x in enumerate(r[:split])
+        )
         right = "  ".join(x.rjust(w[i]) for i, x in enumerate(r[split:], split))
         return left + " | " + right
 
@@ -736,19 +901,27 @@ def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), repor
     sol = [r for r in rows if r[1] is not None]
     if sol:
         b = min(sol, key=lambda r: r[0] * r[1])
-        print(f"\nsmallest {title.split()[0].lower()}: theta={b[0]}, delta={b[1]} ({b[0] * b[1]} cells, "
-              f"{b[0] * b[1] / rho:.2f} rho)")
+        print(
+            f"\nsmallest {title.split()[0].lower()}: theta={b[0]}, delta={b[1]} ({b[0] * b[1]} cells, "
+            f"{b[0] * b[1] / rho:.2f} rho)"
+        )
     prov = [r for r in rows if r[3] is not None]
     if prov:
         b = min(prov, key=lambda r: r[0] * r[3])
-        print(f"{'' if sol else chr(10)}smallest provable:  theta={b[0]}, delta={b[3]} "
-              f"({b[0] * b[3]} cells, {b[0] * b[3] / rho:.2f} rho)")
+        print(
+            f"{'' if sol else chr(10)}smallest provable:  theta={b[0]}, delta={b[3]} "
+            f"({b[0] * b[3]} cells, {b[0] * b[3] / rho:.2f} rho)"
+        )
     if rows:
-        print("\npruned: no shape below the size limit was found; excluded: ruled out by a rigorous "
-              "lower bound on the failure probability (no simulation / no union bound search)")
+        print(
+            "\npruned: no shape below the size limit was found; excluded: ruled out by a rigorous "
+            "lower bound on the failure probability (no simulation / no union bound search)"
+        )
         for line in notes:
             print(line)
         if not args.thetas and stop_limit() is not None:
-            print(f"all theta > {max(r[0] for r in rows)} are excluded by the no-singleton bound "
-                  f"(for both columns); all theta >= 2 below were considered")
+            print(
+                f"all theta > {max(r[0] for r in rows)} are excluded by the no-singleton bound "
+                f"(for both columns); all theta >= 2 below were considered"
+            )
     return rows
