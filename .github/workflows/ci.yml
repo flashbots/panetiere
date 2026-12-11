@@ -110,6 +110,18 @@ jobs:
           sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
       - run: python3 scripts/ct_check.py
 
+  python-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: pip install ruff==0.17.6
+      - run: ruff format --check
+      - run: ruff check
+
   params:
     runs-on: ubuntu-latest
     timeout-minutes: 20

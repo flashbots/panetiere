@@ -84,8 +84,8 @@ import argparse
 import contextlib
 import dataclasses
 import datetime
-import json
 import functools
+import json
 import math
 import operator
 import os
@@ -93,28 +93,27 @@ import secrets
 import sys
 import time
 from dataclasses import dataclass
-from typing import Optional
 
 # The estimator (if present) must be imported before mpmath: it loads Sage, and mpmath
 # picks its integer backend at import time.  Imported the other way round, mpmath uses
 # gmpy2 directly and Sage cannot convert the resulting gmpy2.mpz values.
 try:  # only needed for --confirm-with-estimator
-    from estimator import LWE, SIS, ND
+    from estimator import LWE, ND, SIS
 
     HAVE_ESTIMATOR = True
-except Exception:  # ImportError, or the estimator failing to import without Sage
+except Exception:  # noqa: BLE001 (ImportError, or failing to import without Sage)
     HAVE_ESTIMATOR = False
 
 import mpmath
 from mpmath import iv
-from sympy import isprime as is_prime, nextprime as next_prime
+from sympy import isprime as is_prime
+from sympy import nextprime as next_prime
 from tabulate import tabulate
 
 # The IBLT shape search (and the simulation for --empirical) lives in the iblt_*.py
 # scripts next to this file.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import iblt_common  # noqa: E402
-
+import iblt_common
 
 iv.dps = 60
 LN2 = math.log(2)
@@ -257,7 +256,7 @@ class Setting:
     # capacity C <= rho of the MSE (sec:cover); None: C = rho.  With cover traffic, the
     # aggregation bounds stay with respect to all rho clients, the encoding only has to
     # hold the elements of at most C senders.
-    capacity: Optional[int] = None
+    capacity: int | None = None
 
     @property
     def cap(self):
@@ -430,7 +429,7 @@ def fmt_bytes(bits):
     for unit, scale in [("GB", 1e9), ("MB", 1e6), ("KB", 1e3)]:
         if b >= scale:
             return "%.2f %s" % (b / scale, unit)
-    return "%d B" % int(math.ceil(b))
+    return "%d B" % math.ceil(b)
 
 
 # ---------------------------------------------------------------------------
@@ -474,7 +473,7 @@ def _estimator_failure_reason(estimate, params):
         with contextlib.redirect_stdout(open(os.devnull, "w")):
             estimate(params, catch_exceptions=False)
         return "unknown"
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 (any failure is the reason to report)
         return "%s: %s" % (type(e).__name__, e)
 
 
@@ -593,9 +592,7 @@ def _gsa_top(q, h, w, b):
     dimension w: (log of the first Gram-Schmidt norm, length of the region above 1)."""
     s = 2 * math.log(_delta_bkz(b))
     glv = float(h) * math.log(float(q))
-    k = int(
-        math.floor((-1 + math.sqrt(1 + 8 * glv / s)) / 2)
-    )  # max k: s k(k+1)/2 <= glv
+    k = math.floor((-1 + math.sqrt(1 + 8 * glv / s)) / 2)  # max k: s k(k+1)/2 <= glv
     k = max(1, min(k, w))
     return k * s + (glv - s * k * (k + 1) / 2) / k, k
 
@@ -825,8 +822,8 @@ _SUBSET_SUM_TAIL = 40  # truncate the series 40 sigma beyond the peak of their t
 def _kgf_pos_float(sigma, tau):
     """K_sigma(tau) in floating point (log-sum-exp; for the search only)."""
     c = 1.0 / (2.0 * sigma * sigma)
-    xmax = int(math.ceil(tau * sigma * sigma + _SUBSET_SUM_TAIL * sigma))
-    xmin = int(math.ceil(_SUBSET_SUM_TAIL * sigma))
+    xmax = math.ceil(tau * sigma * sigma + _SUBSET_SUM_TAIL * sigma)
+    xmin = math.ceil(_SUBSET_SUM_TAIL * sigma)
     num = [tau * max(x, 0) - c * x * x for x in range(-xmin, xmax + 1)]
     den = [-c * x * x for x in range(-xmin, xmin + 1)]
 
@@ -883,8 +880,8 @@ def kgf_pos_iv(sigma_100, tau):
     c = ivi(1) / (ivi(2) * sigma * sigma)
     T = iv.mpf(tau)
     s = sigma_100 / 100.0
-    X = int(math.ceil(_SUBSET_SUM_TAIL * s))
-    Xp = int(math.ceil(tau * s * s + _SUBSET_SUM_TAIL * s))
+    X = math.ceil(_SUBSET_SUM_TAIL * s)
+    Xp = math.ceil(tau * s * s + _SUBSET_SUM_TAIL * s)
 
     def g(x):
         return iv.exp(-c * ivi(x * x))
@@ -896,7 +893,7 @@ def kgf_pos_iv(sigma_100, tau):
     tail_g = _iv_series_tail(g(X + 1), iv.exp(-c * ivi(2 * X + 3)))
     tail_h = _iv_series_tail(h(Xp + 1), iv.exp(T - c * ivi(2 * Xp + 3)))
     den = ivi(1) + ivi(2) * (half + tail_g)
-    num = (half + tail_g) + sum((h(x) for x in range(0, Xp + 1)), ivi(0)) + tail_h
+    num = (half + tail_g) + sum((h(x) for x in range(Xp + 1)), ivi(0)) + tail_h
     return iv.log(num / den)
 
 
@@ -970,8 +967,8 @@ def nosingleton_counts(delta, N):
     if key not in _nosingleton_cache:
         c = []
         for s in range(N + 1):
-            tot, fall = int(0), int(1)  # Python ints; fall = s!/(s-j)!
-            for j in range(0, min(s, delta) + 1):
+            tot, fall = 0, 1  # fall = s!/(s-j)!
+            for j in range(min(s, delta) + 1):
                 if j > 0:
                     fall *= s - j + 1
                 tot += (-1) ** j * math.comb(delta, j) * fall * (delta - j) ** (s - j)
@@ -1068,13 +1065,13 @@ def find_empirical_iblt_shape(s, prov, target_log2, verbose=False):
         verbose=verbose,
     )
     pcells = prov[0] * prov[1]
-    info = dict(
-        mode="simulate",
-        provable_shape=list(prov),
-        target_log2=target_log2,
-        used=False,
-        result=emp,
-    )
+    info = {
+        "mode": "simulate",
+        "provable_shape": list(prov),
+        "target_log2": target_log2,
+        "used": False,
+        "result": emp,
+    }
     if emp is None:
         progress("  no empirical IBLT shape found; using the provable shape")
         return prov, info
@@ -1311,11 +1308,11 @@ def leaf_beta(kappa, mu, q, n, rho, secpar_hide):
     )
     if log2C > -900:
         C = 2.0**log2C
-        beta = int(math.ceil((1 - C + math.sqrt(1 - C)) / (2 * C)))
+        beta = math.ceil((1 - C + math.sqrt(1 - C)) / (2 * C))
     else:
         # C underflows as a float (huge q); then (4b+1)/(2b+1)^2 ~ 1/b gives b ~ 2^-log2C
         e = -log2C
-        beta = int(math.ceil(2.0 ** (e - math.floor(e) + 52))) << (math.floor(e) - 52)
+        beta = math.ceil(2.0 ** (e - math.floor(e) + 52)) << (math.floor(e) - 52)
     beta = max(beta, 1)
     while leaf_hiding_log2(beta, kappa, mu, q, n, rho) > -secpar_hide:
         beta += max(1, beta >> 20)
@@ -1354,7 +1351,7 @@ def find_leaf_params(s, min_p, verbose, mu=1):
         # large rho, 2 rho beta is then close to q/2.  Since beta grows only like q^(2/kappa),
         # a larger q helps, so search upwards (geometrically, then by bisection) for the
         # smallest q that also satisfies [LEAF]'s binding condition.
-        def leaf_ok(q):
+        def leaf_ok(q, kappa=kappa):
             beta = leaf_beta(kappa, mu, q, s.n, s.rho, s.secpar_hide)
             return leaf_q_ok(q, beta, s.rho) and rsisIsHard(
                 2 * beta * s.rho, q, s.n, kappa, s.secpar
@@ -1469,7 +1466,7 @@ def avc_sis_hard(s, c):
     )
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def ntt_prime_of_bits(n, bits):
     """Smallest NTT-friendly prime above 2^(bits-1) (cached: the Chipmunk search asks for the
     same bit lengths for every eta, and primes of thousands of bits are slow to find)."""
@@ -1490,13 +1487,13 @@ def find_hvc_params(s, xi, p, verbose):
     etas = sorted(
         set(
             list(range(1, 65))
-            + [int(round(2.0 ** (k / 8.0))) for k in range(6 * 8 + 1, 23 * 8 + 1)]
+            + [round(2.0 ** (k / 8.0)) for k in range(6 * 8 + 1, 23 * 8 + 1)]
         )
     )
     for eta in etas:
         beta_agg = eta * s.rho
         # smallest q worth trying: the trivial attack needs n*log2(q/(4 beta_agg+1)) >= secpar
-        lo_bits = int(math.floor(log2(4 * beta_agg + 1) + float(s.secpar) / s.n)) + 1
+        lo_bits = math.floor(log2(4 * beta_agg + 1) + float(s.secpar) / s.n) + 1
         if lo_bits > s.max_q_bits:
             break
         # largest q worth trying: openings must still beat the best size so far
@@ -1505,7 +1502,7 @@ def find_hvc_params(s, xi, p, verbose):
         hi_bits = s.max_q_bits
         if best_size is not None:
 
-            def beats_best(bits):
+            def beats_best(bits, eta=eta, best_size=best_size):
                 return (
                     chipmunk_objective(
                         s, chipmunk_candidate(s, 2 ** (bits - 1) + 1, eta, xi, p)
@@ -1531,7 +1528,7 @@ def find_hvc_params(s, xi, p, verbose):
         # search: indices 0, 1, 3, 7, ...) and then bisect the last gap.
         bit_lengths = list(range(lo_bits, hi_bits + 1))
 
-        def candidate(i):
+        def candidate(i, bit_lengths=bit_lengths, eta=eta):
             q = ntt_prime_of_bits(s.n, bit_lengths[i])
             if log2(q) >= s.max_q_bits:
                 return None
@@ -2309,7 +2306,7 @@ def read_params_json(path, args):
     md = kv.pop("mse")
     # sigma is searched in steps of 0.01 and checked exactly as sigma_100 / 100
     sig = kv.pop("sigma")
-    kv["sigma_100"] = int(round(sig * 100))
+    kv["sigma_100"] = round(sig * 100)
     if kv["sigma_100"] / float(100) != sig:
         raise ParamFileError("kahe.sigma = %r is not a multiple of 0.01" % (sig,))
     mse = MseParams(**md) if mse_kind == "IBLT" else NgMseParams(**md)
@@ -2376,19 +2373,19 @@ def simulate_iblt_shape(s, kahe):
         )
     finally:
         sim.close()
-    return dict(
-        mode="simulate",
-        provable_shape=None,
-        target_log2=target_log2,
-        used=True,
-        result=dict(
-            failures=f,
-            trials=n,
-            alpha=s.sim_alpha,
-            upper_log2=log2(ub) if ub > 0 else float("-inf"),
-            passed=ok,
-        ),
-    )
+    return {
+        "mode": "simulate",
+        "provable_shape": None,
+        "target_log2": target_log2,
+        "used": True,
+        "result": {
+            "failures": f,
+            "trials": n,
+            "alpha": s.sim_alpha,
+            "upper_log2": log2(ub) if ub > 0 else float("-inf"),
+            "passed": ok,
+        },
+    }
 
 
 def check_only(args):
