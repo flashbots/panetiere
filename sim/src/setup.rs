@@ -12,8 +12,10 @@ pub(crate) struct Setup {
     /// Seed for the shared public parameters.
     #[arg(long, env = "SIM_SEED", default_value_t = 0)]
     pub(crate) seed: u64,
+    /// Number of servers.
     #[arg(long, env = "SIM_SERVERS", default_value_t = 4)]
     pub(crate) servers: usize,
+    /// Number of clients, counting those that send only cover.
     #[arg(long, env = "SIM_CLIENTS", default_value_t = 8)]
     pub(crate) clients: usize,
     /// Clients `0..messages` send a real message, the rest send cover traffic.
@@ -22,6 +24,7 @@ pub(crate) struct Setup {
     /// Length of every message. Each one is padded to this length with zeros.
     #[arg(long, env = "SIM_MESSAGE_BYTES", default_value_t = 32)]
     pub(crate) message_bytes: usize,
+    /// How messages are packed into the sum.
     #[arg(long, env = "SIM_ENCODING", value_enum, default_value_t = Encoding::Iblt)]
     pub(crate) encoding: Encoding,
 }
