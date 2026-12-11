@@ -245,11 +245,7 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     let server_keys: Vec<pke::PrivateKey> = (0..c.gamma)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();
-    let servers: Vec<(ServerId, pke::PublicKey)> = server_keys
-        .iter()
-        .enumerate()
-        .map(|(i, k)| (ServerId::new(i as u32), k.public()))
-        .collect();
+    let servers: Vec<pke::PublicKey> = server_keys.iter().map(pke::PrivateKey::public).collect();
     let sid = SessionId::new(rng.gen());
     let messages: Vec<Vec<u8>> = (0..c.capacity)
         .map(|_| (0..pp.max_message_bytes()).map(|_| rng.gen()).collect())
@@ -274,19 +270,19 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
         .collect();
     let comm_b = wire[0].commitment().len();
     let post_b = wire[0].ciphertext().len() + comm_b;
-    let opening_b = wire[0].sealed_openings()[0].1.len();
+    let opening_b = wire[0].sealed_openings()[0].len();
 
     // The public parts of the posts (ciphertext and commitment) in client
     // order, and each server's sealed openings, routed by the server they are
-    // for.
+    // for: server i's at index i.
     let mut posts: Vec<(Vec<u8>, Vec<u8>)> = Vec::with_capacity(c.rho);
     let mut sealed_for: Vec<Vec<Vec<u8>>> =
         (0..c.gamma).map(|_| Vec::with_capacity(c.rho)).collect();
     for w in wire {
         let (ciphertext, commitment, sealed) = w.into_parts();
         posts.push((ciphertext, commitment));
-        for (server, sealed) in sealed {
-            sealed_for[server.get() as usize].push(sealed);
+        for (server, sealed) in sealed.into_iter().enumerate() {
+            sealed_for[server].push(sealed);
         }
     }
 

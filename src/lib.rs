@@ -17,6 +17,7 @@ mod iblt_shape;
 pub(crate) mod kahe;
 pub(crate) mod mse;
 pub(crate) mod ng;
+mod packing;
 pub mod pke;
 pub mod protocol;
 #[cfg(test)]

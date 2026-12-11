@@ -6,9 +6,7 @@ use panetiere::pke;
 use panetiere::protocol::client::Client;
 use panetiere::protocol::recipient::{Recipient, RecipientInput};
 use panetiere::protocol::server::{Server, ServerInput};
-use panetiere::protocol::{
-    round_wire_sizes, ClientId, Encoding, ProtocolParams, ServerId, SessionId,
-};
+use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 
@@ -29,23 +27,20 @@ fn round_over_the_wire() {
         messages.len(),
         FRAME_BYTES,
     );
-    let sizes = round_wire_sizes(pp.n_servers(), pp.message_polys(), n_clients as u32);
     let session = SessionId::new([0x5A; 32]);
 
     // servers publish their keys as bytes and keep the private half as bytes.
     let server_keys: Vec<Vec<u8>> = (0..N_SERVERS)
         .map(|_| pke::PrivateKey::generate(&mut rng).to_bytes())
         .collect();
-    let servers: Vec<(ServerId, pke::PublicKey)> = server_keys
+    let servers: Vec<pke::PublicKey> = server_keys
         .iter()
-        .enumerate()
-        .map(|(i, k)| {
+        .map(|k| {
             let public = pke::PrivateKey::try_from_bytes(k)
                 .expect("private key round-trips")
                 .public()
                 .to_bytes();
-            let public = pke::PublicKey::try_from_bytes(&public).expect("public key round-trips");
-            (ServerId::new(i as u32), public)
+            pke::PublicKey::try_from_bytes(&public).expect("public key round-trips")
         })
         .collect();
 
@@ -58,18 +53,20 @@ fn round_over_the_wire() {
             .finalize(&mut rng, messages.get(i).copied())
             .expect("message fits")
             .into_parts();
-        assert_eq!(ciphertext.len(), sizes.client_ciphertext());
-        assert_eq!(commitment.len(), sizes.client_commitment());
+        assert_eq!(ciphertext.len(), pp.ciphertext_len());
+        assert_eq!(commitment.len(), pp.commitment_len());
         posts.push((ciphertext, commitment));
-        for (sid, envelope) in sealed {
-            envelopes[sid.get() as usize].push(envelope);
+        for (idx, envelope) in sealed.into_iter().enumerate() {
+            assert_eq!(envelope.len(), pp.sealed_opening_len());
+            envelopes[idx].push(envelope);
         }
     }
 
     // every post is complete, so every server takes every client's
     // commitment and the opening sealed for it
     let mut entries = Vec::new();
-    for (idx, (sid, _)) in servers.iter().enumerate() {
+    for idx in 0..N_SERVERS {
+        let server = ServerId::new(idx as u32);
         let key = pke::PrivateKey::try_from_bytes(&server_keys[idx]).expect("key parses");
         let inputs: Vec<_> = posts
             .iter()
@@ -81,10 +78,10 @@ fn round_over_the_wire() {
                 })
             })
             .collect();
-        let entry = Server::new(&pp, *sid, &key)
+        let entry = Server::new(&pp, server, &key)
             .run(&session, &inputs)
             .expect("every post should be valid");
-        assert_eq!(entry.len(), sizes.server_entry());
+        assert_eq!(entry.len(), pp.entry_len(n_clients));
         entries.push(Some(entry));
     }
 

@@ -151,7 +151,7 @@ impl<'a> Server<'a> {
     ) -> Result<(FreshOpening, Commitment), PostFault> {
         // the commitment first: parsing it costs less than unsealing
         let commitment = Commitment::from_bytes(post.commitment.as_ref())
-            .ok_or(PostFault::MalformedCommitment)?;
+            .map_err(|_| PostFault::MalformedCommitment)?;
         let opening = unseal(
             self.key,
             sid,
@@ -527,11 +527,7 @@ mod tests {
         let keys: Vec<pke::PrivateKey> = (0..SERVERS)
             .map(|_| pke::PrivateKey::generate(rng))
             .collect();
-        let servers: Vec<(ServerId, pke::PublicKey)> = keys
-            .iter()
-            .enumerate()
-            .map(|(i, key)| (ServerId(i as u32), key.public()))
-            .collect();
+        let servers: Vec<pke::PublicKey> = keys.iter().map(pke::PrivateKey::public).collect();
         let outputs = (0..clients)
             .map(|j| {
                 Client::new(rng, &pp, &SID, ClientId(j), &servers)
@@ -551,7 +547,7 @@ mod tests {
             .map(|output| {
                 Some(ServerInput {
                     commitment: output.commitment(),
-                    sealed_opening: &output.sealed_openings()[POSITION as usize].1,
+                    sealed_opening: &output.sealed_openings()[POSITION as usize],
                 })
             })
             .collect()
@@ -633,7 +629,7 @@ mod tests {
 
         let mut other_server = honest.clone();
         other_server[2] = Some(ServerInput {
-            sealed_opening: &outputs[2].sealed_openings()[0].1,
+            sealed_opening: &outputs[2].sealed_openings()[0],
             ..honest[2].unwrap()
         });
         assert_eq!(
