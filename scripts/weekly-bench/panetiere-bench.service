@@ -1,0 +1,8 @@
+[Unit]
+Description=Panetière weekly benchmark
+After=incus.service
+Requires=incus.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/panetiere-bench/run.sh

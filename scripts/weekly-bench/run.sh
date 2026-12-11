@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# Runs the weekly benchmark in the container that create-container.sh made,
+# and copies the results to the host. Run it as root on the benchmark host;
+# the systemd timer in this directory runs it once a week. See TESTING.md.
+#
+# While it runs, it sets the CPU frequency governor of the container's CPUs to
+# `performance` and keeps the host's own processes off the container's NUMA
+# node, and it puts both back when it ends.
+set -euo pipefail
+
+here=$(dirname "$(readlink --canonicalize "$0")")
+source "$here/cpus.sh"
+
+name=${BENCH_CONTAINER:-panetiere-bench}
+node=${BENCH_NODE:-1}
+threads=${BENCH_THREADS:-8}
+ref=${BENCH_REF:-origin/main}
+results=${BENCH_RESULTS:-/var/lib/panetiere-bench}
+# yes: move system.slice and user.slice off the node during the run.
+reserve=${BENCH_RESERVE:-yes}
+# off: turn off turbo during the run, for steadier numbers.
+turbo=${BENCH_TURBO:-keep}
+# Compiler flags for the benchmark builds; empty, as in CI.
+rustflags=${BENCH_RUSTFLAGS:-}
+
+container_cpus=$(incus config get "$name" limits.cpu)
+bench_cpus=$(tr , '\n' <<<"$container_cpus" | head --lines="$threads" | paste --serial --delimiters=,)
+if (( $(tr , '\n' <<<"$bench_cpus" | wc --lines) < threads )); then
+    echo "Container $name has fewer than $threads CPUs: $container_cpus" >&2
+    exit 1
+fi
+
+out="$results/$(date --utc +%Y-%m-%dT%H%MZ)"
+mkdir --parents "$out"
+exec > >(tee "$out/run.log") 2>&1
+
+# Put the host back as it was, whatever happens.
+declare -A old_governor=()
+old_no_turbo=
+restore() {
+    local policy
+    for policy in "${!old_governor[@]}"; do
+        echo "${old_governor[$policy]}" >"$policy/scaling_governor" || true
+    done
+    if [[ -n $old_no_turbo ]]; then
+        echo "$old_no_turbo" >/sys/devices/system/cpu/intel_pstate/no_turbo || true
+    fi
+    if [[ $reserve == yes ]]; then
+        systemctl set-property --runtime system.slice AllowedCPUs= || true
+        systemctl set-property --runtime user.slice AllowedCPUs= || true
+    fi
+}
+trap restore EXIT
+
+if [[ $reserve == yes ]]; then
+    others=$(other_nodes_cpus "$node")
+    systemctl set-property --runtime system.slice AllowedCPUs="$others"
+    systemctl set-property --runtime user.slice AllowedCPUs="$others"
+fi
+for cpu in $(tr , ' ' <<<"$container_cpus"); do
+    [[ -e /sys/devices/system/cpu/cpu$cpu/cpufreq/scaling_governor ]] || continue
+    policy=$(readlink --canonicalize "/sys/devices/system/cpu/cpu$cpu/cpufreq")
+    if [[ -z ${old_governor[$policy]+set} ]]; then
+        old_governor[$policy]=$(<"$policy/scaling_governor")
+        echo performance >"$policy/scaling_governor"
+    fi
+done
+if [[ $turbo == off && -w /sys/devices/system/cpu/intel_pstate/no_turbo ]]; then
+    old_no_turbo=$(</sys/devices/system/cpu/intel_pstate/no_turbo)
+    echo 1 >/sys/devices/system/cpu/intel_pstate/no_turbo
+fi
+
+{
+    echo "date: $(date --utc --iso-8601=seconds)"
+    echo "host: $(hostname)"
+    echo "kernel: $(uname --kernel-release)"
+    echo "microcode: $(grep --max-count=1 microcode /proc/cpuinfo | cut --delimiter=: --fields=2)"
+    echo "container: $name, CPUs $container_cpus"
+    echo "benchmark CPUs: $bench_cpus, memory node $node, threads $threads"
+    echo "governor: $(cat /sys/devices/system/cpu/cpu"${bench_cpus%%,*}"/cpufreq/scaling_governor 2>/dev/null || echo none)"
+    echo "no_turbo: $(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || echo none)"
+    echo "host slices reserved: $reserve"
+    echo "RUSTFLAGS: $rustflags"
+    echo "load: $(cat /proc/loadavg)"
+    if command -v virsh >/dev/null; then
+        echo "running VMs: $(virsh --connect qemu:///system list --name | awk NF | wc --lines)"
+    fi
+} | tee "$out/host.txt"
+
+pinned="numactl --physcpubind=$bench_cpus --membind=$node env RAYON_NUM_THREADS=$threads"
+# PAPER_* variables set on the host pass through, for a shorter run.
+paper_env=$(env | grep '^PAPER_' | grep --invert-match '^PAPER_CSV=' | sed "s/^/'/; s/\$/'/" | paste --serial --delimiters=' ' || true)
+
+incus exec "$name" -- su --login bench --command "
+    set -euo pipefail
+    export RUSTFLAGS='$rustflags' CARGO_TERM_COLOR=never
+    cd panetiere
+    git fetch --quiet origin
+    git checkout --quiet --detach '$ref'
+    git log --oneline --max-count=1
+    rustup toolchain install --no-self-update
+    cargo build --release --locked --package paper_bench
+    cargo bench --locked --no-run
+    rm --force paper_bench.csv
+    $pinned $paper_env PAPER_CSV=paper_bench.csv target/release/paper_bench
+    $pinned cargo bench --locked --package panetiere --bench ring_kernels
+"
+
+incus file pull "$name/home/bench/panetiere/paper_bench.csv" "$out/"
+incus exec "$name" -- tar --create --gzip --directory=/home/bench/panetiere/target criterion >"$out/criterion.tar.gz"
+echo "Results in $out"
