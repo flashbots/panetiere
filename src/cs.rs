@@ -98,7 +98,7 @@ pub(crate) struct Bounds {
 
 /// `g ∈ R_{q_hvc}^{ξ·HVC_WIDTH}`: the Ajtai hash labelling one vector-commitment
 /// leaf, over `ξ = 1 + μ_cs` elements of `HVC_WIDTH` digits each.
-pub struct LeafHash {
+pub(crate) struct LeafHash {
     dot: StreamingHvcDot,
 }
 
@@ -118,7 +118,7 @@ impl LeafHash {
 }
 
 /// BDLOP matrix-form public parameters. `a`/`B` live on the CS ring.
-pub struct CsParams {
+pub(crate) struct CsParams {
     pub a_ntt: Vec<CsNTTPoly>,
     pub b_matrix_ntt: Vec<Vec<CsNTTPoly>>,
     pub mu_cs: usize,
@@ -143,7 +143,7 @@ pub struct CsParams {
 
 impl CsParams {
     /// Leaf vector width: `c¹` plus the `μ_cs` components of `c²`.
-    pub fn xi(&self) -> usize {
+    pub(crate) fn xi(&self) -> usize {
         1 + self.mu_cs
     }
 
@@ -318,7 +318,7 @@ impl AggregatedOpening {
     }
 }
 
-pub struct HidingMerkleCommitment;
+pub(crate) struct HidingMerkleCommitment;
 
 /// The first leaf element `c¹ = a^T r`, on the CS ring.
 fn leaf_c1(a_ntt: &[CsNTTPoly], r: &[CsPoly]) -> CsPoly {
@@ -452,7 +452,7 @@ impl HidingMerkleCommitment {
     }
 
     #[cfg(test)]
-    pub fn sum_commitment_refs(cs: &[&Commitment]) -> Commitment {
+    pub(crate) fn sum_commitment_refs(cs: &[&Commitment]) -> Commitment {
         let roots: Vec<&HVCPoly> = cs.iter().map(|c| &c.root).collect();
         Commitment {
             root: sum_hvc_polys(&roots),
@@ -460,7 +460,7 @@ impl HidingMerkleCommitment {
     }
 
     /// Inherent variant accepting `μ_cs` and `κ_cs` directly.
-    pub fn setup_with_dims<R: Rng>(
+    pub(crate) fn setup_with_dims<R: Rng>(
         rng: &mut R,
         num_servers: usize,
         mu_cs: usize,
@@ -657,7 +657,7 @@ fn walk_path(
 /// value is unique because both moduli are prime, so a non-zero defect is
 /// invertible. The bound also keeps the i32 accumulation of
 /// [`batch_capacity`] exact.
-pub const BATCH_WEIGHT_BOUND: u16 = 1 << 15;
+pub(crate) const BATCH_WEIGHT_BOUND: u16 = 1 << 15;
 
 /// Whether the weights in `[0, bound)` are pairwise distinct modulo both
 /// moduli: the largest weight, `bound − 1`, has to stay below the smaller
@@ -693,7 +693,7 @@ const _: () = assert!(
 /// weight is below [`BATCH_WEIGHT_BOUND`] and every accumulated coefficient is
 /// bounded by `max(β_cs, ζ)`, so `ρ · (BATCH_WEIGHT_BOUND − 1) · max(β_cs, ζ)`
 /// has to stay within `i32::MAX`.
-pub fn batch_capacity(pp: &CsParams) -> usize {
+pub(crate) fn batch_capacity(pp: &CsParams) -> usize {
     let largest_term =
         (BATCH_WEIGHT_BOUND as usize - 1) * pp.beta_cs.max(chipmunk_code::ZETA) as usize;
     i32::MAX as usize / largest_term
@@ -701,7 +701,7 @@ pub fn batch_capacity(pp: &CsParams) -> usize {
 
 /// Weights for one batched fresh check: `combos` independent rows, one
 /// weight per opening, each uniform in `[0, BATCH_WEIGHT_BOUND)`.
-pub fn batch_weights<R: Rng>(rng: &mut R, combos: usize, openings: usize) -> Vec<Vec<u16>> {
+pub(crate) fn batch_weights<R: Rng>(rng: &mut R, combos: usize, openings: usize) -> Vec<Vec<u16>> {
     (0..combos)
         .map(|_| {
             (0..openings)

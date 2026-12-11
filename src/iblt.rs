@@ -20,7 +20,7 @@ use crate::mse::{keep_mask, MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
 use crate::rings::{center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
 
 /// The key length `ω`: a key `r ∈ Z_{t^ω}` has `ω` base-`t` limbs.
-pub const IBLT_OMEGA: usize = 2;
+pub(crate) const IBLT_OMEGA: usize = 2;
 // AES-128 takes the encoding's whole key as its key.
 const _: () = assert!(KEY_BYTES == 16);
 /// Bytes of the AES block that carry the row index; `r` takes the rest.
@@ -41,7 +41,7 @@ const R_SPACE: u128 = {
 const _: () = assert!(R_SPACE <= 1u128 << ((16 - ROW_BYTES) * 8));
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Iblt {
+pub(crate) struct Iblt {
     /// Rows.
     theta: usize,
     /// Buckets per row.

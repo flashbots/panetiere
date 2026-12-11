@@ -19,15 +19,15 @@ pub(crate) const MU_MAX: usize = 36_143;
 
 /// Leaf commitment modulus `p` of the reference parameter set; also the
 /// Shamir field. `p ≡ 5 mod 8`.
-pub const CS_MODULUS: i32 = 150_413;
-pub const CS_MODULUS_OVER_TWO: i32 = (CS_MODULUS - 1) / 2;
+pub(crate) const CS_MODULUS: i32 = 150_413;
+pub(crate) const CS_MODULUS_OVER_TWO: i32 = (CS_MODULUS - 1) / 2;
 
 /// KAHE ciphertext modulus of the reference parameter set: the prime the
 /// paper's parameter generator picks at 300 clients, 1 MiB messages and
 /// σ = 6.80 (`q ≈ 2^46.0`, `q ≡ 1 mod 2N` for the NTT). Fewer clients and
 /// smaller messages only loosen the bound it satisfies.
-pub const KAHE_MODULUS: i64 = 70_230_058_844_161;
-pub const KAHE_MODULUS_OVER_TWO: i64 = (KAHE_MODULUS - 1) / 2;
+pub(crate) const KAHE_MODULUS: i64 = 70_230_058_844_161;
+pub(crate) const KAHE_MODULUS_OVER_TWO: i64 = (KAHE_MODULUS - 1) / 2;
 
 /// KAHE plaintext modulus `t` of the reference parameter set: the smallest
 /// prime above `2^34` with `t ≡ 1 mod 2^20`, shared by both multiset
@@ -35,7 +35,7 @@ pub const KAHE_MODULUS_OVER_TWO: i64 = (KAHE_MODULUS - 1) / 2;
 /// peeling counters and Newton's identities both live in `Z_t`; the congruence
 /// gives `Z_t` NTTs up to length `2^20`. Messages are chunked into
 /// `⌊log₂ t⌋ = 34` bits per coordinate.
-pub const PLAINTEXT_MODULUS: u64 = 17_183_014_913;
+pub(crate) const PLAINTEXT_MODULUS: u64 = 17_183_014_913;
 
 /// Bits per symbol of `Z_t`, `⌊log₂ t⌋`, so every chunk is a distinct residue
 /// mod `t`. Both multiset encodings chunk their elements this way.
@@ -355,7 +355,7 @@ impl KaheNTTPoly {
     }
 }
 
-pub fn pointwise_dot_kahe(a: &[KaheNTTPoly], b: &[KaheNTTPoly]) -> KaheNTTPoly {
+pub(crate) fn pointwise_dot_kahe(a: &[KaheNTTPoly], b: &[KaheNTTPoly]) -> KaheNTTPoly {
     debug_assert_eq!(a.len(), b.len());
     let mut result = KaheNTTPoly::default();
     let a: Vec<_> = a.iter().map(|poly| &poly.coeffs).collect();
@@ -365,7 +365,7 @@ pub fn pointwise_dot_kahe(a: &[KaheNTTPoly], b: &[KaheNTTPoly]) -> KaheNTTPoly {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct CsPoly {
+pub(crate) struct CsPoly {
     coeffs: [i32; N],
 }
 
@@ -428,15 +428,15 @@ impl std::ops::Mul for CsPoly {
 }
 
 impl CsPoly {
-    pub fn from_coeffs(coeffs: [i32; N]) -> Self {
+    pub(crate) fn from_coeffs(coeffs: [i32; N]) -> Self {
         Self { coeffs }
     }
 
-    pub fn coeffs(&self) -> &[i32; N] {
+    pub(crate) fn coeffs(&self) -> &[i32; N] {
         &self.coeffs
     }
 
-    pub fn rand_poly<R: Rng>(rng: &mut R) -> Self {
+    pub(crate) fn rand_poly<R: Rng>(rng: &mut R) -> Self {
         let threshold = (((1u64 << 32) / CS_MODULUS as u64) * CS_MODULUS as u64) as u32;
         Self::from_coeffs(arithmetic::rand_poly_i32(
             rng,
@@ -446,17 +446,17 @@ impl CsPoly {
         ))
     }
 
-    pub fn rand_mod_p<R: Rng>(rng: &mut R, p: u32) -> Self {
+    pub(crate) fn rand_mod_p<R: Rng>(rng: &mut R, p: u32) -> Self {
         Self::from_coeffs(arithmetic::rand_mod_p_i32(rng, p))
     }
 
-    pub fn center(&mut self) {
+    pub(crate) fn center(&mut self) {
         for coefficient in &mut self.coeffs {
             *coefficient = center_i32(*coefficient, CS_MODULUS);
         }
     }
 
-    pub fn decompose_r_to_hvc(&self) -> [HVCPoly; HVC_WIDTH] {
+    pub(crate) fn decompose_r_to_hvc(&self) -> [HVCPoly; HVC_WIDTH] {
         decomposition::decompose_i32::<N, HVC_WIDTH>(
             &self.coeffs,
             Some(CS_MODULUS),
@@ -466,7 +466,7 @@ impl CsPoly {
         .map(HVCPoly::from_coeffs)
     }
 
-    pub fn project_r_from_hvc(decomposed: &[HVCPoly]) -> Self {
+    pub(crate) fn project_r_from_hvc(decomposed: &[HVCPoly]) -> Self {
         assert_eq!(decomposed.len(), HVC_WIDTH);
         let digits: [[i32; N]; HVC_WIDTH] = core::array::from_fn(|i| *decomposed[i].coeffs());
         Self::from_coeffs(decomposition::recompose_i32(
@@ -481,7 +481,7 @@ impl CsPoly {
 type CsNTTCoeffs = Residues<N, 2>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CsNTTPoly {
+pub(crate) struct CsNTTPoly {
     coeffs: CsNTTCoeffs,
 }
 
@@ -569,7 +569,7 @@ impl std::ops::Mul for CsNTTPoly {
     }
 }
 
-pub fn pointwise_dot_cs(a: &[CsNTTPoly], b: &[CsNTTPoly]) -> CsNTTPoly {
+pub(crate) fn pointwise_dot_cs(a: &[CsNTTPoly], b: &[CsNTTPoly]) -> CsNTTPoly {
     debug_assert_eq!(a.len(), b.len());
     let mut result = CsNTTPoly::default();
     let a: Vec<_> = a.iter().map(|poly| &poly.coeffs).collect();
