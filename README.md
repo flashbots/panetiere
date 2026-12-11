@@ -309,8 +309,10 @@ into its frame over the frame's whole length, so cover takes a client as long as
 a message of any length. The rest of the code makes no such attempt. For
 example, the IBLT encoding writes to cells at positions derived from the
 element's random key; the copy reads the message only as far as it goes, which
-someone watching the cache could see; and reductions with `%` on secret values
-compile to divisions.
+someone watching the cache could see; and the encodings and the Shamir sharing
+reduce secret values with `%` and `rem_euclid`, which may compile to divisions.
+The KAHE errors are small enough by construction that scaling them by `t`
+needs no reduction, and makes none.
 
 ## Wire formats
 
