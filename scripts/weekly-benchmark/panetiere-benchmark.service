@@ -5,4 +5,4 @@ Requires=incus.service
 
 [Service]
 Type=oneshot
-ExecStart=/usr/local/lib/panetiere-bench/run.sh
+ExecStart=/usr/local/lib/panetiere-benchmark/run.sh

@@ -11,21 +11,21 @@ set -euo pipefail
 here=$(dirname "$(readlink --canonicalize "$0")")
 source "$here/cpus.sh"
 
-name=${BENCH_CONTAINER:-panetiere-bench}
-node=${BENCH_NODE:-1}
-threads=${BENCH_THREADS:-8}
-ref=${BENCH_REF:-origin/main}
-results=${BENCH_RESULTS:-/var/lib/panetiere-bench}
+name=${BENCHMARK_CONTAINER:-panetiere-benchmark}
+node=${BENCHMARK_NODE:-1}
+threads=${BENCHMARK_THREADS:-8}
+ref=${BENCHMARK_REF:-origin/main}
+results=${BENCHMARK_RESULTS:-/var/lib/panetiere-benchmark}
 # yes: move system.slice and user.slice off the node during the run.
-reserve=${BENCH_RESERVE:-yes}
+reserve=${BENCHMARK_RESERVE:-yes}
 # off: turn off turbo during the run, for steadier numbers.
-turbo=${BENCH_TURBO:-keep}
+turbo=${BENCHMARK_TURBO:-keep}
 # Compiler flags for the benchmark builds; empty, as in CI.
-rustflags=${BENCH_RUSTFLAGS:-}
+rustflags=${BENCHMARK_RUSTFLAGS:-}
 
 container_cpus=$(incus config get "$name" limits.cpu)
-bench_cpus=$(tr , '\n' <<<"$container_cpus" | head --lines="$threads" | paste --serial --delimiters=,)
-if (( $(tr , '\n' <<<"$bench_cpus" | wc --lines) < threads )); then
+benchmark_cpus=$(tr , '\n' <<<"$container_cpus" | head --lines="$threads" | paste --serial --delimiters=,)
+if (( $(tr , '\n' <<<"$benchmark_cpus" | wc --lines) < threads )); then
     echo "Container $name has fewer than $threads CPUs: $container_cpus" >&2
     exit 1
 fi
@@ -76,8 +76,8 @@ fi
     echo "kernel: $(uname --kernel-release)"
     echo "microcode: $(grep --max-count=1 microcode /proc/cpuinfo | cut --delimiter=: --fields=2)"
     echo "container: $name, CPUs $container_cpus"
-    echo "benchmark CPUs: $bench_cpus, memory node $node, threads $threads"
-    echo "governor: $(cat /sys/devices/system/cpu/cpu"${bench_cpus%%,*}"/cpufreq/scaling_governor 2>/dev/null || echo none)"
+    echo "benchmark CPUs: $benchmark_cpus, memory node $node, threads $threads"
+    echo "governor: $(cat /sys/devices/system/cpu/cpu"${benchmark_cpus%%,*}"/cpufreq/scaling_governor 2>/dev/null || echo none)"
     echo "no_turbo: $(cat /sys/devices/system/cpu/intel_pstate/no_turbo 2>/dev/null || echo none)"
     echo "host slices reserved: $reserve"
     echo "RUSTFLAGS: $rustflags"
@@ -87,11 +87,11 @@ fi
     fi
 } | tee "$out/host.txt"
 
-pinned="numactl --physcpubind=$bench_cpus --membind=$node env RAYON_NUM_THREADS=$threads"
+pinned="numactl --physcpubind=$benchmark_cpus --membind=$node env RAYON_NUM_THREADS=$threads"
 # PAPER_* variables set on the host pass through, for a shorter run.
 paper_env=$(env | grep '^PAPER_' | grep --invert-match '^PAPER_CSV=' | sed "s/^/'/; s/\$/'/" | paste --serial --delimiters=' ' || true)
 
-incus exec "$name" -- su --login bench --command "
+incus exec "$name" -- su --login benchmark --command "
     set -euo pipefail
     export RUSTFLAGS='$rustflags' CARGO_TERM_COLOR=never
     cd panetiere
@@ -106,6 +106,6 @@ incus exec "$name" -- su --login bench --command "
     $pinned cargo bench --locked --package panetiere --bench ring_kernels
 "
 
-incus file pull "$name/home/bench/panetiere/paper_bench.csv" "$out/"
-incus exec "$name" -- tar --create --gzip --directory=/home/bench/panetiere/target criterion >"$out/criterion.tar.gz"
+incus file pull "$name/home/benchmark/panetiere/paper_bench.csv" "$out/"
+incus exec "$name" -- tar --create --gzip --directory=/home/benchmark/panetiere/target criterion >"$out/criterion.tar.gz"
 echo "Results in $out"

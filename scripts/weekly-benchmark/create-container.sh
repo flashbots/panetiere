@@ -4,17 +4,17 @@
 #
 # The container gets one hardware thread of each core in one NUMA node, so it
 # shares no core with the host, and a clone of the repository for the user
-# `bench`.
+# `benchmark`.
 set -euo pipefail
 
 here=$(dirname "$(readlink --canonicalize "$0")")
 source "$here/cpus.sh"
 
-name=${BENCH_CONTAINER:-panetiere-bench}
-node=${BENCH_NODE:-1}
-memory=${BENCH_MEMORY:-128GiB}
-image=${BENCH_IMAGE:-images:ubuntu/26.04}
-repo=${BENCH_REPO:-https://github.com/flashbots/panetiere.git}
+name=${BENCHMARK_CONTAINER:-panetiere-benchmark}
+node=${BENCHMARK_NODE:-1}
+memory=${BENCHMARK_MEMORY:-128GiB}
+image=${BENCHMARK_IMAGE:-images:ubuntu/26.04}
+repo=${BENCHMARK_REPO:-https://github.com/flashbots/panetiere.git}
 
 cpus=$(node_cores "$node")
 if [[ -z $cpus ]]; then
@@ -44,10 +44,10 @@ done
 incus exec "$name" -- apt-get update --quiet
 incus exec "$name" -- env DEBIAN_FRONTEND=noninteractive \
     apt-get install --quiet --yes build-essential ca-certificates curl git numactl
-incus exec "$name" -- useradd --create-home --shell /bin/bash bench
+incus exec "$name" -- useradd --create-home --shell /bin/bash benchmark
 
 # rustup installs the toolchain that rust-toolchain.toml names on each run.
-incus exec "$name" -- su --login bench --command "
+incus exec "$name" -- su --login benchmark --command "
     set -e
     curl --proto '=https' --tlsv1.2 --silent --show-error --fail https://sh.rustup.rs \
         | sh -s -- -y --profile minimal --default-toolchain none

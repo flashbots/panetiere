@@ -153,7 +153,7 @@ PAPER_ENCODINGS=ng PAPER_CLIENTS=100 PAPER_SERVERS=8 PAPER_MSG_BYTES=4096 target
 
 ## Weekly benchmark
 
-`scripts/weekly-bench/` runs the paper benchmark and the Criterion benches once a week on a dedicated host with two NUMA nodes, in an Incus container on Ubuntu 26.04.
+`scripts/weekly-benchmark/` runs the paper benchmark and the Criterion benchmarks once a week on a dedicated host with two NUMA nodes, in an Incus container on Ubuntu 26.04.
 
 The container gets one hardware thread of each core of NUMA node 1, and the benchmarks use 8 of them, with their memory on the same node. The other hardware threads of those cores stay unused. During the run, `run.sh` sets the frequency governor of those CPUs to `performance` and moves the host's own processes (`system.slice` and `user.slice`) to node 0, and then puts both back. Virtual machines in `machine.slice` are not moved.
 
@@ -163,34 +163,34 @@ Set it up once, as root on the host, from a checkout of this repository:
 
 ```sh
 sudo apt install incus
-sudo incus admin init --preseed < scripts/weekly-bench/incus-preseed.yaml
-sudo scripts/weekly-bench/create-container.sh
-sudo install --directory /usr/local/lib/panetiere-bench
-sudo install --target-directory=/usr/local/lib/panetiere-bench scripts/weekly-bench/run.sh scripts/weekly-bench/cpus.sh
-sudo install --mode=644 --target-directory=/etc/systemd/system scripts/weekly-bench/panetiere-bench.service scripts/weekly-bench/panetiere-bench.timer
+sudo incus admin init --preseed < scripts/weekly-benchmark/incus-preseed.yaml
+sudo scripts/weekly-benchmark/create-container.sh
+sudo install --directory /usr/local/lib/panetiere-benchmark
+sudo install --target-directory=/usr/local/lib/panetiere-benchmark scripts/weekly-benchmark/run.sh scripts/weekly-benchmark/cpus.sh
+sudo install --mode=644 --target-directory=/etc/systemd/system scripts/weekly-benchmark/panetiere-benchmark.service scripts/weekly-benchmark/panetiere-benchmark.timer
 sudo systemctl daemon-reload
-sudo systemctl enable --now panetiere-bench.timer
+sudo systemctl enable --now panetiere-benchmark.timer
 ```
 
 The timer runs every Sunday at 03:00 UTC. To run it now:
 
 ```sh
-sudo systemctl start panetiere-bench.service
+sudo systemctl start panetiere-benchmark.service
 ```
 
-Each run makes a directory in `/var/lib/panetiere-bench`, named by its start time in UTC, with `host.txt` (the host's state), `run.log`, `paper_bench.csv` and `criterion.tar.gz`. Criterion compares each run with the one before, as its results stay in the container.
+Each run makes a directory in `/var/lib/panetiere-benchmark`, named by its start time in UTC, with `host.txt` (the host's state), `run.log`, `paper_bench.csv` and `criterion.tar.gz`. Criterion compares each run with the one before, as its results stay in the container.
 
-The settings are environment variables, all optional. Set them with `sudo systemctl edit panetiere-bench.service`, as `Environment=` lines under `[Service]`:
+The settings are environment variables, all optional. Set them with `sudo systemctl edit panetiere-benchmark.service`, as `Environment=` lines under `[Service]`:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `BENCH_CONTAINER` | `panetiere-bench` | container name |
-| `BENCH_NODE` | `1` | NUMA node for the container's CPUs and the benchmarks' memory |
-| `BENCH_MEMORY` | `128GiB` | container memory limit, for `create-container.sh` |
-| `BENCH_THREADS` | `8` | threads, and CPUs the benchmarks run on |
-| `BENCH_REF` | `origin/main` | revision to measure |
-| `BENCH_RESULTS` | `/var/lib/panetiere-bench` | where the results go |
-| `BENCH_RESERVE` | `yes` | `no` leaves the host's processes on the container's node |
-| `BENCH_TURBO` | `keep` | `off` turns off turbo during the run, for steadier numbers |
-| `BENCH_RUSTFLAGS` | empty, as in CI | for example `-C target-cpu=native` |
+| `BENCHMARK_CONTAINER` | `panetiere-benchmark` | container name |
+| `BENCHMARK_NODE` | `1` | NUMA node for the container's CPUs and the benchmarks' memory |
+| `BENCHMARK_MEMORY` | `128GiB` | container memory limit, for `create-container.sh` |
+| `BENCHMARK_THREADS` | `8` | threads, and CPUs the benchmarks run on |
+| `BENCHMARK_REF` | `origin/main` | revision to measure |
+| `BENCHMARK_RESULTS` | `/var/lib/panetiere-benchmark` | where the results go |
+| `BENCHMARK_RESERVE` | `yes` | `no` leaves the host's processes on the container's node |
+| `BENCHMARK_TURBO` | `keep` | `off` turns off turbo during the run, for steadier numbers |
+| `BENCHMARK_RUSTFLAGS` | empty, as in CI | for example `-C target-cpu=native` |
 | `PAPER_*` | see above | passed to `paper_bench`, except `PAPER_CSV` |
