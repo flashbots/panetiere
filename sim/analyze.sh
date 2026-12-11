@@ -40,13 +40,13 @@ command -v jq >/dev/null || {
 
 # shared jq helpers, prepended to every program below
 lib='
-def ms: (.end_us - .start_us) / 1000;
+def ms: (.end_microseconds - .start_microseconds) / 1000;
 def r1: . * 10 | round / 10;
 def r0: round;
 def group: sub("_[0-9]+$"; "");
 def role: sub("-[0-9]+$"; "");
 def kind:
-  if has("cpu_us") then "compute"
+  if has("cpu_microseconds") then "compute"
   elif (.name | startswith("upload_")) then "send"
   else "receive" end;
 def median:
@@ -54,19 +54,19 @@ def median:
   elif length % 2 == 1 then .[(length - 1) / 2]
   else (.[length / 2 - 1] + .[length / 2]) / 2 end;
 def mbit_per_s:
-  ((.end_us - .start_us) / 1e6) as $secs
+  ((.end_microseconds - .start_microseconds) / 1e6) as $secs
   | if (.bytes // 0) > 0 and $secs > 0 then .bytes * 8 / $secs / 1e6 else null end;
 # time covered by at least one span
 def busy_ms:
-  map([.start_us, .end_us]) | sort
+  map([.start_microseconds, .end_microseconds]) | sort
   | reduce .[] as [$s, $e] ({total: 0, end: null};
       if .end == null or $s > .end then .total += $e - $s | .end = $e
       elif $e > .end then .total += $e - .end | .end = $e
       else . end)
   | .total / 1000;
-def start_us: .phases[0].start_us;
-def end_us: .phases[-1].end_us;
-def round_ms: (end_us - start_us) / 1000;
+def start_microseconds: .phases[0].start_microseconds;
+def end_microseconds: .phases[-1].end_microseconds;
+def round_ms: (end_microseconds - start_microseconds) / 1000;
 def by_role: [.nodes[] | select(has("usage"))] | group_by(.node | role) | map({role: (.[0].node | role), nodes: .});
 '
 
@@ -91,7 +91,7 @@ summary() {
            (max_by(.span | ms) | .node),
            (($spans | map(.bytes // 0) | add) / 1e6 | . * 100 | round / 100),
            ([$spans[] | mbit_per_s | select(. != null)] | median // 0 | r1),
-           ([$spans[] | select(has("cpu_us") and ms > 0) | .cpu_us / 1000 / ms] | median // 0 | r1)
+           ([$spans[] | select(has("cpu_microseconds") and ms > 0) | .cpu_microseconds / 1000 / ms] | median // 0 | r1)
          ])
       | @tsv
     ' <<<"$report" | column -t -s $'\t' -R 2,3,4,6,7,8 | sed 's/^/  /'
@@ -113,8 +113,8 @@ summary() {
            | [
                .role,
                ($u | length),
-               ($u | map(.cpu_us / 1000) | median | r0),
-               ($u | map(.cpu_us / 1000) | max | r0),
+               ($u | map(.cpu_microseconds / 1000) | median | r0),
+               ($u | map(.cpu_microseconds / 1000) | max | r0),
                ($peak | median // 0 | r0),
                ($peak | max // 0 | r0),
                ($u | map((.sent_bytes // 0) / 1e6) | median | r1),
@@ -141,7 +141,7 @@ if $csv; then
           }
         + ([("client_round", "server_round", "recover") as $n | {key: "\($n)_ms", value: med($n; ms)}] | from_entries)
         + ([by_role[] | .role as $role | (.nodes | map(.usage)) as $u
-            | {key: "\($role)_cpu_ms", value: ($u | map(.cpu_us) | max / 1000 | r1)},
+            | {key: "\($role)_cpu_ms", value: ($u | map(.cpu_microseconds) | max / 1000 | r1)},
               {key: "\($role)_peak_mb", value: ([$u[] | .peak_rss_bytes // empty] | if length > 0 then max / 1e6 | r1 else null end)},
               {key: "\($role)_sent_mb", value: ($u | map(.sent_bytes // 0) | max / 1e6 | . * 100 | round / 100)},
               {key: "\($role)_received_mb", value: ($u | map(.received_bytes // 0) | max / 1e6 | . * 100 | round / 100)},
@@ -166,15 +166,15 @@ svg() {
     jq -r "$lib"'
       960 as $width | 110 as $label_w | 10 as $lane_h | 6 as $gap
       | ($width - $label_w - 16) as $plot_w
-      | start_us as $start | end_us as $end
+      | start_microseconds as $start | end_microseconds as $end
       | def x: $label_w + (. - $start) / ([$end - $start, 1] | max) * $plot_w;
         def f1: . * 10 | round / 10;
         def lanes:
-          sort_by(.start_us)
+          sort_by(.start_microseconds)
           | reduce .[] as $s ({ends: [], placed: []};
-              (.ends | to_entries | map(select($s.start_us >= .value)) | first | .key) as $free
-              | if $free == null then .placed += [{lane: (.ends | length), span: $s}] | .ends += [$s.end_us]
-                else .placed += [{lane: $free, span: $s}] | .ends[$free] = $s.end_us end);
+              (.ends | to_entries | map(select($s.start_microseconds >= .value)) | first | .key) as $free
+              | if $free == null then .placed += [{lane: (.ends | length), span: $s}] | .ends += [$s.end_microseconds]
+                else .placed += [{lane: $free, span: $s}] | .ends[$free] = $s.end_microseconds end);
       (reduce .nodes[] as $n ({y: 28, rows: []};
           ($n.spans | lanes) as $l
           | .rows += [{name: $n.node, top: .y, placed: $l.placed}]
@@ -183,9 +183,9 @@ svg() {
       | "<svg viewBox=\"0 0 \($width) \($height)\" role=\"img\" aria-label=\"timeline of round \(.round)\">",
         # short phases would print on top of the next label, so they go unlabelled
         (reduce .phases[] as $p ({last: -1e9, out: []};
-            ($p.start_us | x) as $px
+            ($p.start_microseconds | x) as $px
             | .out += ["<line x1=\"\($px | f1)\" x2=\"\($px | f1)\" y1=\"14\" y2=\"\($height)\" class=\"grid\"/>"]
-            | if $px - .last > 70 and ($p.end_us | x) - $px > 20 then
+            | if $px - .last > 70 and ($p.end_microseconds | x) - $px > 20 then
                 .out += ["<text x=\"\($px + 3 | f1)\" y=\"12\" class=\"axis\">\($p.name | @html)</text>"] | .last = $px
               else . end)
          | .out[]),
@@ -193,12 +193,12 @@ svg() {
         ($layout.rows[] as $row
          | "<text x=\"\($label_w - 8)\" y=\"\($row.top + $lane_h - 1)\" class=\"label\" text-anchor=\"end\">\($row.name | @html)</text>",
            ($row.placed[] | .span as $s
-            | ($s.start_us | x) as $x0
-            | ([($s.end_us | x) - $x0, 1.5] | max) as $w
+            | ($s.start_microseconds | x) as $x0
+            | ([($s.end_microseconds | x) - $x0, 1.5] | max) as $w
             | ("\($row.name) · \($s.name) · \($s | ms | f1) ms"
                + (if ($s.bytes // 0) > 0 then " · \($s.bytes / 1e3 | f1) kB"
                     + ($s | mbit_per_s | if . then " · \(f1) Mbit/s" else "" end) else "" end)
-               + (if ($s | has("cpu_us")) and ($s | ms) > 0 then " · \($s.cpu_us / 1000 / ($s | ms) | f1) cores" else "" end)) as $tip
+               + (if ($s | has("cpu_microseconds")) and ($s | ms) > 0 then " · \($s.cpu_microseconds / 1000 / ($s | ms) | f1) cores" else "" end)) as $tip
             | "<rect x=\"\($x0 | f1)\" y=\"\($row.top + .lane * $lane_h | f1)\" width=\"\($w | f1)\" height=\"\($lane_h - 2)\" rx=\"2\" class=\"\($s | kind)\" data-tip=\"\($tip | @html)\"/>")),
         "</svg>"
     ' <<<"$1"
