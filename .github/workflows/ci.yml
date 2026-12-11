@@ -56,7 +56,7 @@ jobs:
       # The ignored tests only check something under Valgrind (scripts/ct_check.py),
       # but they also run without it, so their code counts as covered.
       - run: cargo llvm-cov --lcov --output-path lcov.info -- --include-ignored
-      - uses: codecov/codecov-action@v5
+      - uses: codecov/codecov-action@v7
         with:
           files: lcov.info
           flags: ${{ matrix.flag }}
