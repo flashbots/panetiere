@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install --no-self-update
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
@@ -30,7 +30,7 @@ jobs:
       CARGO_PROFILE_TEST_OPT_LEVEL: 1
       RUST_MIN_STACK: 33554432
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install --no-self-update
       - run: cargo test
 
@@ -50,7 +50,7 @@ jobs:
       CARGO_PROFILE_TEST_OPT_LEVEL: 1
       RUST_MIN_STACK: 33554432
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install --no-self-update
       - uses: taiki-e/install-action@cargo-llvm-cov
       # The ignored tests only check something under Valgrind (scripts/ct_check.py),
@@ -72,7 +72,7 @@ jobs:
       CARGO_PROFILE_TEST_OPT_LEVEL: 1
       RUST_MIN_STACK: 33554432
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install --no-self-update
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -87,7 +87,7 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup toolchain install --no-self-update
       # The x86 runners' package mirror is sometimes very slow, so the packages
       # are cached, keyed on the files apt would download (name, size and
@@ -96,7 +96,7 @@ jobs:
           sudo apt-get update
           apt-get install --print-uris -qq --no-install-recommends valgrind \
             | awk '{ print $2, $3, $4 }' > apt-packages.txt
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ~/apt-archives
           key: apt-valgrind-${{ runner.arch }}-${{ hashFiles('apt-packages.txt') }}
@@ -114,8 +114,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - run: pip install --no-deps -r scripts/params/requirements.txt
