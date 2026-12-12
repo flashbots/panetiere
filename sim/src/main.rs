@@ -19,6 +19,9 @@ use tracing_subscriber::EnvFilter;
 
 use setup::Setup;
 
+/// Runs one Panetière role as a networked node. Start a bulletin, the
+/// servers, the clients and a recipient, then a coordinator that drives the
+/// rounds. sim/run.sh does all of this in Docker.
 #[derive(Parser)]
 struct Cli {
     #[command(flatten)]
@@ -29,10 +32,15 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Role {
+    /// Stores client posts, server entries and the canonical set per session.
     Bulletin(bulletin::Args),
+    /// Collects sealed openings, runs the server round and posts its entry.
     Server(server::Args),
+    /// Encodes its message or cover, runs the client round, uploads the post and openings.
     Client(client::Args),
+    /// Downloads every entry and post, recovers and decodes the messages.
     Recipient(recipient::Args),
+    /// Waits for every node, drives each round and checks the recovered messages.
     Coordinator(coordinator::Args),
 }
 

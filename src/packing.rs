@@ -274,8 +274,8 @@ pub(crate) fn set_field(bytes: &mut [u8], at: usize, bits: u32, u: u64) {
 mod tests {
     use super::*;
     use crate::cs::{BETA_CS, R_BOUND};
+    use crate::rings::{ETA, HVC_MODULUS};
     use crate::KAHE_MODULUS;
-    use chipmunk_code::HVC_MODULUS;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha20Rng;
 
@@ -530,7 +530,7 @@ mod tests {
     // a power of two and runs that do not end on a byte
     #[test]
     fn bit_packing32_round_trips_at_the_bound() {
-        for bound in [1u32, 4, chipmunk_code::ZETA, BETA_CS, 1 << 15, R_BOUND] {
+        for bound in [1u32, 4, ETA, BETA_CS, 1 << 15, R_BOUND] {
             let bits = bits_for_signed(bound);
             let b = bound as i32;
             for len in [3usize, POLY_N] {

@@ -273,7 +273,7 @@ pub(crate) fn poly_mod_t(poly: &KahePoly, t: u64) -> KahePoly {
 /// at q_kahe by reinterpreting coefficients as signed integers. Lossless iff
 /// `‖input‖_∞ ≤ q_cs/2`, which holds for Shamir-recovered sums of up to
 /// `RHO_MAX` fresh keys (checked below).
-pub fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
+pub(crate) fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
     // A key's coefficients are at most `MAX_ABS` in absolute value.
     const _: () = assert!(RHO_MAX as i64 * dgauss::MAX_ABS <= CS_MODULUS_OVER_TWO as i64);
     let mut q = *p;
@@ -290,7 +290,7 @@ pub fn lift_cs_to_kahe(p: &CsPoly) -> KahePoly {
 /// [`dgauss::MAX_ABS`] `= 101`) into a `CsPoly` by centered-rep re-interpretation.
 /// Lossless iff `‖input‖_∞ ≤ q_cs/2`. Used at the client side to feed Shamir
 /// sharing, which operates over `R_{q_cs}`.
-pub fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
+pub(crate) fn kahe_to_cs_centered(p: &KahePoly) -> CsPoly {
     let mut q = *p;
     q.center();
     debug_assert!(

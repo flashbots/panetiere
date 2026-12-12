@@ -15,8 +15,9 @@ supply the same unmodified client posts, bound to their sender and session, to
 all participants. The library does not implement that channel.
 
 Ring arithmetic comes from [negacyclic-rings](https://github.com/Ruteri/negacyclic-rings).
-[Chipmunk](https://github.com/Ruteri/Chipmunk) supplies the Ring-SIS hash and
-Merkle tree used by the commitment layer.
+The Ring-SIS hash and Merkle tree of the commitment layer, in `src/tree.rs`,
+follow [Chipmunk](https://eprint.iacr.org/2023/1820) (Fleischhacker, Herold,
+Simkin and Zhang; [reference implementation](https://github.com/GottfriedHerold/Chipmunk)).
 
 ## Roles
 

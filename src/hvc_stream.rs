@@ -1,11 +1,10 @@
 use std::sync::OnceLock;
 
-use chipmunk_code::{HVCPoly, HVC_MODULUS};
 use negacyclic_rings::ntt32::{self, Ring32};
 use negacyclic_rings::params::{find_psi32, generate_ring32};
 use rand::Rng;
 
-use crate::rings::center_lifted_i64;
+use crate::rings::{center_lifted_i64, HvcPoly, HVC_MODULUS};
 use crate::N;
 
 fn ring() -> &'static Ring32<N> {
@@ -16,7 +15,7 @@ fn ring() -> &'static Ring32<N> {
     })
 }
 
-fn forward(poly: &HVCPoly, scratch: &mut [u32; N]) {
+fn forward(poly: &HvcPoly, scratch: &mut [u32; N]) {
     ntt32::reduce_centered_i32_into(ring(), poly.coeffs(), scratch);
     ntt32::ntt(ring(), scratch);
 }
@@ -66,14 +65,14 @@ impl StreamingHvcDot {
         let mut scratch = [0u32; N];
         let bases_ntt = (0..len)
             .map(|_| {
-                forward(&HVCPoly::rand_poly(rng), &mut scratch);
+                forward(&HvcPoly::rand_poly(rng), &mut scratch);
                 scratch
             })
             .collect();
         Self { bases_ntt }
     }
 
-    pub fn hash(&self, inputs: &[HVCPoly]) -> HVCPoly {
+    pub fn hash(&self, inputs: &[HvcPoly]) -> HvcPoly {
         let modulus = HVC_MODULUS as u64;
         let max_product = (modulus - 1) * (modulus - 1);
         assert!(inputs.len() as u64 <= u64::MAX / max_product);
@@ -95,33 +94,64 @@ impl StreamingHvcDot {
         for (coefficient, &value) in output.iter_mut().zip(scratch.iter()) {
             *coefficient = center_lifted_i64(value as i64, HVC_MODULUS as i64) as i32;
         }
-        HVCPoly::from_coeffs(output)
+        HvcPoly::from_coeffs(output)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chipmunk_code::{pointwise_dot, HVCNTTPoly};
     use rand::{rngs::StdRng, SeedableRng};
 
-    #[test]
-    fn streaming_hash_matches_materialized_hash() {
-        for width in [6, 24, 30, 63] {
-            let mut basis_rng = StdRng::seed_from_u64(0x4856_4300 + width as u64);
-            let mut input_rng = StdRng::seed_from_u64(0x494e_5000 + width as u64);
-            let streaming = StreamingHvcDot::init(&mut basis_rng, width);
+    /// the bases `init` draws from `rng`, in the order it draws them
+    fn bases(mut rng: StdRng, width: usize) -> Vec<HvcPoly> {
+        (0..width).map(|_| HvcPoly::rand_poly(&mut rng)).collect()
+    }
 
-            let mut reference_rng = StdRng::seed_from_u64(0x4856_4300 + width as u64);
-            let reference_bases: Vec<_> = (0..width)
-                .map(|_| HVCNTTPoly::from(HVCPoly::rand_poly(&mut reference_rng)))
-                .collect();
+    /// the dot product reduced after every product, as the plain NTT kernel
+    /// does it
+    fn reduced_dot(bases: &[HvcPoly], inputs: &[HvcPoly]) -> HvcPoly {
+        fn forwarded(polys: &[HvcPoly]) -> Vec<[u32; N]> {
+            let mut scratch = [0u32; N];
+            polys
+                .iter()
+                .map(|poly| {
+                    forward(poly, &mut scratch);
+                    scratch
+                })
+                .collect()
+        }
+        let mut sum = ntt32::pointwise_dot(ring(), &forwarded(bases), &forwarded(inputs));
+        ntt32::inv_ntt(ring(), &mut sum);
+        HvcPoly::from_coeffs(
+            sum.map(|value| center_lifted_i64(value as i64, HVC_MODULUS as i64) as i32),
+        )
+    }
+
+    #[test]
+    fn streaming_hash_matches_reduced_dot() {
+        for width in [6, 24, 30, 63] {
+            let basis_rng = StdRng::seed_from_u64(0x4856_4300 + width as u64);
+            let mut input_rng = StdRng::seed_from_u64(0x494e_5000 + width as u64);
+            let streaming = StreamingHvcDot::init(&mut basis_rng.clone(), width);
             let inputs: Vec<_> = (0..width)
-                .map(|_| HVCPoly::rand_poly(&mut input_rng))
+                .map(|_| HvcPoly::rand_poly(&mut input_rng))
                 .collect();
-            let materialized_inputs: Vec<_> = inputs.iter().map(HVCNTTPoly::from).collect();
-            let expected = HVCPoly::from(pointwise_dot(&reference_bases, &materialized_inputs));
+            let expected = reduced_dot(&bases(basis_rng, width), &inputs);
             assert_eq!(streaming.hash(&inputs), expected, "width {width}");
         }
+    }
+
+    /// the NTT kernel agrees with schoolbook multiplication in the ring
+    #[test]
+    fn streaming_hash_matches_schoolbook() {
+        let basis_rng = StdRng::seed_from_u64(0x4856_4302);
+        let mut input_rng = StdRng::seed_from_u64(0x494e_5002);
+        let streaming = StreamingHvcDot::init(&mut basis_rng.clone(), 2);
+        let bases = bases(basis_rng, 2);
+        let inputs: Vec<_> = (0..2).map(|_| HvcPoly::rand_poly(&mut input_rng)).collect();
+        let expected =
+            HvcPoly::schoolbook(&bases[0], &inputs[0]) + HvcPoly::schoolbook(&bases[1], &inputs[1]);
+        assert_eq!(streaming.hash(&inputs), expected);
     }
 }

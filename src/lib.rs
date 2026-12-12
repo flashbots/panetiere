@@ -24,9 +24,12 @@ pub mod protocol;
 mod reference_params;
 pub(crate) mod rings;
 pub(crate) mod sss;
+pub(crate) mod tree;
 #[cfg(test)]
 mod valgrind;
 
+#[doc(hidden)]
+pub use rings::HvcPoly;
 pub use rings::{KahePoly, N};
 
 pub(crate) use rings::{

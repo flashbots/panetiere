@@ -38,7 +38,7 @@ async fn round_over_localhost(encoding: Encoding) -> eyre::Result<()> {
 
     let s = setup.clone();
     let bulletin = spawn(move |l| bulletin::run(l, s)).await?;
-    let mut servers = Vec::new();
+    let mut server_urls = Vec::new();
     for index in 0..setup.servers as u32 {
         let args = server::Args {
             listen: any,
@@ -46,18 +46,18 @@ async fn round_over_localhost(encoding: Encoding) -> eyre::Result<()> {
             bulletin: bulletin.clone(),
         };
         let s = setup.clone();
-        servers.push(spawn(move |l| server::run(l, s, args)).await?);
+        server_urls.push(spawn(move |l| server::run(l, s, args)).await?);
     }
-    let mut clients = Vec::new();
+    let mut client_urls = Vec::new();
     for index in 0..setup.clients as u32 {
         let args = client::Args {
             listen: any,
             index,
             bulletin: bulletin.clone(),
-            servers: servers.clone(),
+            server_urls: server_urls.clone(),
         };
         let s = setup.clone();
-        clients.push(spawn(move |l| client::run(l, s, args)).await?);
+        client_urls.push(spawn(move |l| client::run(l, s, args)).await?);
     }
     let args = recipient::Args {
         listen: any,
@@ -70,8 +70,8 @@ async fn round_over_localhost(encoding: Encoding) -> eyre::Result<()> {
         &setup,
         &coordinator::Args {
             bulletin,
-            servers,
-            clients,
+            server_urls,
+            client_urls,
             recipient,
             label: "test".into(),
             rounds: 2,
