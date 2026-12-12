@@ -2,7 +2,6 @@
 //! `scripts/params/reference.json`, which ci checks against every condition
 //! of the paper's theorems.
 
-use chipmunk_code::{HVC_MODULUS, HVC_WIDTH, ZETA};
 use rand::SeedableRng;
 use rand_chacha::ChaCha20Rng;
 use serde_json::Value;
@@ -11,7 +10,10 @@ use crate::cs::{beta_agg_hvc, HidingMerkleCommitment, BETA_CS, KAPPA_CS, MU_CS, 
 use crate::kahe::SIGMA;
 use crate::ng::NG_OMEGA;
 use crate::protocol::setup_one_poly;
-use crate::rings::{BITS_PER_CHUNK, CS_MODULUS, KAHE_MODULUS, MU_MAX, PLAINTEXT_MODULUS, RHO_MAX};
+use crate::rings::{
+    BITS_PER_CHUNK, CS_MODULUS, ETA, HVC_MODULUS, HVC_WIDTH, KAHE_MODULUS, MU_MAX,
+    PLAINTEXT_MODULUS, RHO_MAX,
+};
 use crate::N;
 
 pub(crate) fn reference() -> Value {
@@ -51,7 +53,7 @@ fn constants_match_reference() {
     assert_eq!(int(&r, "/leaf/mu"), MU_CS as u64);
 
     assert_eq!(int(&r, "/chipmunk/q"), HVC_MODULUS as u64);
-    assert_eq!(int(&r, "/chipmunk/eta"), u64::from(ZETA));
+    assert_eq!(int(&r, "/chipmunk/eta"), u64::from(ETA));
     // the code decomposes both chipmunk and leaf elements into `HVC_WIDTH`
     // digits
     assert_eq!(int(&r, "/chipmunk/kappa"), HVC_WIDTH as u64);

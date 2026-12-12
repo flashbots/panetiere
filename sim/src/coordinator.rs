@@ -15,10 +15,10 @@ pub(crate) struct Args {
     pub(crate) bulletin: String,
     /// Server urls, in server id order.
     #[arg(long, env = "SIM_SERVER_URLS", value_delimiter = ',')]
-    pub(crate) servers: Vec<String>,
+    pub(crate) server_urls: Vec<String>,
     /// Client urls, in client id order.
     #[arg(long, env = "SIM_CLIENT_URLS", value_delimiter = ',')]
-    pub(crate) clients: Vec<String>,
+    pub(crate) client_urls: Vec<String>,
     #[arg(long, env = "SIM_RECIPIENT")]
     pub(crate) recipient: String,
     /// Free text copied into every report, to tell runs of a sweep apart.
@@ -27,7 +27,7 @@ pub(crate) struct Args {
     #[arg(long, env = "SIM_ROUNDS", default_value_t = 1)]
     pub(crate) rounds: usize,
     /// How long to wait for every node to come up.
-    #[arg(long, env = "SIM_READY_TIMEOUT_SECS", default_value_t = 60)]
+    #[arg(long, env = "SIM_READY_TIMEOUT_SECS", default_value_t = 120)]
     pub(crate) ready_timeout_secs: u64,
 }
 
@@ -35,15 +35,15 @@ pub(crate) struct Args {
 /// round to stdout.
 pub(crate) async fn run(setup: &Setup, args: &Args) -> eyre::Result<Vec<RoundReport>> {
     ensure!(
-        args.servers.len() == setup.servers,
+        args.server_urls.len() == setup.servers,
         "got {} server urls for {} servers",
-        args.servers.len(),
+        args.server_urls.len(),
         setup.servers,
     );
     ensure!(
-        args.clients.len() == setup.clients,
+        args.client_urls.len() == setup.clients,
         "got {} client urls for {} clients",
-        args.clients.len(),
+        args.client_urls.len(),
         setup.clients,
     );
     let http = reqwest::Client::new();
@@ -62,7 +62,7 @@ pub(crate) async fn run(setup: &Setup, args: &Args) -> eyre::Result<Vec<RoundRep
         let mut phases = Vec::new();
 
         let timer = Timer::start("clients");
-        let mut nodes: Vec<NodeReport> = start_all(&http, &args.clients, &session)
+        let mut nodes: Vec<NodeReport> = start_all(&http, &args.client_urls, &session)
             .await
             .wrap_err("client phase failed")?;
         phases.push(timer.finish());
@@ -86,7 +86,7 @@ pub(crate) async fn run(setup: &Setup, args: &Args) -> eyre::Result<Vec<RoundRep
         phases.push(timer.finish());
 
         let timer = Timer::start("servers");
-        let servers: Vec<NodeReport> = start_all(&http, &args.servers, &session)
+        let servers: Vec<NodeReport> = start_all(&http, &args.server_urls, &session)
             .await
             .wrap_err("server phase failed")?;
         phases.push(timer.finish());
@@ -132,8 +132,8 @@ pub(crate) async fn run(setup: &Setup, args: &Args) -> eyre::Result<Vec<RoundRep
 
 async fn wait_ready(http: &reqwest::Client, args: &Args) -> eyre::Result<()> {
     let nodes: Vec<&String> = std::iter::once(&args.bulletin)
-        .chain(&args.servers)
-        .chain(&args.clients)
+        .chain(&args.server_urls)
+        .chain(&args.client_urls)
         .chain(std::iter::once(&args.recipient))
         .collect();
     let deadline = Instant::now() + Duration::from_secs(args.ready_timeout_secs);

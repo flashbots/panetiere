@@ -29,7 +29,7 @@ pub(crate) struct Args {
     pub(crate) bulletin: String,
     /// Server urls, in server id order.
     #[arg(long, env = "SIM_SERVER_URLS", value_delimiter = ',')]
-    pub(crate) servers: Vec<String>,
+    pub(crate) server_urls: Vec<String>,
 }
 
 struct Node {
@@ -95,7 +95,10 @@ async fn round(
     let url = format!("{}/{session}/client/{index}", node.args.bulletin);
     uploads.spawn(upload(node.http.clone(), "upload_post".into(), url, post));
     for (server, sealed) in sealed_openings.into_iter().enumerate() {
-        let url = format!("{}/opening/{session}/{index}", node.args.servers[server]);
+        let url = format!(
+            "{}/opening/{session}/{index}",
+            node.args.server_urls[server]
+        );
         let name = format!("upload_opening_{server}");
         uploads.spawn(upload(node.http.clone(), name, url, sealed));
     }
@@ -128,7 +131,7 @@ async fn upload(
 async fn download_keys(node: &Node) -> eyre::Result<(Vec<pke::PublicKey>, Span)> {
     let requests = node
         .args
-        .servers
+        .server_urls
         .iter()
         .enumerate()
         .map(|(i, s)| (format!("download_key_{i}"), format!("{s}/key")))

@@ -176,12 +176,20 @@ async fn get_canonical(
         .ok_or(StatusCode::NOT_FOUND)
 }
 
+/// The coordinator asks for this last in each round, so it also forgets the
+/// session: otherwise every round's posts stay in memory, and each round's
+/// usage counts all the rounds before it. A second request gets 404.
 async fn report(
     State(sessions): State<Sessions>,
     Path(session): Path<String>,
 ) -> Result<Json<NodeReport>, StatusCode> {
-    let sessions = sessions.lock().await;
-    let s = sessions.get(&session).ok_or(StatusCode::NOT_FOUND)?;
+    // removed, but held until the usage below is measured, so the round's
+    // own memory is still counted
+    let s = sessions
+        .lock()
+        .await
+        .remove(&session)
+        .ok_or(StatusCode::NOT_FOUND)?;
     let spans = [
         s.received_posts.span("receive_posts"),
         s.received_entries.span("receive_entries"),
