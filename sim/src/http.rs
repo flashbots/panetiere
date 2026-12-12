@@ -93,25 +93,25 @@ pub(crate) fn parse_session(hex: &str) -> eyre::Result<SessionId> {
     Ok(SessionId::new(id))
 }
 
-async fn check(resp: reqwest::Response, url: &str) -> eyre::Result<reqwest::Response> {
-    let status = resp.status();
+async fn check(response: reqwest::Response, url: &str) -> eyre::Result<reqwest::Response> {
+    let status = response.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = response.text().await.unwrap_or_default();
         bail!("{url} answered {status}: {body}");
     }
-    Ok(resp)
+    Ok(response)
 }
 
 pub(crate) async fn get_bytes(http: &reqwest::Client, url: String) -> eyre::Result<Bytes> {
-    let resp = http
+    let response = http
         .get(&url)
         .send()
         .await
         .wrap_err_with(|| format!("failed to send request to {url}"))?;
-    let mut resp = check(resp, &url).await?;
+    let mut response = check(response, &url).await?;
     // filled chunk by chunk so a large body is never held twice
-    let mut body = Vec::with_capacity(resp.content_length().unwrap_or(0) as usize);
-    while let Some(chunk) = resp
+    let mut body = Vec::with_capacity(response.content_length().unwrap_or(0) as usize);
+    while let Some(chunk) = response
         .chunk()
         .await
         .wrap_err_with(|| format!("failed to read body from {url}"))?
@@ -126,13 +126,13 @@ pub(crate) async fn post_bytes(
     url: String,
     body: Vec<u8>,
 ) -> eyre::Result<()> {
-    let resp = http
+    let response = http
         .post(&url)
         .body(body)
         .send()
         .await
         .wrap_err_with(|| format!("failed to send request to {url}"))?;
-    check(resp, &url).await?;
+    check(response, &url).await?;
     Ok(())
 }
 
@@ -141,12 +141,12 @@ pub(crate) async fn post_for_json<T: DeserializeOwned>(
     http: &reqwest::Client,
     url: String,
 ) -> eyre::Result<T> {
-    let resp = http
+    let response = http
         .post(&url)
         .send()
         .await
         .wrap_err_with(|| format!("failed to send request to {url}"))?;
-    let bytes = check(resp, &url)
+    let bytes = check(response, &url)
         .await?
         .bytes()
         .await
