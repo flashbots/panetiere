@@ -1,0 +1,25 @@
+# Incus setup for the benchmark host: `incus admin init --preseed < incus-preseed.yaml`.
+# Containers are kept in /var/lib/incus, on the boot disk. The bridge is NAT for
+# outgoing traffic only, on a subnet that libvirt's default network
+# (192.168.122.0/24) does not use.
+networks:
+  - name: incusbr0
+    type: bridge
+    config:
+      ipv4.address: 10.161.0.1/24
+      ipv4.nat: "true"
+      ipv6.address: none
+storage_pools:
+  - name: default
+    driver: dir
+profiles:
+  - name: default
+    devices:
+      root:
+        type: disk
+        path: /
+        pool: default
+      eth0:
+        type: nic
+        name: eth0
+        network: incusbr0
