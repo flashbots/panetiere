@@ -34,7 +34,7 @@ pub(crate) async fn run(listener: TcpListener, setup: Setup, args: Args) -> eyre
         params: setup.params().wrap_err("failed to derive parameters")?,
         setup,
         bulletin: args.bulletin,
-        http: reqwest::Client::new(),
+        http: http::client()?,
     });
     let router = Router::new()
         .route("/round/{session}", post(round))

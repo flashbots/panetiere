@@ -127,6 +127,7 @@ All settings are environment variables.
 | `<ROLE>_UP` / `<ROLE>_DOWN` | see `run.sh` | rate limits, e.g. `20mbit` |
 | `<ROLE>_CPUS` | client 1, server 4, recipient 8 | CPU budget per node, as if it were its own machine; empty for no limit |
 | `SIM_READY_TIMEOUT_SECS` | 120 | how long the coordinator waits for every node to start |
+| `SIM_ROUND_TIMEOUT_SECS` | 600 | how long one round may take before the run fails, so a stalled connection fails the run instead of hanging it (and `sweep.sh` goes on). Between nodes, a transfer that sends nothing for 30 s also fails |
 
 Default links:
 

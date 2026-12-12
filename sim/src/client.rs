@@ -47,7 +47,7 @@ pub(crate) async fn run(listener: TcpListener, setup: Setup, args: Args) -> eyre
         params: setup.params().wrap_err("failed to derive parameters")?,
         setup,
         args,
-        http: reqwest::Client::new(),
+        http: http::client()?,
         keys: OnceLock::new(),
     });
     let router = Router::new()
