@@ -1,0 +1,53 @@
+name: Lean
+
+# Only the Lean project: the Rust jobs are in ci.yml.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "lean/**"
+      - ".github/workflows/lean.yml"
+  pull_request:
+    paths:
+      - "lean/**"
+      - ".github/workflows/lean.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # Runs on main save the build cache that later runs start from, so a newer
+  # push waits for the running one instead of cancelling it.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # Mathlib comes prebuilt, but ArkLib and the libraries it brings do not.
+    # The first build after the manifest changes compiles them from source,
+    # which takes about 40 minutes on a runner; every later run restores
+    # them from the GitHub cache and takes a few minutes.
+    timeout-minutes: 90
+    steps:
+      # The build tree is about 12 GB and the runner's disk is not much bigger.
+      - uses: jlumbroso/free-disk-space@v2.0.0
+        with:
+          tool-cache: false
+          android: true
+          dotnet: false
+          haskell: false
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+      - uses: actions/checkout@v4
+      # Installs elan and the toolchain from lean/lean-toolchain, downloads the
+      # Mathlib cache, restores lean/.lake from the GitHub cache (keyed on the
+      # toolchain and the manifest) and runs `lake build`. The style linters,
+      # including the license header check, run as part of the build.
+      - uses: leanprover/lean-action@v1.7.1
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: true
+          test: false
+          lint: false
+          use-mathlib-cache: true
+          use-github-cache: true
