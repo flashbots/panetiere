@@ -33,6 +33,7 @@ use crate::{pointwise_dot_kahe, KaheNTTPoly, KahePoly, KAHE_MODULUS, N};
 use rand::{CryptoRng, Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
+use std::sync::OnceLock;
 
 /// KAHE scheme contract.
 pub(crate) trait KaheScheme {
@@ -59,9 +60,49 @@ pub(crate) trait KaheScheme {
 }
 
 pub(crate) struct KaheParams {
-    pub(crate) a_ntt: Vec<KaheNTTPoly>,
+    /// The seed `a` is expanded from.
+    seed: Seed,
+    a_ntt: OnceLock<Vec<KaheNTTPoly>>,
     pub(crate) mu_kahe: usize,
     pub(crate) t_modulus: u64,
+}
+
+impl KaheParams {
+    /// The vector `a`, in the NTT domain, expanded from the parameters' seed
+    /// (see [`crate::crs`]) at first use and sampled in coefficient form.
+    ///
+    /// Sampling in the NTT domain would save `μ` forward NTTs, but the `a`
+    /// expanded from a seed would then depend on the NTT's root of unity and
+    /// evaluation order, which another implementation may choose differently.
+    pub(crate) fn a_ntt(&self) -> &[KaheNTTPoly] {
+        if let Some(a) = self.a_ntt.get() {
+            return a;
+        }
+        // Expanded outside the cell: while this thread waits for the parallel
+        // expansion, rayon may run another task on it that reads `a`, and that
+        // read would block forever inside `get_or_init`. Threads that arrive
+        // before the first expansion finishes each expand `a`; one result is
+        // kept.
+        let a: Vec<KaheNTTPoly> = (0..self.mu_kahe)
+            .into_par_iter()
+            .map(|i| {
+                let a = KahePoly::uniform(&mut CrsExpander::new(&self.seed, b"a", i));
+                KaheNTTPoly::from(&a)
+            })
+            .collect();
+        self.a_ntt.get_or_init(|| a)
+    }
+
+    /// Expands `a` now rather than at first use.
+    pub(crate) fn expand_a(&self) {
+        self.a_ntt();
+    }
+
+    /// Whether `a` has been expanded.
+    #[cfg(test)]
+    pub(crate) fn a_is_expanded(&self) -> bool {
+        self.a_ntt.get().is_some()
+    }
 }
 
 /// A *fresh* KAHE key — one discrete-Gaussian ring element. Only valid input to
@@ -262,12 +303,8 @@ pub(crate) struct Kahe;
 
 impl Kahe {
     /// Parameters for `μ = mu_kahe` polynomials and plaintext modulus
-    /// `t_modulus`, with the vector `a` derived from `seed` (see
-    /// [`crate::crs`]) and sampled in coefficient form.
-    ///
-    /// Sampling in the NTT domain would save `μ` forward NTTs, but the `a`
-    /// derived from a seed would then depend on the NTT's root of unity and
-    /// evaluation order, which another implementation may choose differently.
+    /// `t_modulus`, with the vector `a` expanded from `seed` at first use
+    /// ([`KaheParams::a_ntt`]) or by [`KaheParams::expand_a`].
     pub(crate) fn setup(seed: &Seed, mu_kahe: usize, t_modulus: u64) -> KaheParams {
         assert!(mu_kahe >= 1, "μ_kahe must be ≥ 1");
         assert!(
@@ -279,15 +316,9 @@ impl Kahe {
             t_modulus <= (KAHE_MODULUS_OVER_TWO / dgauss::MAX_ABS) as u64,
             "t_modulus · MAX_ABS must stay below q/2, so that errors scale without a reduction"
         );
-        let a_ntt: Vec<KaheNTTPoly> = (0..mu_kahe)
-            .into_par_iter()
-            .map(|i| {
-                let a = KahePoly::uniform(&mut CrsExpander::new(seed, b"a", i));
-                KaheNTTPoly::from(&a)
-            })
-            .collect();
         KaheParams {
-            a_ntt,
+            seed: *seed,
+            a_ntt: OnceLock::new(),
             mu_kahe,
             t_modulus,
         }
@@ -314,13 +345,14 @@ impl KaheScheme for Kahe {
     /// `c_i = a_i·sk + t·e_i`, with a fresh `e_i ← D_σ`.
     fn enc_zero<R: CryptoRng + Rng>(rng: &mut R, pp: &KaheParams, k: &KaheKey) -> Ciphertext {
         let t = pp.t_modulus as i64;
+        let a_ntt = pp.a_ntt();
         let sk_ntt = KaheNTTPoly::from(k.inner());
         let total = pp.mu_kahe;
         let seeds = crate::fork_seeds(rng, total);
         let c = (0..total)
             .into_par_iter()
             .map(|i| {
-                let pad = pad_poly(&pp.a_ntt, &sk_ntt, i);
+                let pad = pad_poly(a_ntt, &sk_ntt, i);
                 let mut item_rng = ChaCha20Rng::from_seed(seeds[i]);
                 let e = dgauss::sample_poly(&mut item_rng);
                 let te = scale_error(&e, t);
@@ -338,12 +370,13 @@ impl KaheScheme for Kahe {
             pp.mu_kahe,
             "the ciphertext should be as wide as the parameters"
         );
+        let a_ntt = pp.a_ntt();
         let sk_ntt = KaheNTTPoly::from(k.inner());
         let total = c.len();
         (0..total)
             .into_par_iter()
             .map(|i| {
-                let pad = pad_poly(&pp.a_ntt, &sk_ntt, i);
+                let pad = pad_poly(a_ntt, &sk_ntt, i);
                 let raw = c[i] - pad;
                 poly_mod_t(&raw, pp.t_modulus)
             })
@@ -508,6 +541,32 @@ mod tests {
         assert_eq!(Kahe::dec(&pp, &c, &agg), m);
     }
 
+    /// `a` is expanded only when it is first used or `expand_a` is called, and
+    /// both give the same `a`.
+    #[test]
+    fn a_is_expanded_at_first_use_or_on_request() {
+        let seed = [16u8; 32];
+        let lazy = Kahe::setup(&seed, 3, PLAINTEXT_MODULUS);
+        let eager = Kahe::setup(&seed, 3, PLAINTEXT_MODULUS);
+        assert!(!lazy.a_is_expanded());
+        assert!(!eager.a_is_expanded());
+        eager.expand_a();
+        assert!(eager.a_is_expanded());
+        assert_eq!(lazy.a_ntt(), eager.a_ntt());
+        assert!(lazy.a_is_expanded());
+    }
+
+    /// Many parallel tasks reading `a` for the first time all get it. With the
+    /// expansion inside the cell's initialization, this hangs.
+    #[test]
+    fn first_use_from_parallel_tasks_gets_a() {
+        for round in 0..20u8 {
+            let pp = Kahe::setup(&[round; 32], 64, PLAINTEXT_MODULUS);
+            let total: usize = (0..64).into_par_iter().map(|_| pp.a_ntt().len()).sum();
+            assert_eq!(total, 64 * 64);
+        }
+    }
+
     #[test]
     #[should_panic(expected = "μ_kahe must be ≤")]
     fn setup_rejects_mu_above_max() {
@@ -643,7 +702,7 @@ mod tests {
         let unit_key = KaheKey(KahePoly::from_coeffs(one));
         let c_unit = encrypt(&mut rng, &pp, &unit_key, &m);
         let unmasked: Vec<KahePoly> = (0..pp.mu_kahe)
-            .map(|i| c_unit.polys()[i] - m[i] - KahePoly::from(&pp.a_ntt[i]))
+            .map(|i| c_unit.polys()[i] - m[i] - KahePoly::from(&pp.a_ntt()[i]))
             .collect();
         assert_scaled_noise(&pp, &unmasked);
     }

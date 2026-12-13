@@ -185,6 +185,8 @@ impl ProtocolParams {
     /// must be unpredictable and chosen by no party, and the arguments must be
     /// fixed before it is drawn.
     ///
+    /// KAHE's vector `a` is expanded at first use, or by [`Self::expand`].
+    ///
     /// # Panics
     ///
     /// If the number of servers is below 2 or not below the Shamir modulus
@@ -238,6 +240,16 @@ impl ProtocolParams {
     pub fn with_threshold(mut self, t: usize) -> Self {
         self.shamir = ShamirParams::new(t, self.shamir.n);
         self
+    }
+
+    /// Expands the parts of the CRS that are otherwise expanded at first use,
+    /// so that a client or the recipient doesn't pay for it in a round. This
+    /// is KAHE's vector `a`, which takes `μ` polynomials of 16 KiB each. A
+    /// server never uses it and doesn't need to call this. Calling it before
+    /// using the parameters from several threads also avoids expanding `a`
+    /// more than once.
+    pub fn expand(&self) {
+        self.kahe.expand_a();
     }
 
     pub fn n_servers(&self) -> usize {
@@ -456,7 +468,7 @@ mod tests {
         use crate::{CsPoly, KahePoly};
         let seed: Seed = core::array::from_fn(|i| i as u8);
         let pp = ProtocolParams::from_seed(&seed, 4, encoding, 8, 64);
-        let kahe_a = pp.kahe.a_ntt.iter().map(|a| {
+        let kahe_a = pp.kahe.a_ntt().iter().map(|a| {
             let a = KahePoly::from(a);
             a.coeffs()
                 .iter()
@@ -536,7 +548,7 @@ mod tests {
         };
         let pp = params(&[5; 32], 4, Encoding::Iblt, 8, 64);
         let again = params(&[5; 32], 4, Encoding::Iblt, 8, 64);
-        assert_eq!(pp.kahe.a_ntt, again.kahe.a_ntt);
+        assert_eq!(pp.kahe.a_ntt(), again.kahe.a_ntt());
         assert_eq!(pp.cs.a_ntt, again.cs.a_ntt);
         assert_eq!(pp.cs.b_matrix_ntt, again.cs.b_matrix_ntt);
         assert!(pp.cs.node_hash == again.cs.node_hash);
@@ -554,7 +566,7 @@ mod tests {
             assert_ne!(pp.cs.a_ntt, other.cs.a_ntt);
             assert_ne!(pp.cs.b_matrix_ntt, other.cs.b_matrix_ntt);
             assert!(pp.cs.node_hash != other.cs.node_hash);
-            assert_ne!(pp.kahe.a_ntt[0], other.kahe.a_ntt[0]);
+            assert_ne!(pp.kahe.a_ntt()[0], other.kahe.a_ntt()[0]);
         }
     }
 
@@ -572,7 +584,7 @@ mod tests {
         let config = config_seed(&seed, 4, Encoding::Iblt, 8, 64);
 
         let kahe = derive(&config, b"kahe");
-        for (i, a) in pp.kahe.a_ntt.iter().enumerate() {
+        for (i, a) in pp.kahe.a_ntt().iter().enumerate() {
             let expected = KahePoly::uniform(&mut CrsExpander::new(&kahe, b"a", i));
             assert_eq!(*a, KaheNTTPoly::from(&expected));
         }

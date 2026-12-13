@@ -3,11 +3,11 @@ use crate::bulletin::InMemoryBulletin;
 use crate::kahe::poly_mod_t;
 use crate::protocol::client::{seal_opening, Client};
 use crate::protocol::recipient::{Recipient, RecipientInput};
-use crate::protocol::server::{unseal, Server, ServerError};
+use crate::protocol::server::{unseal, Server, ServerError, ServerInput};
 use crate::protocol::PostFault;
-use crate::protocol::{ClientId, ServerId, SessionId};
+use crate::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId, LENGTH_BYTES};
 use crate::KahePoly;
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 /// These tests each run a single protocol execution, so one session id suffices.
@@ -62,6 +62,53 @@ fn full_round_is_thread_count_invariant() {
         .unwrap()
         .install(|| run_full_round_bytes(seed, 5, 6));
     assert_eq!(one, many);
+}
+
+/// Servers never expand KAHE's `a`, and their entries are accepted by a
+/// recipient whose parameters have it.
+#[test]
+fn servers_never_expand_kahe_a() {
+    let mut rng = ChaCha20Rng::from_seed([0x3A; 32]);
+    let seed: [u8; 32] = rng.gen();
+    let params =
+        || ProtocolParams::from_seed(&seed, 4, Encoding::NewtonGirard, 8, LENGTH_BYTES + 1);
+    let (pp, server_pp) = (params(), params());
+    pp.expand();
+    assert!(pp.kahe.a_is_expanded());
+    let mut round = Round::new(&mut rng, pp, SESSION);
+    let t = round.pp.kahe.t_modulus;
+    let mut sum = KahePoly::default();
+    for _ in 0..3 {
+        let m = rand_message_poly(&mut rng, t);
+        sum += m;
+        round.post_plaintext(&mut rng, &[m]);
+    }
+    let entries: Vec<_> = (0..round.server_keys.len())
+        .map(|i| {
+            let posts: Vec<_> = round
+                .posts
+                .iter()
+                .zip(&round.sealed)
+                .map(|(post, sealed)| {
+                    Some(ServerInput {
+                        commitment: &post.commitment,
+                        sealed_opening: &sealed[i],
+                    })
+                })
+                .collect();
+            let server = Server::new(&server_pp, ServerId(i as u32), &round.server_keys[i]);
+            Some(
+                server
+                    .run(&SESSION, &posts)
+                    .expect("the server's round should succeed"),
+            )
+        })
+        .collect();
+    let decrypted = round
+        .run_to_plaintext(&entries)
+        .expect("the recipient should accept the entries");
+    assert_eq!(decrypted.plaintext, vec![poly_mod_t(&sum, t)]);
+    assert!(!server_pp.kahe.a_is_expanded());
 }
 
 #[test]
