@@ -4,10 +4,10 @@
 use rayon::prelude::*;
 
 use crate::cs::{AggregatedOpening, Commitment, Cs, HidingMerkleCommitment};
-use crate::kahe::{lift_cs_to_kahe, Ciphertext, Kahe, KaheAggKey, KaheScheme};
-use crate::sss::ShamirSharing;
+use crate::kahe::{Ciphertext, Kahe, KaheScheme};
 use crate::{CsPoly, KahePoly};
 
+use super::key_share::recover_key;
 use super::{ClientId, DecodeError, PostFault, ProtocolParams, ServerId, SessionId};
 
 /// What the recipient takes from a complete client post: the ciphertext and
@@ -265,9 +265,7 @@ impl<'a> Recipient<'a> {
                 bad_entries,
             });
         }
-        let key = ShamirSharing::recover(&pp.shamir, &shares)
-            .expect("the shares of t distinct servers should give a key");
-        let key = KaheAggKey::from_component(lift_cs_to_kahe(&key));
+        let key = recover_key(pp, &shares);
         Ok(Decrypted {
             plaintext: Kahe::dec(&pp.kahe, &ciphertext, &key),
             bad_entries,
