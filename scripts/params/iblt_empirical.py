@@ -44,8 +44,17 @@ import os
 import sys
 import time
 
-from iblt_common import (Simulator, _load_lib, common_arguments, cp_upper, make_args,
-                         max_failures, peeling_factor, search_thetas, union_bound_log2)
+from iblt_common import (
+    Simulator,
+    _load_lib,
+    common_arguments,
+    cp_upper,
+    make_args,
+    max_failures,
+    peeling_factor,
+    search_thetas,
+    union_bound_log2,
+)
 
 
 def evaluate(sim, rho, theta, delta, trials, target, alpha):
@@ -60,8 +69,18 @@ def evaluate(sim, rho, theta, delta, trials, target, alpha):
     return ok, f, n, ub, time.time() - t0
 
 
-def search_theta(sim, rho, theta, target, alpha, trials, verbose, max_cells=None, guess=None,
-                 resolution=0.01):
+def search_theta(
+    sim,
+    rho,
+    theta,
+    target,
+    alpha,
+    trials,
+    verbose,
+    max_cells=None,
+    guess=None,
+    resolution=0.01,
+):
     """Smallest delta for this theta that passes the test, up to the relative
     resolution (the returned delta passes; the true smallest one is at most
     resolution * delta below it).
@@ -72,12 +91,15 @@ def search_theta(sim, rho, theta, target, alpha, trials, verbose, max_cells=None
     1.25x (2x without a guess) up to the cap.  Then binary search.  If the lower
     end itself passes (possible for small rho), the search continues below it.
     Returns None if no shape with theta*delta <= max_cells passes."""
+
     def test(delta):
         ok, f, n, ub, dt = evaluate(sim, rho, theta, delta, trials, target, alpha)
         if verbose:
-            print(f"    theta={theta:2d} delta={delta:6d}: {f} failures / {n} trials, "
-                  f"upper bound 2^{math.log2(ub):.2f}  {'pass' if ok else 'fail'}  ({dt:.1f}s)",
-                  flush=True)
+            print(
+                f"    theta={theta:2d} delta={delta:6d}: {f} failures / {n} trials, "
+                f"upper bound 2^{math.log2(ub):.2f}  {'pass' if ok else 'fail'}  ({dt:.1f}s)",
+                flush=True,
+            )
         return ok, (delta, f, n, ub)
 
     lo = max(2, math.floor(peeling_factor(theta) * rho / theta))
@@ -111,12 +133,24 @@ def search_theta(sim, rho, theta, target, alpha, trials, verbose, max_cells=None
             return best
         # the untested lower end passed: continue below it
         if verbose:
-            print(f"    theta={theta:2d}: passes at the peeling lower end, searching below", flush=True)
+            print(
+                f"    theta={theta:2d}: passes at the peeling lower end, searching below",
+                flush=True,
+            )
         lo = max(2, lo // 2)
 
 
-def empirical_shape(rho, target, alpha=0.05, trials_factor=10.0, resolution=0.01, workers=None,
-                    seed=1, thetas=None, verbose=False):
+def empirical_shape(
+    rho,
+    target,
+    alpha=0.05,
+    trials_factor=10.0,
+    resolution=0.01,
+    workers=None,
+    seed=1,
+    thetas=None,
+    verbose=False,
+):
     """Library interface (used by generate_params.py --empirical): the smallest shape
     (fewest cells) whose simulated failure rate passes the confidence test for the
     failure probability target, searched as in main().  Returns None if no shape is
@@ -124,83 +158,160 @@ def empirical_shape(rho, target, alpha=0.05, trials_factor=10.0, resolution=0.01
     the accepted test, the log2 of its Clopper-Pearson upper bound, the settings, and
     the best provable shape of the same search (float union bound, for reference)."""
     if not _load_lib():
-        print("warning: no C compiler found, using the slow pure-Python simulator", file=sys.stderr)
+        print(
+            "warning: no C compiler found, using the slow pure-Python simulator",
+            file=sys.stderr,
+        )
     trials = math.ceil(trials_factor / target)
     sim = Simulator(workers or os.cpu_count() or 1, seed)
     try:
+
         def solve(theta, pdelta, max_cells):
-            res = search_theta(sim, rho, theta, target, alpha, trials, verbose, max_cells,
-                               guess=pdelta, resolution=resolution)
+            res = search_theta(
+                sim,
+                rho,
+                theta,
+                target,
+                alpha,
+                trials,
+                verbose,
+                max_cells,
+                guess=pdelta,
+                resolution=resolution,
+            )
             if res is None:
                 return None
             delta, f, n, ub = res
             return delta, {"failures": f, "trials": n, "upper_log2": math.log2(ub)}
 
-        res = search_thetas(make_args(rho, target, thetas, quiet=not verbose), solve, report=False)
+        res = search_thetas(
+            make_args(rho, target, thetas, quiet=not verbose), solve, report=False
+        )
     finally:
         sim.close()
     if res["best"] is None:
         return None
     theta, delta, info = res["best"]
-    return dict(theta=theta, delta=delta, cells=theta * delta, alpha=alpha,
-                trials_per_shape=trials, resolution=resolution, seed=seed,
-                provable_float=res["provable"], **info)
+    return dict(
+        theta=theta,
+        delta=delta,
+        cells=theta * delta,
+        alpha=alpha,
+        trials_per_shape=trials,
+        resolution=resolution,
+        seed=seed,
+        provable_float=res["provable"],
+        **info,
+    )
 
 
 def main():
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap = argparse.ArgumentParser(
+        description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     common_arguments(ap)
-    ap.add_argument("--trials-factor", type=float, default=10.0,
-                    help="trials per tested shape = factor * 2^eps (default 10)")
-    ap.add_argument("--resolution", type=float, default=0.01,
-                    help="stop the binary search once the interval is below this fraction of delta "
-                         "(default 0.01; 0 = exact)")
-    ap.add_argument("--check", nargs=2, type=int, metavar=("THETA", "DELTA"),
-                    help="only simulate one shape (trials-factor * 2^eps trials) and report its "
-                         "failure rate and union bound")
-    ap.add_argument("--no-sim", action="store_true",
-                    help="no simulation, only compute the provable shapes")
+    ap.add_argument(
+        "--trials-factor",
+        type=float,
+        default=10.0,
+        help="trials per tested shape = factor * 2^eps (default 10)",
+    )
+    ap.add_argument(
+        "--resolution",
+        type=float,
+        default=0.01,
+        help="stop the binary search once the interval is below this fraction of delta "
+        "(default 0.01; 0 = exact)",
+    )
+    ap.add_argument(
+        "--check",
+        nargs=2,
+        type=int,
+        metavar=("THETA", "DELTA"),
+        help="only simulate one shape (trials-factor * 2^eps trials) and report its "
+        "failure rate and union bound",
+    )
+    ap.add_argument(
+        "--no-sim",
+        action="store_true",
+        help="no simulation, only compute the provable shapes",
+    )
     args = ap.parse_args()
-    args.target = 2.0 ** -args.eps
+    args.target = 2.0**-args.eps
 
     if not args.no_sim and not _load_lib():
-        print("warning: no C compiler found, using the slow pure-Python simulator", file=sys.stderr)
+        print(
+            "warning: no C compiler found, using the slow pure-Python simulator",
+            file=sys.stderr,
+        )
     trials = math.ceil(args.trials_factor / args.target)
     if trials > 1e9 and not args.no_sim:
-        print(f"warning: {trials:.2e} trials per tested shape; consider --no-sim or a "
-              f"smaller eps", file=sys.stderr)
+        print(
+            f"warning: {trials:.2e} trials per tested shape; consider --no-sim or a "
+            f"smaller eps",
+            file=sys.stderr,
+        )
     sim = Simulator(args.workers, args.seed)
     try:
         if args.check:
             theta, delta = args.check
             t0 = time.time()
             f, n, _ = sim.run(args.rho, theta, delta, trials)
-            print(f"rho={args.rho} theta={theta} delta={delta} ({theta * delta} cells): "
-                  f"{f} failures / {n} trials, rate {f / n:.3e}, "
-                  f"{100 * (1 - args.alpha):.0f}% upper bound 2^{math.log2(cp_upper(f, n, args.alpha)):.2f} "
-                  f"({time.time() - t0:.1f}s)")
+            print(
+                f"rho={args.rho} theta={theta} delta={delta} ({theta * delta} cells): "
+                f"{f} failures / {n} trials, rate {f / n:.3e}, "
+                f"{100 * (1 - args.alpha):.0f}% upper bound 2^{math.log2(cp_upper(f, n, args.alpha)):.2f} "
+                f"({time.time() - t0:.1f}s)"
+            )
             if not args.no_bound:
-                print(f"exact union bound: 2^{union_bound_log2(args.rho, theta, delta):.2f}")
+                print(
+                    f"exact union bound: 2^{union_bound_log2(args.rho, theta, delta):.2f}"
+                )
             return
 
-        print(f"rho={args.rho}, target failure probability 2^-{args.eps:g} = {args.target:.3g}"
-              f" (key collisions not included)", flush=True)
+        print(
+            f"rho={args.rho}, target failure probability 2^-{args.eps:g} = {args.target:.3g}"
+            f" (key collisions not included)",
+            flush=True,
+        )
         if not args.no_sim:
-            print(f"empirical: {100 * (1 - args.alpha):.0f}% confidence, {trials} trials per tested "
-                  f"shape, {args.workers} workers", flush=True)
+            print(
+                f"empirical: {100 * (1 - args.alpha):.0f}% confidence, {trials} trials per tested "
+                f"shape, {args.workers} workers",
+                flush=True,
+            )
         print(flush=True)
 
         def solve(theta, pdelta, max_cells):
-            res = search_theta(sim, args.rho, theta, args.target, args.alpha, trials, not args.quiet,
-                               max_cells, guess=pdelta, resolution=args.resolution)
+            res = search_theta(
+                sim,
+                args.rho,
+                theta,
+                args.target,
+                args.alpha,
+                trials,
+                not args.quiet,
+                max_cells,
+                guess=pdelta,
+                resolution=args.resolution,
+            )
             if res is None:
                 return None
             delta, f, n, ub = res
-            bound = "-" if args.no_bound else f"2^{union_bound_log2(args.rho, theta, delta):.2f}"
+            bound = (
+                "-"
+                if args.no_bound
+                else f"2^{union_bound_log2(args.rho, theta, delta):.2f}"
+            )
             return delta, [f"{f}/{n}", f"2^{math.log2(ub):.2f}", bound]
 
-        search_thetas(args, solve, ["failures/trials", "upper bound", "union bound"], "empirical",
-                      simulate=not args.no_sim)
+        search_thetas(
+            args,
+            solve,
+            ["failures/trials", "upper bound", "union bound"],
+            "empirical",
+            simulate=not args.no_sim,
+        )
     finally:
         sim.close()
 
