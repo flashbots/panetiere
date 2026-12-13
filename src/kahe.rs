@@ -23,6 +23,7 @@
 //!   representatives in `[−(t−1)/2, (t−1)/2]`. Aggregate decryption returns
 //!   `Σm mod t`.
 
+use crate::crs::{CrsExpander, Seed};
 use crate::dgauss;
 use crate::packing::{
     add_unpacked_poly64, bits_for_signed64, pack_poly64, poly_packed_len64, MAX_BITS64,
@@ -260,11 +261,14 @@ pub(crate) fn poly_mod_t(poly: &KahePoly, t: u64) -> KahePoly {
 pub(crate) struct Kahe;
 
 impl Kahe {
-    pub(crate) fn setup_with_dims<R: Rng>(
-        rng: &mut R,
-        mu_kahe: usize,
-        t_modulus: u64,
-    ) -> KaheParams {
+    /// Parameters for `μ = mu_kahe` polynomials and plaintext modulus
+    /// `t_modulus`, with the vector `a` derived from `seed` (see
+    /// [`crate::crs`]) and sampled in coefficient form.
+    ///
+    /// Sampling in the NTT domain would save `μ` forward NTTs, but the `a`
+    /// derived from a seed would then depend on the NTT's root of unity and
+    /// evaluation order, which another implementation may choose differently.
+    pub(crate) fn setup(seed: &Seed, mu_kahe: usize, t_modulus: u64) -> KaheParams {
         assert!(mu_kahe >= 1, "μ_kahe must be ≥ 1");
         assert!(
             mu_kahe <= MU_MAX,
@@ -275,17 +279,13 @@ impl Kahe {
             t_modulus <= (KAHE_MODULUS_OVER_TWO / dgauss::MAX_ABS) as u64,
             "t_modulus · MAX_ABS must stay below q/2, so that errors scale without a reduction"
         );
-        // Sample directly NTT-resident — uniform-in-NTT slot is statistically
-        // equivalent to NTT(uniform coeff poly) and saves `μ` forward NTTs.
-        let a_ntt: Vec<KaheNTTPoly> = {
-            let mut values: Vec<_> = std::iter::repeat_with(KaheNTTPoly::default)
-                .take(mu_kahe)
-                .collect();
-            for value in &mut values {
-                value.fill_random(rng);
-            }
-            values
-        };
+        let a_ntt: Vec<KaheNTTPoly> = (0..mu_kahe)
+            .into_par_iter()
+            .map(|i| {
+                let a = KahePoly::uniform(&mut CrsExpander::new(seed, b"a", i));
+                KaheNTTPoly::from(&a)
+            })
+            .collect();
         KaheParams {
             a_ntt,
             mu_kahe,
@@ -391,7 +391,7 @@ mod tests {
     }
 
     fn one_poly<R: Rng>(rng: &mut R) -> KaheParams {
-        Kahe::setup_with_dims(rng, 1, PLAINTEXT_MODULUS)
+        Kahe::setup(&rng.gen(), 1, PLAINTEXT_MODULUS)
     }
 
     fn rand_message_poly<R: Rng>(rng: &mut R, t: u64) -> KahePoly {
@@ -497,7 +497,7 @@ mod tests {
     #[test]
     fn round_trip_wide_mu() {
         let mut rng = ChaCha20Rng::from_seed([13u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 20, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 20, PLAINTEXT_MODULUS);
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
@@ -512,7 +512,7 @@ mod tests {
     #[should_panic(expected = "μ_kahe must be ≤")]
     fn setup_rejects_mu_above_max() {
         let mut rng = ChaCha20Rng::from_seed([14u8; 32]);
-        Kahe::setup_with_dims(&mut rng, MU_MAX + 1, PLAINTEXT_MODULUS);
+        Kahe::setup(&rng.gen(), MU_MAX + 1, PLAINTEXT_MODULUS);
     }
 
     #[test]
@@ -520,13 +520,13 @@ mod tests {
     fn setup_rejects_t_that_overflows_the_scaling() {
         let mut rng = ChaCha20Rng::from_seed([15u8; 32]);
         let t = (KAHE_MODULUS_OVER_TWO / dgauss::MAX_ABS) as u64 + 1;
-        Kahe::setup_with_dims(&mut rng, 1, t);
+        Kahe::setup(&rng.gen(), 1, t);
     }
 
     #[test]
     fn additive_homomorphism_wide_mu() {
         let mut rng = ChaCha20Rng::from_seed([17u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 12, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 12, PLAINTEXT_MODULUS);
         let n = 5;
         let keys: Vec<KaheKey> = (0..n).map(|_| Kahe::gen(&mut rng, &pp)).collect();
         let msgs: Vec<Vec<KahePoly>> = (0..n)
@@ -619,7 +619,7 @@ mod tests {
     #[test]
     fn ciphertext_is_message_plus_pad_plus_scaled_noise() {
         let mut rng = ChaCha20Rng::from_seed([45u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 16, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 16, PLAINTEXT_MODULUS);
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn ciphertext_is_its_ring_elements_packed_one_after_the_other() {
         let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 5, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 5, PLAINTEXT_MODULUS);
         let c = rand_ciphertext(&mut rng, &pp);
         let mut serial = Vec::new();
         for p in c.polys() {
@@ -694,7 +694,7 @@ mod tests {
     #[test]
     fn ciphertexts_sum_from_their_bytes() {
         let mut rng = ChaCha20Rng::from_seed([5u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 3, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 3, PLAINTEXT_MODULUS);
         let cs: Vec<Ciphertext> = (0..5).map(|_| rand_ciphertext(&mut rng, &pp)).collect();
         let bytes: Vec<Vec<u8>> = cs.iter().map(Ciphertext::to_bytes).collect();
         let inputs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
@@ -718,7 +718,7 @@ mod tests {
     #[test]
     fn ciphertexts_that_dont_parse_are_named() {
         let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 2, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 2, PLAINTEXT_MODULUS);
         let good = rand_ciphertext(&mut rng, &pp).to_bytes();
         let mut longer = rand_ciphertext(&mut rng, &pp);
         longer.0.push(KahePoly::rand_poly(&mut rng));
@@ -743,7 +743,7 @@ mod tests {
     #[test]
     fn long_sums_name_the_input_that_doesnt_parse() {
         let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 1, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 1, PLAINTEXT_MODULUS);
         let cs: Vec<Ciphertext> = (0..100).map(|_| rand_ciphertext(&mut rng, &pp)).collect();
         let bytes: Vec<Vec<u8>> = cs.iter().map(Ciphertext::to_bytes).collect();
         let mut inputs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();

@@ -3,7 +3,6 @@
 //! children, after Chipmunk. The hash is linear in the digits, so the paths
 //! of several openings sum slot by slot to a path under the summed root.
 
-use rand::Rng;
 use rayon::prelude::*;
 
 use crate::hvc_stream::StreamingHvcDot;
@@ -14,14 +13,18 @@ const LEVEL: usize = 2 * HVC_WIDTH;
 
 /// `h ∈ R_{q_hvc}^{2·HVC_WIDTH}`: the Ring-SIS hash of a node from the digits
 /// of its two children.
+#[derive(PartialEq, Eq)]
 pub(crate) struct NodeHash {
     dot: StreamingHvcDot,
 }
 
 impl NodeHash {
-    pub(crate) fn init<R: Rng>(rng: &mut R) -> Self {
+    /// The hash with `h = h₀ ‖ h₁`: polynomial `d` of `h₀` multiplies digit
+    /// `d` of the left child, and polynomial `d` of `h₁` digit `d` of the
+    /// right child.
+    pub(crate) fn new(h: &[HvcPoly; LEVEL]) -> Self {
         NodeHash {
-            dot: StreamingHvcDot::init(rng, LEVEL),
+            dot: StreamingHvcDot::new(h),
         }
     }
 
@@ -138,7 +141,7 @@ mod tests {
     #[test]
     fn paths_walk_from_their_leaf_to_the_root() {
         let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
-        let hash = NodeHash::init(&mut rng);
+        let hash = NodeHash::new(&core::array::from_fn(|_| HvcPoly::rand_poly(&mut rng)));
         for leaves in [2usize, 4, 8] {
             let labels: Vec<HvcPoly> = (0..leaves).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
             let tree = Tree::build(labels.clone(), &hash);
@@ -167,7 +170,7 @@ mod tests {
     #[test]
     fn one_leaf_is_the_root() {
         let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
-        let hash = NodeHash::init(&mut rng);
+        let hash = NodeHash::new(&core::array::from_fn(|_| HvcPoly::rand_poly(&mut rng)));
         let label = HvcPoly::rand_poly(&mut rng);
         let tree = Tree::build(vec![label], &hash);
         assert_eq!(tree.depth(), 0);
@@ -181,7 +184,7 @@ mod tests {
     #[should_panic(expected = "power of two")]
     fn rejects_three_leaves() {
         let mut rng = ChaCha20Rng::from_seed([9u8; 32]);
-        let hash = NodeHash::init(&mut rng);
+        let hash = NodeHash::new(&core::array::from_fn(|_| HvcPoly::rand_poly(&mut rng)));
         Tree::build(vec![HvcPoly::default(); 3], &hash);
     }
 }

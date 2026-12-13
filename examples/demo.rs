@@ -11,7 +11,7 @@ use panetiere::protocol::client::Client;
 use panetiere::protocol::recipient::Recipient;
 use panetiere::protocol::server::Server;
 use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 const N_SERVERS: usize = 4;
@@ -33,8 +33,8 @@ fn main() {
 
     // The setup sizes the multiset encoding for "this many messages of this
     // many bytes", and that fixes the KAHE width every client must contribute.
-    let pp = ProtocolParams::setup(
-        &mut rng,
+    let pp = ProtocolParams::from_seed(
+        &rng.gen(),
         N_SERVERS,
         Encoding::Iblt,
         messages.len(),

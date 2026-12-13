@@ -1,8 +1,6 @@
 use clap::{Args, ValueEnum};
 use eyre::ensure;
 use panetiere::protocol::{self, ProtocolParams};
-use rand::SeedableRng as _;
-use rand_chacha::ChaCha20Rng;
 use serde::{Deserialize, Serialize};
 
 /// Round shape shared by every node. Every node must get the same values,
@@ -68,10 +66,11 @@ impl Setup {
 
         let mut seed = [0u8; 32];
         seed[..8].copy_from_slice(&self.seed.to_le_bytes());
-        let mut rng = ChaCha20Rng::from_seed(seed);
-        // a frame also holds the message's length in 4 bytes.
-        let protocol = ProtocolParams::setup(
-            &mut rng,
+        // A seed from the configuration is only fit for a simulation: in a
+        // deployment, no party may choose it. A frame also holds the message's
+        // length in 4 bytes.
+        let protocol = ProtocolParams::from_seed(
+            &seed,
             self.servers,
             self.encoding.into(),
             self.messages,

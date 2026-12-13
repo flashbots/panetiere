@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use crate::cs::{beta_agg_hvc, HidingMerkleCommitment, BETA_CS, KAPPA_CS, MU_CS, R_BOUND};
 use crate::iblt::IBLT_OMEGA;
 use crate::kahe::SIGMA;
-use crate::mse::{Mse, MultisetEncoding, EPS_MSE, KEY_BYTES};
+use crate::mse::{Mse, MultisetEncoding, EPS_MSE};
 use crate::ng::NG_OMEGA;
 use crate::protocol::{
     element_bytes, setup_one_poly, Encoding, ProtocolParams, LENGTH_BYTES, NONCE_BYTES,
@@ -68,12 +68,7 @@ fn constants_match_reference() {
     assert_eq!(int(&r, "/chipmunk/beta_agg"), u64::from(beta_agg_hvc()));
 
     let gamma = int(&r, "/setting/gamma") as usize;
-    let cs = HidingMerkleCommitment::setup_with_dims(
-        &mut ChaCha20Rng::from_seed([0; 32]),
-        gamma,
-        MU_CS,
-        KAPPA_CS,
-    );
+    let cs = HidingMerkleCommitment::setup(&[0; 32], gamma, MU_CS, KAPPA_CS);
     assert_eq!(int(&r, "/chipmunk/xi"), cs.xi() as u64);
     assert_eq!(int(&r, "/chipmunk/tau"), cs.depth() as u64);
 }
@@ -108,8 +103,7 @@ fn parameter_file(r: &Value, setting: &Setting) -> Value {
         n_servers,
         frame_bytes,
     } = *setting;
-    let mut rng = ChaCha20Rng::from_seed([0; 32]);
-    let pp = ProtocolParams::setup(&mut rng, n_servers, encoding, capacity, frame_bytes);
+    let pp = ProtocolParams::from_seed(&[0; 32], n_servers, encoding, capacity, frame_bytes);
     let mse = match &pp.mse {
         Mse::Iblt(iblt) => {
             let (theta, delta) = iblt.shape();
@@ -175,7 +169,7 @@ fn parameter_file(r: &Value, setting: &Setting) -> Value {
 /// The longest frame whose encoding fits `MU_MAX` polynomials.
 fn largest_frame(encoding: Encoding, capacity: usize) -> usize {
     let fits = |frame: usize| {
-        let mse = Mse::new(encoding, capacity, element_bytes(frame), [0; KEY_BYTES]);
+        let mse = Mse::setup(&[0; 32], encoding, capacity, element_bytes(frame));
         mse.n_scalars().div_ceil(N) <= MU_MAX
     };
     let (mut fitting, mut too_long) = (LENGTH_BYTES, 2 * LENGTH_BYTES);
