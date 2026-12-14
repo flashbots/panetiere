@@ -1,6 +1,8 @@
 name: Lean
 
-# Only the Lean project: the Rust jobs are in ci.yml.
+# Only the Lean project: the Rust jobs are in ci.yml. Because of the path
+# filter the job does not run on Rust-only PRs, so it must not be made a
+# required check: GitHub would wait for a check that never starts.
 on:
   push:
     branches: [main]
@@ -19,16 +21,17 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  build:
+  lean:
+    name: Lean build
     runs-on: ubuntu-latest
     # Mathlib comes prebuilt, but ArkLib and the libraries it brings do not.
-    # The first build after the manifest changes compiles them from source,
-    # which takes about 40 minutes on a runner; every later run restores
-    # them from the GitHub cache and takes a few minutes.
+    # The first build that imports them compiles them from source, which
+    # takes about 40 minutes on a runner; every later run restores them from
+    # the GitHub cache and takes a few minutes.
     timeout-minutes: 90
     steps:
       # The build tree is about 12 GB and the runner's disk is not much bigger.
-      - uses: jlumbroso/free-disk-space@v2.0.0
+      - uses: jlumbroso/free-disk-space@ceedf095f4ec1a097402bc6bd80831f2e1a6fde6 # v2.0.0
         with:
           tool-cache: false
           android: true
@@ -37,17 +40,36 @@ jobs:
           large-packages: false
           docker-images: false
           swap-storage: false
-      - uses: actions/checkout@v4
-      # Installs elan and the toolchain from lean/lean-toolchain, downloads the
-      # Mathlib cache, restores lean/.lake from the GitHub cache (keyed on the
-      # toolchain and the manifest) and runs `lake build`. The style linters,
-      # including the license header check, run as part of the build.
-      - uses: leanprover/lean-action@v1.7.1
+      - uses: actions/checkout@v7
+      # Installs elan and the toolchain from lean/lean-toolchain, clones the
+      # dependencies and downloads the Mathlib cache. The build is a separate
+      # step below, after the cache of the other dependencies is restored,
+      # because that cache must land on top of the clones.
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee # v1.7.1
         with:
           lake-package-directory: lean
           auto-config: false
-          build: true
+          build: false
           test: false
           lint: false
           use-mathlib-cache: true
-          use-github-cache: true
+          use-github-cache: false
+      # Only what is expensive to rebuild: the build output of the dependencies
+      # that have no prebuilt cache (about 0.5 GB compressed), not Mathlib's,
+      # which `lake exe cache get` restores above, and not the whole 12 GB
+      # tree, which would push everything else out of the repository's 10 GB
+      # cache. The key changes with our sources, because importing a new
+      # dependency module builds it, and an older entry is a valid start.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            lean/.lake/packages/*/.lake/build
+            !lean/.lake/packages/mathlib/**
+            !lean/.lake/packages/**/*.setup.json
+          key: lean-deps-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/Panetiere.lean', 'lean/Panetiere/**') }}
+          restore-keys: |
+            lean-deps-${{ runner.os }}-${{ hashFiles('lean/lean-toolchain', 'lean/lake-manifest.json') }}-
+      # The style linters, including the license header check, run as part
+      # of the build.
+      - run: lake build
+        working-directory: lean
