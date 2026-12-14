@@ -120,4 +120,8 @@ EOF
 
 incus file pull "$name/home/benchmark/panetiere/paper_bench.csv" "$out/"
 incus exec "$name" -- tar --create --gzip --directory=/home/benchmark/panetiere/target criterion >"$out/criterion.tar.gz"
+# The checkout happens in the container, so the commit is known only now.
+commit=$(incus exec "$name" --user "$uid" --group "$uid" --env HOME=/home/benchmark \
+    -- git -C /home/benchmark/panetiere rev-parse HEAD)
+echo "commit: $commit" | tee --append "$out/host.txt"
 echo "Results in $out"

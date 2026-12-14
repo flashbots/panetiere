@@ -178,7 +178,7 @@ The timer runs every Sunday at 03:00 UTC. To run it now:
 sudo systemctl start panetiere-benchmark.service
 ```
 
-Each run makes a directory in `/var/lib/panetiere-benchmark`, named by its start time in UTC, with `host.txt` (the host's state), `run.log`, `paper_bench.csv` and `criterion.tar.gz`. Criterion compares each run with the one before, as its results stay in the container.
+Each run makes a directory in `/var/lib/panetiere-benchmark`, named by its start time in UTC, with `host.txt` (the host's state and the commit measured), `run.log`, `paper_bench.csv` and `criterion.tar.gz`. Criterion compares each run with the one before, as its results stay in the container.
 
 The settings are environment variables, all optional. Set them with `sudo systemctl edit panetiere-benchmark.service`, as `Environment=` lines under `[Service]`:
 
