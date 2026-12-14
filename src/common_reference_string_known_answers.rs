@@ -10,27 +10,27 @@ pub(crate) const KNOWN_IBLT_MU: usize = 2;
 pub(crate) const KNOWN_IBLT_KAHE_A: &str =
     "d163116b1293232ac09769929ced49b7891da88cd10cc7c6a4c73ee5bff0ad9e";
 pub(crate) const KNOWN_IBLT_LEAF_A: &str =
-    "b7af3fd25b502b23c56840755e46bde26aa37437287ba0608b999ce544ca86c4";
+    "5b09b520d795d6b8c1fd7b7a35ef690ae1c792125efbdc34679990b6aa8c8444";
 pub(crate) const KNOWN_IBLT_LEAF_B: &str =
-    "4075259e2870db584ad1600550690ba4a24e78320bfdedd55d0d246d174e6d2d";
-pub(crate) const KNOWN_IBLT_VCOM_G: &str =
-    "086b942a251ef8ae2014e32fecb251744243f58e5595a0479528ca9214681b42";
-pub(crate) const KNOWN_IBLT_VCOM_H: &str =
-    "46dccf24ff771c33e14a9f7b5d735ac2636d1847bac39751b17d064629d4bcb2";
+    "403e417f1316e8d44f971c4576ea650b7c72f73440d3287e2e2fc9f2a136a531";
+pub(crate) const KNOWN_IBLT_CHIPMUNK_VECTOR_COMMITMENT_G: &str =
+    "a4d6ff4a05185ab7678cee74405b81e984c5a7fd8c3e412891ae3b7560167ad6";
+pub(crate) const KNOWN_IBLT_CHIPMUNK_VECTOR_COMMITMENT_H: &str =
+    "ca0c35015e1888f6de210de11372b3ba12040267c78b503dee37143c8acafdb4";
 pub(crate) const KNOWN_IBLT_KEY: &str =
     "b742f2c7aeb1bcd47b54ca09a6368abff6e180ff05583655a7bc2d94435f86be";
 pub(crate) const KNOWN_NG_MU: usize = 1;
 pub(crate) const KNOWN_NG_KAHE_A: &str =
     "d24d5da30a7b08e66c0d89eac69562cdb42eba4ee93279592281534c07615cb3";
 pub(crate) const KNOWN_NG_LEAF_A: &str =
-    "a674a142250422e76b893b379c8d0468e66fa6841de0b1d16ed9c26b25fc78ee";
+    "95b9523ef1442f43568e6f4145ea0180d2ec5206259bb6e688f2b27a22e3da28";
 pub(crate) const KNOWN_NG_LEAF_B: &str =
-    "d0f59fb2a6dd0f46d396fecf1eb3de3dec7656e1ccb532cde0093a4f5fa233f2";
-pub(crate) const KNOWN_NG_VCOM_G: &str =
-    "f3d6be6246004189ccd27c7eab58424a6d7e87f80f5b6ed7e8071ddc70be3681";
-pub(crate) const KNOWN_NG_VCOM_H: &str =
-    "91e5a37cadd1fb64ede0b310cc9a54ceb460e43e29522e4b13e26086eab723d5";
+    "cd4f1e8faccb13c8986b4839678d6bc14fe20cf0f6d0f10638072b55a768d5d7";
+pub(crate) const KNOWN_NG_CHIPMUNK_VECTOR_COMMITMENT_G: &str =
+    "5691c6afd5f4451beae92920de9b4df3b5c9cbe272a46c4f7a1b1051da28eb94";
+pub(crate) const KNOWN_NG_CHIPMUNK_VECTOR_COMMITMENT_H: &str =
+    "ed20be91d3b66a2396da36c0f05fce26b6182644905b86ebadecef826416287c";
 pub(crate) const KNOWN_LEAF_MU3_A: &str =
-    "cb47e9f5a2190ee4da80335525a5bd348cbb36121e0ee8aec24d7077e50258d1";
+    "d092cc11e00ebd54962f5fb5d61397e219d9df711b377b7b79df9508ceaae21f";
 pub(crate) const KNOWN_LEAF_MU3_B: &str =
-    "d63faa50faccab55fb988949d559db39e03e203141807486dca42117a6d1ed2e";
+    "ea327254b6a779e2cf90c9d4523c68db1900176af741e3656ea8fa777a59318e";

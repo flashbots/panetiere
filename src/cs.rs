@@ -107,9 +107,9 @@ pub(crate) struct LeafHash {
 }
 
 impl LeafHash {
-    /// The hash for `ξ = xi` elements, from the vector commitment's seed. The
-    /// input `u` holds the `κ′ = HVC_WIDTH` digits of each element in turn, so
-    /// `g_i` multiplies digit `d` of element `k` for `i = k·κ′ + d`.
+    /// The hash for `ξ = xi` elements, from the Chipmunk vector commitment's
+    /// seed. The input `u` holds the `κ′ = HVC_WIDTH` digits of each element in
+    /// turn, so `g_i` multiplies digit `d` of element `k` for `i = k·κ′ + d`.
     fn setup(seed: &Seed, xi: usize) -> Self {
         let g: Vec<HvcPoly> = (0..xi * HVC_WIDTH)
             .map(|i| HvcPoly::uniform(&mut Expander::new(seed, b"g", i)))
@@ -464,9 +464,10 @@ impl HidingMerkleCommitment {
     }
 
     /// Parameters for `num_servers` servers, with `μ_cs = mu_cs` and
-    /// `κ_cs = kappa_cs`, derived from `seed` (see [`crate::common_reference_string`]). As in the
-    /// paper, the hiding vector commitment consists of the leaf commitment and
-    /// the vector commitment, and each gets its own child of `seed`.
+    /// `κ_cs = kappa_cs`, derived from `seed` (see
+    /// [`crate::common_reference_string`]). As in the paper, the hiding vector
+    /// commitment consists of the leaf commitment and the Chipmunk vector
+    /// commitment, and each gets its own child of `seed`.
     pub(crate) fn setup(
         seed: &Seed,
         num_servers: usize,
@@ -476,9 +477,12 @@ impl HidingMerkleCommitment {
         assert!(mu_cs >= 1, "μ_cs must be ≥ 1");
         assert!(kappa_cs >= 1, "κ_cs must be ≥ 1");
         let (beta_cs, r_bound, beta_agg_hvc) = (BETA_CS, R_BOUND, beta_agg_hvc());
-        let (leaf, vcom) = (derive(seed, b"leaf"), derive(seed, b"vcom"));
+        let (leaf_commitment, chipmunk_vector_commitment) = (
+            derive(seed, b"leaf_commitment"),
+            derive(seed, b"chipmunk_vector_commitment"),
+        );
         let uniform = |label: &[u8], index: usize| {
-            let mut expander = Expander::new(&leaf, label, index);
+            let mut expander = Expander::new(&leaf_commitment, label, index);
             CsNTTPoly::from(&CsPoly::uniform(&mut expander))
         };
         let a_ntt: Vec<CsNTTPoly> = (0..kappa_cs).map(|j| uniform(b"a", j)).collect();
@@ -489,9 +493,9 @@ impl HidingMerkleCommitment {
                     .collect()
             })
             .collect();
-        let leaf_hash = LeafHash::setup(&vcom, 1 + mu_cs);
+        let leaf_hash = LeafHash::setup(&chipmunk_vector_commitment, 1 + mu_cs);
         let node_hash = NodeHash::new(&core::array::from_fn(|i| {
-            HvcPoly::uniform(&mut Expander::new(&vcom, b"h", i))
+            HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"h", i))
         }));
         // Chipmunk tree is over the per-server leaf labels.
         let n_leaves = num_servers.next_power_of_two().max(2);
@@ -2311,7 +2315,7 @@ mod tests {
     fn g_i_multiplies_digit_d_of_element_k() {
         let seed = [9; 32];
         let pp = HidingMerkleCommitment::setup(&seed, 4, 3, KAPPA_CS);
-        let vcom = derive(&seed, b"vcom");
+        let chipmunk_vector_commitment = derive(&seed, b"chipmunk_vector_commitment");
         let mut one = [0i32; POLY_N];
         one[0] = 1;
         for k in 0..pp.xi() {
@@ -2319,21 +2323,22 @@ mod tests {
                 let i = k * HVC_WIDTH + d;
                 let mut u = vec![HvcPoly::default(); pp.xi() * HVC_WIDTH];
                 u[i] = HvcPoly::from_coeffs(one);
-                let g_i = HvcPoly::uniform(&mut Expander::new(&vcom, b"g", i));
+                let g_i =
+                    HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"g", i));
                 assert_eq!(pp.leaf_hash.hash(&u), g_i, "k = {k}, d = {d}");
             }
         }
     }
 
-    /// The leaf hash's `g` is the part labeled `g` of the vector commitment's
-    /// seed.
+    /// The leaf hash's `g` is the part labeled `g` of the Chipmunk vector
+    /// commitment's seed.
     #[test]
     fn setup_reads_g_from_the_seed() {
         let seed = [9; 32];
         let pp = HidingMerkleCommitment::setup(&seed, 4, MU_CS, KAPPA_CS);
-        let vcom = derive(&seed, b"vcom");
+        let chipmunk_vector_commitment = derive(&seed, b"chipmunk_vector_commitment");
         let g: Vec<HvcPoly> = (0..pp.xi() * HVC_WIDTH)
-            .map(|i| HvcPoly::uniform(&mut Expander::new(&vcom, b"g", i)))
+            .map(|i| HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"g", i)))
             .collect();
         assert!(pp.leaf_hash.dot == StreamingHvcDot::new(&g));
     }

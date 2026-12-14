@@ -21,13 +21,13 @@
 //! | Seed | Child or part | Label | Contents |
 //! |---|---|---|---|
 //! | root | child | `config ‖ e ‖ γ ‖ C ‖ L` | the configuration's seed: `e` is 0 for the IBLT and 1 for NG, `γ` the number of servers, `C` the capacity, `L` the frame length |
-//! | configuration | child | `kahe`, `avc`, `mse` | the seeds of KAHE, the AVC and the MSE |
+//! | configuration | child | `kahe`, `hiding_vector_commitment`, `mse` | the seeds of KAHE, the hiding vector commitment and the MSE |
 //! | KAHE | part | `a` | `a`: `μ` polynomials mod `q` |
-//! | AVC | child | `leaf`, `vcom` | the seeds of the leaf commitment and the vector commitment |
-//! | leaf | part | `a` | `a`: `κ_cs` polynomials mod `p` |
-//! | leaf | part | `b` | `B`: `μ_cs·κ_cs` polynomials mod `p`; entry `(k, j)` is polynomial `k·κ_cs + j` |
-//! | vcom | part | `g` | `g`: `ξ·κ′` polynomials mod `q_hvc`, `ξ = 1 + μ_cs`; `g_i` multiplies digit `d` of leaf element `k` for `i = k·κ′ + d`, where element 0 is `c¹ = aᵀr`, elements 1 to `μ_cs` are the entries of `c² = Br + s` in order, and digit 0 is the least significant of the base-`(2η+1)` decomposition |
-//! | vcom | part | `h` | `h₀ ‖ h₁`: `2κ′` polynomials mod `q_hvc`; polynomial `d` of `h₀` multiplies digit `d` of the left child, and polynomial `d` of `h₁` digit `d` of the right child |
+//! | hiding vector commitment | child | `leaf_commitment`, `chipmunk_vector_commitment` | the seeds of the leaf commitment and the Chipmunk vector commitment |
+//! | leaf commitment | part | `a` | `a`: `κ_cs` polynomials mod `p` |
+//! | leaf commitment | part | `b` | `B`: `μ_cs·κ_cs` polynomials mod `p`; entry `(k, j)` is polynomial `k·κ_cs + j` |
+//! | Chipmunk vector commitment | part | `g` | `g`: `ξ·κ′` polynomials mod `q_hvc`, `ξ = 1 + μ_cs`; `g_i` multiplies digit `d` of leaf element `k` for `i = k·κ′ + d`, where element 0 is `c¹ = aᵀr`, elements 1 to `μ_cs` are the entries of `c² = Br + s` in order, and digit 0 is the least significant of the base-`(2η+1)` decomposition |
+//! | Chipmunk vector commitment | part | `h` | `h₀ ‖ h₁`: `2κ′` polynomials mod `q_hvc`; polynomial `d` of `h₀` multiplies digit `d` of the left child, and polynomial `d` of `h₁` digit `d` of the right child |
 //! | MSE (IBLT only) | part | `key` | the IBLT's PRF key: 16 bytes |
 //!
 //! `μ = ⌈s/N⌉`, where `s` is the number of plaintext scalars the
@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn derived_seeds_differ_by_label_and_parent() {
         let base = derive(&[0; SEED_BYTES], b"kahe");
-        assert_ne!(base, derive(&[0; SEED_BYTES], b"avc"));
+        assert_ne!(base, derive(&[0; SEED_BYTES], b"hiding_vector_commitment"));
         assert_ne!(base, derive(&[1; SEED_BYTES], b"kahe"));
         assert_eq!(base, derive(&[0; SEED_BYTES], b"kahe"));
     }

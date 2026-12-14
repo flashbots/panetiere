@@ -100,35 +100,43 @@ def config_seed(seed, n_servers, encoding, capacity, frame_bytes):
 
 def parts(seed, encoding, n_servers, capacity, frame_bytes, mu):
     config = config_seed(seed, n_servers, encoding, capacity, frame_bytes)
-    kahe, avc, mse = (
+    kahe, hiding_vector_commitment, mse = (
         derive(config, b"kahe"),
-        derive(config, b"avc"),
+        derive(config, b"hiding_vector_commitment"),
         derive(config, b"mse"),
     )
-    leaf, vcom = derive(avc, b"leaf"), derive(avc, b"vcom")
+    leaf_commitment, chipmunk_vector_commitment = (
+        derive(hiding_vector_commitment, b"leaf_commitment"),
+        derive(hiding_vector_commitment, b"chipmunk_vector_commitment"),
+    )
     xi = 1 + MU_CS
     result = [
         ("KAHE_A", digest_polys(poly(kahe, b"a", i, KAHE_MODULUS) for i in range(mu))),
         (
             "LEAF_A",
-            digest_polys(poly(leaf, b"a", j, CS_MODULUS) for j in range(KAPPA_CS)),
+            digest_polys(
+                poly(leaf_commitment, b"a", j, CS_MODULUS) for j in range(KAPPA_CS)
+            ),
         ),
         (
             "LEAF_B",
             digest_polys(
-                poly(leaf, b"b", i, CS_MODULUS) for i in range(MU_CS * KAPPA_CS)
+                poly(leaf_commitment, b"b", i, CS_MODULUS)
+                for i in range(MU_CS * KAPPA_CS)
             ),
         ),
         (
-            "VCOM_G",
+            "CHIPMUNK_VECTOR_COMMITMENT_G",
             digest_polys(
-                poly(vcom, b"g", i, HVC_MODULUS) for i in range(xi * HVC_WIDTH)
+                poly(chipmunk_vector_commitment, b"g", i, HVC_MODULUS)
+                for i in range(xi * HVC_WIDTH)
             ),
         ),
         (
-            "VCOM_H",
+            "CHIPMUNK_VECTOR_COMMITMENT_H",
             digest_polys(
-                poly(vcom, b"h", i, HVC_MODULUS) for i in range(2 * HVC_WIDTH)
+                poly(chipmunk_vector_commitment, b"h", i, HVC_MODULUS)
+                for i in range(2 * HVC_WIDTH)
             ),
         ),
     ]
@@ -139,16 +147,22 @@ def parts(seed, encoding, n_servers, capacity, frame_bytes, mu):
     return result
 
 
-def leaf_parts(avc, mu_cs, kappa_cs):
-    """The leaf commitment's `a` and `B` for the AVC's seed `avc`, with B's
-    entry (k, j) at index k·κ_cs + j, hashed row by row."""
-    leaf = derive(avc, b"leaf")
+def leaf_parts(hiding_vector_commitment, mu_cs, kappa_cs):
+    """The leaf commitment's `a` and `B` for the hiding vector commitment's seed
+    `hiding_vector_commitment`, with B's entry (k, j) at index k·κ_cs + j,
+    hashed row by row."""
+    leaf_commitment = derive(hiding_vector_commitment, b"leaf_commitment")
     return [
-        ("A", digest_polys(poly(leaf, b"a", j, CS_MODULUS) for j in range(kappa_cs))),
+        (
+            "A",
+            digest_polys(
+                poly(leaf_commitment, b"a", j, CS_MODULUS) for j in range(kappa_cs)
+            ),
+        ),
         (
             "B",
             digest_polys(
-                poly(leaf, b"b", k * kappa_cs + j, CS_MODULUS)
+                poly(leaf_commitment, b"b", k * kappa_cs + j, CS_MODULUS)
                 for k in range(mu_cs)
                 for j in range(kappa_cs)
             ),
@@ -174,8 +188,8 @@ def constants():
         result.append((f"KNOWN_{name}_MU", "usize", str(mu)))
         for part, digest in parts(seed, encoding, n_servers, capacity, frame_bytes, mu):
             result.append((f"KNOWN_{name}_{part}", "&str", f'"{digest.hex()}"'))
-    # The leaf commitment with μ_cs = 3, so that B has several rows, for the AVC
-    # seed 0, 1, ..., 31.
+    # The leaf commitment with μ_cs = 3, so that B has several rows, for the hiding
+    # vector commitment's seed 0, 1, ..., 31.
     for part, digest in leaf_parts(seed, 3, KAPPA_CS):
         result.append((f"KNOWN_LEAF_MU3_{part}", "&str", f'"{digest.hex()}"'))
     return result

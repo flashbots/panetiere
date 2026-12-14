@@ -212,8 +212,12 @@ impl ProtocolParams {
             mse.n_scalars().div_ceil(N),
             PLAINTEXT_MODULUS,
         );
-        let cs =
-            HidingMerkleCommitment::setup(&derive(&config, b"avc"), n_servers, MU_CS, KAPPA_CS);
+        let cs = HidingMerkleCommitment::setup(
+            &derive(&config, b"hiding_vector_commitment"),
+            n_servers,
+            MU_CS,
+            KAPPA_CS,
+        );
         let max_clients = aggregate_capacity(&kahe, &cs);
         assert!(
             capacity <= max_clients,
@@ -482,14 +486,18 @@ mod tests {
                 .map(|&c| c.rem_euclid(CS_MODULUS) as u64)
                 .collect()
         };
-        let vcom = derive(
-            &derive(&config_seed(&seed, 4, encoding, 8, 64), b"avc"),
-            b"vcom",
+        let chipmunk_vector_commitment = derive(
+            &derive(
+                &config_seed(&seed, 4, encoding, 8, 64),
+                b"hiding_vector_commitment",
+            ),
+            b"chipmunk_vector_commitment",
         );
         let hvc = |label: &[u8], count: usize| -> Vec<Vec<u64>> {
             (0..count)
                 .map(|i| {
-                    let p = HvcPoly::uniform(&mut Expander::new(&vcom, label, i));
+                    let p =
+                        HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, label, i));
                     p.coeffs().iter().map(|&c| c as u64).collect()
                 })
                 .collect()
@@ -501,8 +509,14 @@ mod tests {
                 "LEAF_B",
                 digest(pp.cs.b_matrix_ntt.iter().flatten().map(cs)),
             ),
-            ("VCOM_G", digest(hvc(b"g", pp.cs.xi() * HVC_WIDTH))),
-            ("VCOM_H", digest(hvc(b"h", 2 * HVC_WIDTH))),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_G",
+                digest(hvc(b"g", pp.cs.xi() * HVC_WIDTH)),
+            ),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_H",
+                digest(hvc(b"h", 2 * HVC_WIDTH)),
+            ),
         ];
         if let Mse::Iblt(iblt) = &pp.mse {
             digests.push(("KEY", digest_bytes(iblt.prf_key())));
@@ -520,16 +534,28 @@ mod tests {
             ("KAHE_A", KNOWN_IBLT_KAHE_A),
             ("LEAF_A", KNOWN_IBLT_LEAF_A),
             ("LEAF_B", KNOWN_IBLT_LEAF_B),
-            ("VCOM_G", KNOWN_IBLT_VCOM_G),
-            ("VCOM_H", KNOWN_IBLT_VCOM_H),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_G",
+                KNOWN_IBLT_CHIPMUNK_VECTOR_COMMITMENT_G,
+            ),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_H",
+                KNOWN_IBLT_CHIPMUNK_VECTOR_COMMITMENT_H,
+            ),
             ("KEY", KNOWN_IBLT_KEY),
         ];
         let ng = [
             ("KAHE_A", KNOWN_NG_KAHE_A),
             ("LEAF_A", KNOWN_NG_LEAF_A),
             ("LEAF_B", KNOWN_NG_LEAF_B),
-            ("VCOM_G", KNOWN_NG_VCOM_G),
-            ("VCOM_H", KNOWN_NG_VCOM_H),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_G",
+                KNOWN_NG_CHIPMUNK_VECTOR_COMMITMENT_G,
+            ),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_H",
+                KNOWN_NG_CHIPMUNK_VECTOR_COMMITMENT_H,
+            ),
         ];
         for (encoding, mu, expected) in [
             (Encoding::Iblt, KNOWN_IBLT_MU, &iblt[..]),
@@ -590,10 +616,17 @@ mod tests {
             assert_eq!(*a, KaheNTTPoly::from(&expected));
         }
 
-        let avc = derive(&config, b"avc");
-        let (leaf, vcom) = (derive(&avc, b"leaf"), derive(&avc, b"vcom"));
+        let hiding_vector_commitment = derive(&config, b"hiding_vector_commitment");
+        let (leaf_commitment, chipmunk_vector_commitment) = (
+            derive(&hiding_vector_commitment, b"leaf_commitment"),
+            derive(&hiding_vector_commitment, b"chipmunk_vector_commitment"),
+        );
         let cs_poly = |label: &[u8], i: usize| {
-            CsNTTPoly::from(&CsPoly::uniform(&mut Expander::new(&leaf, label, i)))
+            CsNTTPoly::from(&CsPoly::uniform(&mut Expander::new(
+                &leaf_commitment,
+                label,
+                i,
+            )))
         };
         let kappa = pp.cs.kappa_cs;
         for (j, a) in pp.cs.a_ntt.iter().enumerate() {
@@ -604,7 +637,9 @@ mod tests {
                 assert_eq!(*b, cs_poly(b"b", k * kappa + j));
             }
         }
-        let h = core::array::from_fn(|i| HvcPoly::uniform(&mut Expander::new(&vcom, b"h", i)));
+        let h = core::array::from_fn(|i| {
+            HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"h", i))
+        });
         assert!(pp.cs.node_hash == NodeHash::new(&h));
 
         let mse = Mse::setup(
