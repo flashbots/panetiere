@@ -4,8 +4,8 @@
 # the systemd timer in this directory runs it once a week. See TESTING.md.
 #
 # While it runs, it sets the CPU frequency governor of the container's CPUs to
-# `performance` and keeps the host's own processes off the container's NUMA
-# node, and it puts both back when it ends.
+# `performance`, turns off turbo on the whole host, and keeps the host's own
+# processes off the container's NUMA node, and it puts them back when it ends.
 set -euo pipefail
 
 here=$(dirname "$(readlink --canonicalize "$0")")
@@ -19,7 +19,7 @@ results=${BENCHMARK_RESULTS:-/var/lib/panetiere-benchmark}
 # yes: move system.slice and user.slice off the node during the run.
 reserve=${BENCHMARK_RESERVE:-yes}
 # off: turn off turbo during the run, for steadier numbers.
-turbo=${BENCHMARK_TURBO:-keep}
+turbo=${BENCHMARK_TURBO:-off}
 # Compiler flags for the benchmark builds; empty, as in CI.
 rustflags=${BENCHMARK_RUSTFLAGS:-}
 

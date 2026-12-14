@@ -191,6 +191,6 @@ The settings are environment variables, all optional. Set them with `sudo system
 | `BENCHMARK_REF` | `origin/main` | revision to measure |
 | `BENCHMARK_RESULTS` | `/var/lib/panetiere-benchmark` | where the results go |
 | `BENCHMARK_RESERVE` | `yes` | `no` leaves the host's processes on the container's node |
-| `BENCHMARK_TURBO` | `keep` | `off` turns off turbo during the run, for steadier numbers |
+| `BENCHMARK_TURBO` | `off` | turns off turbo on the whole host during the run, for steadier numbers; `keep` leaves it as it is |
 | `BENCHMARK_RUSTFLAGS` | empty, as in CI | for example `-C target-cpu=native` |
 | `PAPER_*` | see above | passed to `paper_bench`, except `PAPER_CSV` |
