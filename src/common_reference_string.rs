@@ -121,9 +121,9 @@ impl Expander {
         let mask = u64::MAX >> (u64::BITS - bits);
         for value in out {
             *value = loop {
-                let mut buf = [0u8; 8];
-                self.0.read(&mut buf[..bytes]);
-                let candidate = u64::from_le_bytes(buf) & mask;
+                let mut buffer = [0u8; 8];
+                self.0.read(&mut buffer[..bytes]);
+                let candidate = u64::from_le_bytes(buffer) & mask;
                 if candidate < m {
                     break candidate;
                 }
@@ -170,8 +170,8 @@ mod tests {
     fn fill_below_is_in_range_and_covers_small_moduli() {
         let mut values = [0u64; 1000];
         Expander::new(&[7; SEED_BYTES], b"a", 0).fill_below(5, &mut values);
-        assert!(values.iter().all(|&v| v < 5));
-        assert!((0..5).all(|v| values.contains(&v)));
+        assert!(values.iter().all(|&value| value < 5));
+        assert!((0..5).all(|value| values.contains(&value)));
     }
 
     #[test]
@@ -182,11 +182,12 @@ mod tests {
         let mut raw = Expander::new(&seed, b"a", 5);
         let mut expected = Vec::new();
         while expected.len() < 20 {
-            let mut buf = [0u8; 3];
-            raw.fill(&mut buf);
-            let v = (u32::from_le_bytes([buf[0], buf[1], buf[2], 0]) & ((1 << 18) - 1)) as u64;
-            if v < m {
-                expected.push(v);
+            let mut buffer = [0u8; 3];
+            raw.fill(&mut buffer);
+            let value =
+                (u32::from_le_bytes([buffer[0], buffer[1], buffer[2], 0]) & ((1 << 18) - 1)) as u64;
+            if value < m {
+                expected.push(value);
             }
         }
         let mut got = [0u64; 20];
