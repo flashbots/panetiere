@@ -236,7 +236,7 @@ fn sub_seed(seed: &[u8; 32], label: &[u8], index: usize) -> [u8; 32] {
     h.finalize().into()
 }
 
-fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
+fn run_cell(c: &Cell, repetitions: usize, run_seed: u64) -> CellResult {
     let seed = cell_seed(c, run_seed);
     let mut rng = ChaCha20Rng::from_seed(seed);
 
@@ -313,14 +313,14 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
 
     // Timed: client 0, with fresh randomness in every repetition.
     let mut client_t = Samples::default();
-    for rep in 0..reps {
-        let mut r = ChaCha20Rng::from_seed(sub_seed(&seed, b"timed-client", rep));
+    for repetition in 0..repetitions {
+        let mut r = ChaCha20Rng::from_seed(sub_seed(&seed, b"timed-client", repetition));
         client_t.time(|| client(&mut r, ClientId::new(0), messages.first()));
     }
 
     // Timed: server 0.
     let mut server_t = Samples::default();
-    for _ in 0..reps {
+    for _ in 0..repetitions {
         server_t.time(|| server(0));
     }
 
@@ -330,7 +330,7 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     expected.sort();
     let recipient = Recipient::new(&pp);
     let mut recipient_t = Samples::default();
-    for _ in 0..reps {
+    for _ in 0..repetitions {
         let decoded = recipient_t.time(|| {
             let posts: Vec<_> = posts
                 .iter()
@@ -526,31 +526,31 @@ fn main() {
         .stack_size(64 << 20)
         .build_global()
         .expect("the thread pool should not exist yet");
-    let reps: usize = env_var("PAPER_REPS")
-        .map(|s| parse("PAPER_REPS", &s))
+    let repetitions: usize = env_var("PAPER_REPETITIONS")
+        .map(|s| parse("PAPER_REPETITIONS", &s))
         .unwrap_or(5);
-    assert!(reps >= 1, "PAPER_REPS should be at least 1");
+    assert!(repetitions >= 1, "PAPER_REPETITIONS should be at least 1");
     let seed: u64 = env_var("PAPER_SEED")
         .map(|s| parse("PAPER_SEED", &s))
         .unwrap_or(0);
     let csv_path = env_var("PAPER_CSV").unwrap_or_else(|| "paper_bench.csv".into());
     let note = format!(
-        "panetiere paper_bench | revision {} | {} | cpu {} | allowed cpus {} | threads {} | reps {} | seed {}",
+        "panetiere paper_bench | revision {} | {} | cpu {} | allowed cpus {} | threads {} | repetitions {} | seed {}",
         env!("PANETIERE_REVISION"),
         env!("PANETIERE_RUSTC"),
         proc_field("/proc/cpuinfo", "model name"),
         proc_field("/proc/self/status", "Cpus_allowed_list"),
         rayon::current_num_threads(),
-        reps,
+        repetitions,
         seed,
     );
     println!("{note}");
-    println!("measured: wall and process CPU time (all threads) per role, median over reps; bytes are exact wire lengths");
+    println!("measured: wall and process CPU time (all threads) per role, median over repetitions; bytes are exact wire lengths");
     println!();
 
     let mut results = Vec::new();
     for cell in cells() {
-        let r = run_cell(&cell, reps, seed);
+        let r = run_cell(&cell, repetitions, seed);
         print_result(&r);
         results.push(r);
         // Rewritten after every cell, so a run cut short keeps what it measured.

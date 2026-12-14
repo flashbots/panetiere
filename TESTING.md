@@ -140,7 +140,7 @@ The settings are environment variables, all optional:
 | `PAPER_CLIENTS` | `100,300,300x100` | client counts: `ρ`, or `ρxC` for ρ clients of which C send a message and ρ − C send cover traffic |
 | `PAPER_SERVERS` | `8,16,32` | server counts γ |
 | `PAPER_MSG_BYTES` | `4096,16384` | frame sizes `L` in bytes (messages of up to `L` − 4 bytes) |
-| `PAPER_REPS` | `5` | timed repetitions per role; odd, so the median is a measured value |
+| `PAPER_REPETITIONS` | `5` | timed repetitions per role; odd, so the median is a measured value |
 | `PAPER_SEED` | `0` | seed, hashed into every setting's inputs |
 | `PAPER_CSV` | `paper_bench.csv` | output file |
 | `RAYON_NUM_THREADS` | all CPUs | threads |
