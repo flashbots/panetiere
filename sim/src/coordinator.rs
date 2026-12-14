@@ -110,7 +110,7 @@ async fn run_round(
     let timer = Timer::start("canonical");
     let canonical: Vec<u32> = (0..setup.clients as u32).collect();
     let url = format!("{}/{session}/canonical", args.bulletin);
-    let resp = http
+    let response = http
         .post(&url)
         .header("content-type", "application/json")
         .body(serde_json::to_vec(&canonical).wrap_err("failed to encode canonical set")?)
@@ -118,9 +118,9 @@ async fn run_round(
         .await
         .wrap_err_with(|| format!("failed to send request to {url}"))?;
     ensure!(
-        resp.status().is_success(),
+        response.status().is_success(),
         "{url} answered {}",
-        resp.status()
+        response.status()
     );
     phases.push(timer.finish());
 
@@ -175,7 +175,7 @@ async fn wait_ready(http: &reqwest::Client, args: &Args) -> eyre::Result<()> {
             .get(&url)
             .send()
             .await
-            .is_ok_and(|r| r.status().is_success())
+            .is_ok_and(|response| response.status().is_success())
         {
             ensure!(Instant::now() < deadline, "{node} did not come up in time");
             tokio::time::sleep(Duration::from_millis(200)).await;
