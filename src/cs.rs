@@ -38,7 +38,7 @@
 //! projections are linear, so summing stored digits pointwise keeps
 //! `sum_openings` correct.
 
-use crate::common_reference_string::{derive, Expander, Seed};
+use crate::common_reference_string::{child_seed, Expander, Seed};
 use crate::hvc_stream::StreamingHvcDot;
 use crate::hvc_sum::sum_hvc_polys;
 use crate::packing::{
@@ -478,8 +478,8 @@ impl HidingMerkleCommitment {
         assert!(kappa_cs >= 1, "κ_cs must be ≥ 1");
         let (beta_cs, r_bound, beta_agg_hvc) = (BETA_CS, R_BOUND, beta_agg_hvc());
         let (leaf_commitment, chipmunk_vector_commitment) = (
-            derive(seed, b"leaf_commitment"),
-            derive(seed, b"chipmunk_vector_commitment"),
+            child_seed(seed, b"leaf_commitment"),
+            child_seed(seed, b"chipmunk_vector_commitment"),
         );
         let uniform = |label: &[u8], index: usize| {
             let mut expander = Expander::new(&leaf_commitment, label, index);
@@ -2315,7 +2315,7 @@ mod tests {
     fn g_i_multiplies_digit_d_of_element_k() {
         let seed = [9; 32];
         let pp = HidingMerkleCommitment::setup(&seed, 4, 3, KAPPA_CS);
-        let chipmunk_vector_commitment = derive(&seed, b"chipmunk_vector_commitment");
+        let chipmunk_vector_commitment = child_seed(&seed, b"chipmunk_vector_commitment");
         let mut one = [0i32; POLY_N];
         one[0] = 1;
         for k in 0..pp.xi() {
@@ -2336,7 +2336,7 @@ mod tests {
     fn setup_reads_g_from_the_seed() {
         let seed = [9; 32];
         let pp = HidingMerkleCommitment::setup(&seed, 4, MU_CS, KAPPA_CS);
-        let chipmunk_vector_commitment = derive(&seed, b"chipmunk_vector_commitment");
+        let chipmunk_vector_commitment = child_seed(&seed, b"chipmunk_vector_commitment");
         let g: Vec<HvcPoly> = (0..pp.xi() * HVC_WIDTH)
             .map(|i| HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"g", i)))
             .collect();

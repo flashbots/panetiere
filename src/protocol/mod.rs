@@ -12,7 +12,7 @@ pub use message::{DecodeError, EncodeError};
 
 use crate::N;
 
-use crate::common_reference_string::derive;
+use crate::common_reference_string::child_seed;
 use crate::cs::{
     AggregatedOpening, Commitment, Cs, FreshOpening, HidingMerkleCommitment, KAPPA_CS, MU_CS,
 };
@@ -156,7 +156,7 @@ pub(crate) fn config_seed(
     for value in [n_servers, capacity, frame_bytes] {
         label.extend_from_slice(&le32(value));
     }
-    derive(seed, &label)
+    child_seed(seed, &label)
 }
 
 /// Bundle of public parameters carried through one protocol session.
@@ -206,14 +206,19 @@ impl ProtocolParams {
         let shamir = ShamirParams::new(honest_majority_threshold(n_servers), n_servers);
         let element_bytes = element_bytes(frame_bytes);
         let config = config_seed(seed, n_servers, encoding, capacity, frame_bytes);
-        let mse = Mse::setup(&derive(&config, b"mse"), encoding, capacity, element_bytes);
+        let mse = Mse::setup(
+            &child_seed(&config, b"mse"),
+            encoding,
+            capacity,
+            element_bytes,
+        );
         let kahe = Kahe::setup(
-            &derive(&config, b"kahe"),
+            &child_seed(&config, b"kahe"),
             mse.n_scalars().div_ceil(N),
             PLAINTEXT_MODULUS,
         );
         let cs = HidingMerkleCommitment::setup(
-            &derive(&config, b"hiding_vector_commitment"),
+            &child_seed(&config, b"hiding_vector_commitment"),
             n_servers,
             MU_CS,
             KAPPA_CS,
@@ -486,8 +491,8 @@ mod tests {
                 .map(|&c| c.rem_euclid(CS_MODULUS) as u64)
                 .collect()
         };
-        let chipmunk_vector_commitment = derive(
-            &derive(
+        let chipmunk_vector_commitment = child_seed(
+            &child_seed(
                 &config_seed(&seed, 4, encoding, 8, 64),
                 b"hiding_vector_commitment",
             ),
@@ -610,16 +615,16 @@ mod tests {
         let pp = ProtocolParams::from_seed(&seed, 4, Encoding::Iblt, 8, 64);
         let config = config_seed(&seed, 4, Encoding::Iblt, 8, 64);
 
-        let kahe = derive(&config, b"kahe");
+        let kahe = child_seed(&config, b"kahe");
         for (i, a) in pp.kahe.a_ntt().iter().enumerate() {
             let expected = KahePoly::uniform(&mut Expander::new(&kahe, b"a", i));
             assert_eq!(*a, KaheNTTPoly::from(&expected));
         }
 
-        let hiding_vector_commitment = derive(&config, b"hiding_vector_commitment");
+        let hiding_vector_commitment = child_seed(&config, b"hiding_vector_commitment");
         let (leaf_commitment, chipmunk_vector_commitment) = (
-            derive(&hiding_vector_commitment, b"leaf_commitment"),
-            derive(&hiding_vector_commitment, b"chipmunk_vector_commitment"),
+            child_seed(&hiding_vector_commitment, b"leaf_commitment"),
+            child_seed(&hiding_vector_commitment, b"chipmunk_vector_commitment"),
         );
         let cs_poly = |label: &[u8], i: usize| {
             CsNTTPoly::from(&CsPoly::uniform(&mut Expander::new(
@@ -643,7 +648,7 @@ mod tests {
         assert!(pp.cs.node_hash == NodeHash::new(&h));
 
         let mse = Mse::setup(
-            &derive(&config, b"mse"),
+            &child_seed(&config, b"mse"),
             Encoding::Iblt,
             8,
             element_bytes(64),

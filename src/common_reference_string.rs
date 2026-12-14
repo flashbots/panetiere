@@ -2,16 +2,16 @@
 //!
 //! Each scheme derives its parameters from a seed of its own: the child
 //! `label` of a seed `parent` is the first 32 bytes of
-//! `D(parent, label) = SHAKE256("panetiere/common-reference-string/v1/seed/"
+//! `ChildSeed(parent, label) = SHAKE256("panetiere/common-reference-string/v1/seed/"
 //! ‖ label ‖ parent)`
-//! (`derive`). Within a scheme, polynomial `i` of the part labeled `label` is
+//! (`child_seed`). Within a scheme, polynomial `i` of the part labeled `label` is
 //! read from the stream
-//! `E(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
+//! `Expander(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
 //! ‖ label ‖ seed ‖ i)`
-//! (`Expander::new(seed, label, i)`): the coefficient of `X^j`, in
+//! (`Expander::new`): the coefficient of `X^j`, in
 //! coefficient form, is the `j`-th value read, a residue mod `m` sampled
 //! uniformly in `[0, m)` by rejection (`Expander::fill_below`). A key is the
-//! first bytes of `E(seed, label, 0)`. Every number in an input, `i` included,
+//! first bytes of `Expander(seed, label, 0)`. Every number in an input, `i` included,
 //! is 4 little-endian bytes. Labels are byte strings and only have to differ
 //! among the children of one seed, and among its parts; each scheme chooses
 //! its own.
@@ -71,9 +71,9 @@ const SEED_DOMAIN: &[u8] = b"panetiere/common-reference-string/v1/seed/";
 const PART_DOMAIN: &[u8] = b"panetiere/common-reference-string/v1/part/";
 
 /// The seed of the child `label` of `parent`: the first 32 bytes of
-/// `D(parent, label) = SHAKE256("panetiere/common-reference-string/v1/seed/"
+/// `ChildSeed(parent, label) = SHAKE256("panetiere/common-reference-string/v1/seed/"
 /// ‖ label ‖ parent)`.
-pub(crate) fn derive(parent: &Seed, label: &[u8]) -> Seed {
+pub(crate) fn child_seed(parent: &Seed, label: &[u8]) -> Seed {
     let mut hasher = Shake256::default();
     hasher.update(SEED_DOMAIN);
     hasher.update(label);
@@ -84,9 +84,9 @@ pub(crate) fn derive(parent: &Seed, label: &[u8]) -> Seed {
 }
 
 /// The stream
-/// `E(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
+/// `Expander(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
 /// ‖ label ‖ seed ‖ i)`
-/// of a part, with `i` as 4 little-endian bytes; the module docs call it `E`.
+/// of a part, with `i` as 4 little-endian bytes.
 ///
 /// Derivations and parts start with different domains, so a child and a part
 /// never share an input, even with the same label. Within each, the seed and
@@ -211,14 +211,17 @@ mod tests {
     fn a_child_and_a_part_with_the_same_label_differ() {
         let mut part = [0u8; SEED_BYTES];
         Expander::new(&[2; SEED_BYTES], b"a", 0).fill(&mut part);
-        assert_ne!(derive(&[2; SEED_BYTES], b"a"), part);
+        assert_ne!(child_seed(&[2; SEED_BYTES], b"a"), part);
     }
 
     #[test]
-    fn derived_seeds_differ_by_label_and_parent() {
-        let base = derive(&[0; SEED_BYTES], b"kahe");
-        assert_ne!(base, derive(&[0; SEED_BYTES], b"hiding_vector_commitment"));
-        assert_ne!(base, derive(&[1; SEED_BYTES], b"kahe"));
-        assert_eq!(base, derive(&[0; SEED_BYTES], b"kahe"));
+    fn child_seeds_differ_by_label_and_parent() {
+        let base = child_seed(&[0; SEED_BYTES], b"kahe");
+        assert_ne!(
+            base,
+            child_seed(&[0; SEED_BYTES], b"hiding_vector_commitment")
+        );
+        assert_ne!(base, child_seed(&[1; SEED_BYTES], b"kahe"));
+        assert_eq!(base, child_seed(&[0; SEED_BYTES], b"kahe"));
     }
 }

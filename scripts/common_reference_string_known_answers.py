@@ -50,15 +50,15 @@ def le32(value):
 
 
 def stream(seed, label, index, length):
-    """The first `length` bytes of E(seed, label, i) =
+    """The first `length` bytes of Expander(seed, label, i) =
     SHAKE256(PART_DOMAIN || label || seed || i), with i as 4 little-endian
     bytes."""
     return hashlib.shake_256(PART_DOMAIN + label + seed + le32(index)).digest(length)
 
 
-def derive(parent, label):
+def child_seed(parent, label):
     """The child `label` of `parent`: the first 32 bytes of
-    SHAKE256(SEED_DOMAIN || label || parent)."""
+    ChildSeed(parent, label) = SHAKE256(SEED_DOMAIN || label || parent)."""
     return hashlib.shake_256(SEED_DOMAIN + label + parent).digest(32)
 
 
@@ -95,19 +95,19 @@ def config_seed(seed, n_servers, encoding, capacity, frame_bytes):
     label = b"config"
     for value in (ENCODING_CODES[encoding], n_servers, capacity, frame_bytes):
         label += le32(value)
-    return derive(seed, label)
+    return child_seed(seed, label)
 
 
 def parts(seed, encoding, n_servers, capacity, frame_bytes, mu):
     config = config_seed(seed, n_servers, encoding, capacity, frame_bytes)
     kahe, hiding_vector_commitment, mse = (
-        derive(config, b"kahe"),
-        derive(config, b"hiding_vector_commitment"),
-        derive(config, b"mse"),
+        child_seed(config, b"kahe"),
+        child_seed(config, b"hiding_vector_commitment"),
+        child_seed(config, b"mse"),
     )
     leaf_commitment, chipmunk_vector_commitment = (
-        derive(hiding_vector_commitment, b"leaf_commitment"),
-        derive(hiding_vector_commitment, b"chipmunk_vector_commitment"),
+        child_seed(hiding_vector_commitment, b"leaf_commitment"),
+        child_seed(hiding_vector_commitment, b"chipmunk_vector_commitment"),
     )
     xi = 1 + MU_CS
     result = [
@@ -151,7 +151,7 @@ def leaf_parts(hiding_vector_commitment, mu_cs, kappa_cs):
     """The leaf commitment's `a` and `B` for the hiding vector commitment's seed
     `hiding_vector_commitment`, with B's entry (k, j) at index k·κ_cs + j,
     hashed row by row."""
-    leaf_commitment = derive(hiding_vector_commitment, b"leaf_commitment")
+    leaf_commitment = child_seed(hiding_vector_commitment, b"leaf_commitment")
     return [
         (
             "A",
