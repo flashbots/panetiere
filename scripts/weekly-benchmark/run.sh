@@ -37,6 +37,8 @@ exec > >(tee "$out/run.log") 2>&1
 # Put the host back as it was, whatever happens.
 declare -A old_governor=()
 old_no_turbo=
+old_system_cpus=
+old_user_cpus=
 restore() {
     local policy
     for policy in "${!old_governor[@]}"; do
@@ -46,13 +48,15 @@ restore() {
         echo "$old_no_turbo" >/sys/devices/system/cpu/intel_pstate/no_turbo || true
     fi
     if [[ $reserve == yes ]]; then
-        systemctl set-property --runtime system.slice AllowedCPUs= || true
-        systemctl set-property --runtime user.slice AllowedCPUs= || true
+        systemctl set-property --runtime system.slice AllowedCPUs="$old_system_cpus" || true
+        systemctl set-property --runtime user.slice AllowedCPUs="$old_user_cpus" || true
     fi
 }
 trap restore EXIT
 
 if [[ $reserve == yes ]]; then
+    old_system_cpus=$(systemctl show --property=AllowedCPUs --value system.slice)
+    old_user_cpus=$(systemctl show --property=AllowedCPUs --value user.slice)
     others=$(other_nodes_cpus "$node")
     systemctl set-property --runtime system.slice AllowedCPUs="$others"
     systemctl set-property --runtime user.slice AllowedCPUs="$others"
