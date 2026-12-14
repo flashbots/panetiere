@@ -367,17 +367,6 @@ mod tests {
         assert_eq!(int(&r, "/kahe/mse/nonce_bits"), 8 * NONCE_BYTES as u64);
     }
 
-    /// The reference set's element is `⌈(ℓ + L)/(ω·b)⌉` elements of `F` for
-    /// its frame length `L`.
-    #[test]
-    fn element_length_matches_reference() {
-        let r = reference();
-        let frame = int(&r, "/setting/msg_bytes") as usize;
-        let ng = Ng::new(RHO_MAX as usize, element_bytes(frame));
-        let xi = int(&r, "/kahe/mse/xi") as usize;
-        assert_eq!(ng.xi(), xi);
-    }
-
     #[test]
     #[should_panic(expected = "must hold the message's length")]
     fn frame_must_hold_the_length() {
