@@ -31,7 +31,7 @@
 //! | MSE (IBLT only) | part | `key` | the IBLT's PRF key: 16 bytes |
 //!
 //! `μ = ⌈s/N⌉`, where `s` is the number of plaintext scalars the
-//! configuration's encoding takes (`Mse::scalars`).
+//! configuration's encoding takes (`Mse::n_scalars`).
 //!
 //! The version `v1` in the domains names the reference parameter set:
 //! `N = 2048`, `q = 70,230,058,844,161`, `p = 150,413`, `q_hvc = 557,057`,
