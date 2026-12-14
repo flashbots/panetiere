@@ -92,24 +92,31 @@ fi
     fi
 } | tee "$out/host.txt"
 
-pinned="numactl --physcpubind=$benchmark_cpus --membind=$node env RAYON_NUM_THREADS=$threads"
 # PAPER_* variables set on the host pass through, for a shorter run.
-paper_env=$(env | grep '^PAPER_' | grep --invert-match '^PAPER_CSV=' | sed "s/^/'/; s/\$/'/" | paste --serial --delimiters=' ' || true)
+paper_env=()
+for variable in $(compgen -e PAPER_); do
+    [[ $variable == PAPER_CSV ]] || paper_env+=(--env "$variable=${!variable}")
+done
 
-incus exec "$name" -- su --login benchmark --command "
-    set -euo pipefail
-    export RUSTFLAGS='$rustflags' CARGO_TERM_COLOR=never
-    cd panetiere
-    git fetch --quiet origin
-    git checkout --quiet --detach '$ref'
-    git log --oneline --max-count=1
-    rustup toolchain install --no-self-update
-    cargo build --release --locked --package paper_bench
-    cargo bench --locked --package panetiere --bench ring_kernels --no-run
-    rm --force paper_bench.csv
-    $pinned $paper_env PAPER_CSV=paper_bench.csv target/release/paper_bench
-    $pinned cargo bench --locked --package panetiere --bench ring_kernels
-"
+# `incus exec --user` takes a numeric ID and doesn't set HOME.
+uid=$(incus exec "$name" -- id --user benchmark)
+incus exec "$name" --user "$uid" --group "$uid" --cwd /home/benchmark/panetiere \
+    --env HOME=/home/benchmark --env RUSTFLAGS="$rustflags" --env REF="$ref" \
+    --env CPUS="$benchmark_cpus" --env NODE="$node" --env THREADS="$threads" \
+    "${paper_env[@]}" -- bash -s <<'EOF'
+set -euo pipefail
+export PATH="$HOME/.cargo/bin:$PATH" CARGO_TERM_COLOR=never
+pinned=(numactl --physcpubind="$CPUS" --membind="$NODE" env RAYON_NUM_THREADS="$THREADS")
+git fetch --quiet origin
+git checkout --quiet --detach "$REF"
+git log --oneline --max-count=1
+rustup toolchain install --no-self-update
+cargo build --release --locked --package paper_bench
+cargo bench --locked --package panetiere --bench ring_kernels --no-run
+rm --force paper_bench.csv
+"${pinned[@]}" PAPER_CSV=paper_bench.csv target/release/paper_bench
+"${pinned[@]}" cargo bench --locked --package panetiere --bench ring_kernels
+EOF
 
 incus file pull "$name/home/benchmark/panetiere/paper_bench.csv" "$out/"
 incus exec "$name" -- tar --create --gzip --directory=/home/benchmark/panetiere/target criterion >"$out/criterion.tar.gz"

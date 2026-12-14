@@ -47,10 +47,13 @@ incus exec "$name" -- env DEBIAN_FRONTEND=noninteractive \
 incus exec "$name" -- useradd --create-home --shell /bin/bash benchmark
 
 # rustup installs the toolchain that rust-toolchain.toml names on each run.
-incus exec "$name" -- su --login benchmark --command "
-    set -e
-    curl --proto '=https' --tlsv1.2 --silent --show-error --fail https://sh.rustup.rs \
-        | sh -s -- -y --profile minimal --default-toolchain none
-    git clone --quiet '$repo' panetiere
-"
+# `incus exec --user` takes a numeric ID and doesn't set HOME.
+uid=$(incus exec "$name" -- id --user benchmark)
+incus exec "$name" --user "$uid" --group "$uid" --cwd /home/benchmark \
+    --env HOME=/home/benchmark --env REPO="$repo" -- bash -s <<'EOF'
+set -euo pipefail
+curl --proto '=https' --tlsv1.2 --silent --show-error --fail https://sh.rustup.rs \
+    | sh -s -- -y --profile minimal --default-toolchain none
+git clone --quiet "$REPO" panetiere
+EOF
 echo "Container $name is ready"
