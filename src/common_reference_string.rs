@@ -16,6 +16,12 @@
 //! among the children of one seed, and among its parts; each scheme chooses
 //! its own.
 //!
+//! Child seeds and parts start with different domains, so a child seed and a
+//! part never share an input, even with the same label. After the label,
+//! every input has a fixed length: the seed, and for a part the 4-byte index.
+//! So inputs with different labels differ, and so do inputs with the same
+//! label and different seeds or indices.
+//!
 //! The whole derivation, from the root seed:
 //!
 //! | Seed | Child or part | Label | Contents |
@@ -87,11 +93,6 @@ pub(crate) fn child_seed(parent: &Seed, label: &[u8]) -> Seed {
 /// `Expander(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
 /// ‖ label ‖ seed ‖ i)`
 /// of a part, with `i` as 4 little-endian bytes.
-///
-/// Derivations and parts start with different domains, so a child and a part
-/// never share an input, even with the same label. Within each, the seed and
-/// `i` have fixed lengths, so inputs with different labels differ, and so do
-/// inputs with the same label and different seeds or indices.
 pub(crate) struct Expander(<Shake256 as sha3::digest::ExtendableOutput>::Reader);
 
 impl Expander {
