@@ -7,3 +7,5 @@ Requires=incus.service
 Type=oneshot
 ExecStart=/usr/local/lib/panetiere-benchmark/run.sh
 TimeoutStartSec=1h
+# More repetitions than the default, for steadier medians from week to week.
+Environment=PAPER_REPETITIONS=31
