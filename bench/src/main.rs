@@ -161,11 +161,11 @@ impl Samples {
         v[v.len() / 2]
     }
 
-    fn wall_med(&self) -> f64 {
+    fn wall_median(&self) -> f64 {
         Self::median(&self.wall)
     }
 
-    fn cpu_med(&self) -> f64 {
+    fn cpu_median(&self) -> f64 {
         Self::median(&self.cpu)
     }
 
@@ -194,10 +194,10 @@ struct CellResult {
     q: u64,
     sigma: f64,
     // bytes
-    post_b: usize,
-    opening_b: usize,
-    comm_b: usize,
-    server_entry_b: usize,
+    post_bytes: usize,
+    opening_bytes: usize,
+    commitment_bytes: usize,
+    server_entry_bytes: usize,
     // time
     client: Samples,
     server: Samples,
@@ -268,9 +268,9 @@ fn run_cell(c: &Cell, repetitions: usize, run_seed: u64) -> CellResult {
             client(&mut r, ClientId::new(i as u32), messages.get(i))
         })
         .collect();
-    let comm_b = wire[0].commitment().len();
-    let post_b = wire[0].ciphertext().len() + comm_b;
-    let opening_b = wire[0].sealed_openings()[0].len();
+    let commitment_bytes = wire[0].commitment().len();
+    let post_bytes = wire[0].ciphertext().len() + commitment_bytes;
+    let opening_bytes = wire[0].sealed_openings()[0].len();
 
     // The public parts of the posts (ciphertext and commitment) in client
     // order, and each server's sealed openings, routed by the server they are
@@ -309,7 +309,7 @@ fn run_cell(c: &Cell, repetitions: usize, run_seed: u64) -> CellResult {
 
     // Untimed: every server's entry, as the bytes the recipient downloads.
     let entry_bytes: Vec<Vec<u8>> = (0..c.gamma).map(&server).collect();
-    let server_entry_b = entry_bytes[0].len();
+    let server_entry_bytes = entry_bytes[0].len();
 
     // Timed: client 0, with fresh randomness in every repetition.
     let mut client_t = Samples::default();
@@ -364,10 +364,10 @@ fn run_cell(c: &Cell, repetitions: usize, run_seed: u64) -> CellResult {
         t: pp.plaintext_modulus(),
         q: pp.ciphertext_modulus(),
         sigma: pp.sigma(),
-        post_b,
-        opening_b,
-        comm_b,
-        server_entry_b,
+        post_bytes,
+        opening_bytes,
+        commitment_bytes,
+        server_entry_bytes,
         client: client_t,
         server: server_t,
         recipient: recipient_t,
@@ -402,14 +402,17 @@ fn size(b: usize) -> String {
 /// Bytes on each link of one round, from the sizes of its messages.
 fn link_bytes(r: &CellResult) -> [(&'static str, usize); 6] {
     [
-        ("client → bulletin", r.post_b),
-        ("client → each server", r.opening_b),
-        ("client upload", r.post_b + r.gamma * r.opening_b),
-        ("server download", r.rho * (r.opening_b + r.comm_b)),
-        ("server → bulletin", r.server_entry_b),
+        ("client → bulletin", r.post_bytes),
+        ("client → each server", r.opening_bytes),
+        ("client upload", r.post_bytes + r.gamma * r.opening_bytes),
+        (
+            "server download",
+            r.rho * (r.opening_bytes + r.commitment_bytes),
+        ),
+        ("server → bulletin", r.server_entry_bytes),
         (
             "recipient download",
-            r.rho * r.post_b + r.gamma * r.server_entry_b,
+            r.rho * r.post_bytes + r.gamma * r.server_entry_bytes,
         ),
     ]
 }
@@ -429,17 +432,17 @@ fn print_result(r: &CellResult) {
         r.sigma,
     );
     println!(
-        "  {:<10} {:>12} {:>12} {:>12} {:>12}",
-        "role", "wall med ms", "min", "max", "cpu med ms"
+        "  {:<10} {:>14} {:>12} {:>12} {:>14}",
+        "role", "wall median ms", "min", "max", "cpu median ms"
     );
     for (role, s) in r.roles() {
         println!(
-            "  {:<10} {:>12.2} {:>12.2} {:>12.2} {:>12.2}",
+            "  {:<10} {:>14.2} {:>12.2} {:>12.2} {:>14.2}",
             role,
-            s.wall_med(),
+            s.wall_median(),
             s.wall_min(),
             s.wall_max(),
-            s.cpu_med()
+            s.cpu_median()
         );
     }
     let links: Vec<String> = link_bytes(r)
@@ -455,12 +458,12 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
     let _ = writeln!(out, "# {header_note}");
     out.push_str(
         "encoding,rho,capacity,gamma,message_bytes,threshold,mu,t,q,sigma,\
-         post_b,opening_b,comm_b,server_entry_b,client_upload_b,server_download_b,recipient_download_b",
+         post_bytes,opening_bytes,commitment_bytes,server_entry_bytes,client_upload_bytes,server_download_bytes,recipient_download_bytes",
     );
     for role in ROLES {
         let _ = write!(
             out,
-            ",{role}_wall_med_ms,{role}_wall_min_ms,{role}_wall_max_ms,{role}_cpu_med_ms"
+            ",{role}_wall_median_ms,{role}_wall_min_ms,{role}_wall_max_ms,{role}_cpu_median_ms"
         );
     }
     out.push('\n');
@@ -479,10 +482,10 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
             r.t,
             r.q,
             r.sigma,
-            r.post_b,
-            r.opening_b,
-            r.comm_b,
-            r.server_entry_b,
+            r.post_bytes,
+            r.opening_bytes,
+            r.commitment_bytes,
+            r.server_entry_bytes,
             links[2].1,
             links[3].1,
             links[5].1,
@@ -491,10 +494,10 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
             let _ = write!(
                 out,
                 ",{:.3},{:.3},{:.3},{:.3}",
-                s.wall_med(),
+                s.wall_median(),
                 s.wall_min(),
                 s.wall_max(),
-                s.cpu_med()
+                s.cpu_median()
             );
         }
         out.push('\n');
