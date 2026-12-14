@@ -56,7 +56,7 @@ struct Cell {
     gamma: usize,
     /// The paper's `L`: bytes per frame, which holds a message of up to
     /// `L − 4` bytes and its length.
-    msg_bytes: usize,
+    message_bytes: usize,
 }
 
 /// The value of an environment variable, or `None` if it is not set. A value
@@ -113,21 +113,21 @@ fn cells() -> Vec<Cell> {
         .iter()
         .map(|s| parse("PAPER_SERVERS", s))
         .collect();
-    let sizes: Vec<usize> = env_list("PAPER_MSG_BYTES", "4096,16384")
+    let sizes: Vec<usize> = env_list("PAPER_MESSAGE_BYTES", "4096,16384")
         .iter()
-        .map(|s| parse("PAPER_MSG_BYTES", s))
+        .map(|s| parse("PAPER_MESSAGE_BYTES", s))
         .collect();
     let mut out = Vec::new();
     for &encoding in &encodings {
         for &(rho, capacity) in &clients {
             for &gamma in &servers {
-                for &msg_bytes in &sizes {
+                for &message_bytes in &sizes {
                     out.push(Cell {
                         encoding,
                         rho,
                         capacity,
                         gamma,
-                        msg_bytes,
+                        message_bytes,
                     });
                 }
             }
@@ -186,7 +186,7 @@ struct CellResult {
     rho: usize,
     capacity: usize,
     gamma: usize,
-    msg_bytes: usize,
+    message_bytes: usize,
     // parameters
     threshold: usize,
     mu: usize,
@@ -219,7 +219,7 @@ impl CellResult {
 fn cell_seed(c: &Cell, seed: u64) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"panetiere/paper-bench/v1/cell");
-    for v in [c.rho, c.capacity, c.gamma, c.msg_bytes] {
+    for v in [c.rho, c.capacity, c.gamma, c.message_bytes] {
         h.update((v as u64).to_le_bytes());
     }
     h.update(seed.to_le_bytes());
@@ -241,7 +241,7 @@ fn run_cell(c: &Cell, repetitions: usize, run_seed: u64) -> CellResult {
     let mut rng = ChaCha20Rng::from_seed(seed);
 
     // Setup: CRS with the encoding, server keys, session.
-    let pp = ProtocolParams::setup(&mut rng, c.gamma, c.encoding, c.capacity, c.msg_bytes);
+    let pp = ProtocolParams::setup(&mut rng, c.gamma, c.encoding, c.capacity, c.message_bytes);
     let server_keys: Vec<pke::PrivateKey> = (0..c.gamma)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();
@@ -358,7 +358,7 @@ fn run_cell(c: &Cell, repetitions: usize, run_seed: u64) -> CellResult {
         rho: c.rho,
         capacity: c.capacity,
         gamma: c.gamma,
-        msg_bytes: c.msg_bytes,
+        message_bytes: c.message_bytes,
         threshold: pp.threshold(),
         mu: pp.message_polys(),
         t: pp.plaintext_modulus(),
@@ -421,7 +421,7 @@ fn print_result(r: &CellResult) {
         r.rho,
         r.capacity,
         r.gamma,
-        r.msg_bytes,
+        r.message_bytes,
         r.threshold,
         r.mu,
         r.t,
@@ -454,7 +454,7 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# {header_note}");
     out.push_str(
-        "encoding,rho,capacity,gamma,msg_bytes,threshold,mu,t,q,sigma,\
+        "encoding,rho,capacity,gamma,message_bytes,threshold,mu,t,q,sigma,\
          post_b,opening_b,comm_b,server_entry_b,client_upload_b,server_download_b,recipient_download_b",
     );
     for role in ROLES {
@@ -473,7 +473,7 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
             r.rho,
             r.capacity,
             r.gamma,
-            r.msg_bytes,
+            r.message_bytes,
             r.threshold,
             r.mu,
             r.t,
@@ -572,7 +572,7 @@ mod tests {
                 rho: 3,
                 capacity: 2,
                 gamma: 3,
-                msg_bytes: 16,
+                message_bytes: 16,
             };
             let r = run_cell(&cell, 1, 0);
             print_result(&r);
