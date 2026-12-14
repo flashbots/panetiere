@@ -8,12 +8,12 @@
 
 use rand::Rng;
 
-use crate::crs::Seed;
+use crate::common_reference_string::Seed;
 use crate::iblt::{Iblt, IbltError};
 use crate::ng::{Ng, NgError};
 use crate::rings::RHO_MAX;
 
-/// Bytes of the encoding's key in the CRS.
+/// Bytes of the encoding's key in the common reference string (CRS).
 pub(crate) const KEY_BYTES: usize = 16;
 
 /// The paper's `ε_MSE`: a round's encoding fails to decode with probability at
@@ -72,7 +72,7 @@ pub enum Encoding {
 
 impl Encoding {
     /// The encoding's number in the derivation of the CRS (see
-    /// [`crate::crs`]): changing it changes the CRS.
+    /// [`crate::common_reference_string`]): changing it changes the CRS.
     pub(crate) fn code(self) -> u32 {
         match self {
             Encoding::Iblt => 0,

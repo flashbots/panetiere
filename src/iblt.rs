@@ -15,7 +15,7 @@ use rand::Rng;
 use rayon::prelude::*;
 
 use crate::chunking;
-use crate::crs::{CrsExpander, Seed};
+use crate::common_reference_string::{Expander, Seed};
 use crate::iblt_shape::iblt_shape;
 use crate::mse::{
     keep_mask, MseError, MultisetEncoding, MultisetEncodingSetup, EPS_MSE, KEY_BYTES,
@@ -244,7 +244,7 @@ impl Iblt {
 impl MultisetEncodingSetup for Iblt {
     fn setup(seed: &Seed, capacity: usize, element_bytes: usize) -> Self {
         let mut key = [0u8; KEY_BYTES];
-        CrsExpander::new(seed, b"key", 0).fill(&mut key);
+        Expander::new(seed, b"key", 0).fill(&mut key);
         Self::new(capacity, element_bytes, key)
     }
 }
@@ -299,7 +299,7 @@ mod tests {
     fn setup_reads_the_key_from_the_seed() {
         let seed = [4; 32];
         let mut key = [0u8; KEY_BYTES];
-        CrsExpander::new(&seed, b"key", 0).fill(&mut key);
+        Expander::new(&seed, b"key", 0).fill(&mut key);
         assert_eq!(Iblt::setup(&seed, 8, 40), Iblt::new(8, 40, key));
         assert_ne!(Iblt::setup(&[5; 32], 8, 40), Iblt::new(8, 40, key));
     }

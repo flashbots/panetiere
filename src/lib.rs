@@ -4,7 +4,7 @@
 
 pub mod bulletin;
 mod chunking;
-pub mod crs;
+pub mod common_reference_string;
 pub(crate) mod cs;
 pub(crate) mod dgauss;
 #[cfg(test)]

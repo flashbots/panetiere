@@ -4,7 +4,7 @@ mod message;
 pub mod recipient;
 pub mod server;
 
-pub use crate::crs::{Seed, SEED_BYTES};
+pub use crate::common_reference_string::{Seed, SEED_BYTES};
 pub use crate::iblt::IbltError;
 pub use crate::mse::{Encoding, MseError};
 pub use crate::ng::NgError;
@@ -12,7 +12,7 @@ pub use message::{DecodeError, EncodeError};
 
 use crate::N;
 
-use crate::crs::derive;
+use crate::common_reference_string::derive;
 use crate::cs::{
     AggregatedOpening, Commitment, Cs, FreshOpening, HidingMerkleCommitment, KAPPA_CS, MU_CS,
 };
@@ -178,12 +178,12 @@ impl ProtocolParams {
     /// senders in one round; with cover traffic that is fewer than the number
     /// of clients.
     ///
-    /// The CRS (KAHE's vector `a`, the commitment's parameters and the
-    /// encoding's key) is derived from `seed` and these arguments, as
-    /// [`crate::crs`] describes. Every party that knows them gets the same
-    /// parameters, and different arguments give independent CRSs. The seed
-    /// must be unpredictable and chosen by no party, and the arguments must be
-    /// fixed before it is drawn.
+    /// The common reference string (CRS), made of KAHE's vector `a`, the
+    /// commitment's parameters and the encoding's key, is derived from `seed`
+    /// and these arguments, as [`crate::common_reference_string`] describes.
+    /// Every party that knows them gets the same parameters, and different
+    /// arguments give independent CRSs. The seed must be unpredictable and
+    /// chosen by no party, and the arguments must be fixed before it is drawn.
     ///
     /// KAHE's vector `a` is expanded at first use, or by [`Self::expand`].
     ///
@@ -461,9 +461,9 @@ mod tests {
     /// `h` are recomputed from the specification;
     /// `from_seed_derives_each_part_as_specified` and `cs`'s
     /// `setup_reads_g_from_the_seed` check that the parameters hold them.
-    fn crs_digests(encoding: Encoding) -> (usize, Vec<(&'static str, String)>) {
-        use crate::crs::kat::{digest, digest_bytes};
-        use crate::crs::CrsExpander;
+    fn common_reference_string_digests(encoding: Encoding) -> (usize, Vec<(&'static str, String)>) {
+        use crate::common_reference_string::known_answers::{digest, digest_bytes};
+        use crate::common_reference_string::Expander;
         use crate::rings::{lift_i64, HvcPoly, CS_MODULUS, HVC_WIDTH, KAHE_MODULUS};
         use crate::{CsPoly, KahePoly};
         let seed: Seed = core::array::from_fn(|i| i as u8);
@@ -489,7 +489,7 @@ mod tests {
         let hvc = |label: &[u8], count: usize| -> Vec<Vec<u64>> {
             (0..count)
                 .map(|i| {
-                    let p = HvcPoly::uniform(&mut CrsExpander::new(&vcom, label, i));
+                    let p = HvcPoly::uniform(&mut Expander::new(&vcom, label, i));
                     p.coeffs().iter().map(|&c| c as u64).collect()
                 })
                 .collect()
@@ -511,30 +511,31 @@ mod tests {
     }
 
     /// Every part of the CRS, for both encodings, against an independent
-    /// implementation of the specification, `scripts/crs_kat.py`.
+    /// implementation of the specification,
+    /// `scripts/common_reference_string_known_answers.py`.
     #[test]
     fn from_seed_matches_known_answers() {
-        use crate::crs::kat::*;
+        use crate::common_reference_string::known_answers::*;
         let iblt = [
-            ("KAHE_A", KAT_IBLT_KAHE_A),
-            ("LEAF_A", KAT_IBLT_LEAF_A),
-            ("LEAF_B", KAT_IBLT_LEAF_B),
-            ("VCOM_G", KAT_IBLT_VCOM_G),
-            ("VCOM_H", KAT_IBLT_VCOM_H),
-            ("KEY", KAT_IBLT_KEY),
+            ("KAHE_A", KNOWN_IBLT_KAHE_A),
+            ("LEAF_A", KNOWN_IBLT_LEAF_A),
+            ("LEAF_B", KNOWN_IBLT_LEAF_B),
+            ("VCOM_G", KNOWN_IBLT_VCOM_G),
+            ("VCOM_H", KNOWN_IBLT_VCOM_H),
+            ("KEY", KNOWN_IBLT_KEY),
         ];
         let ng = [
-            ("KAHE_A", KAT_NG_KAHE_A),
-            ("LEAF_A", KAT_NG_LEAF_A),
-            ("LEAF_B", KAT_NG_LEAF_B),
-            ("VCOM_G", KAT_NG_VCOM_G),
-            ("VCOM_H", KAT_NG_VCOM_H),
+            ("KAHE_A", KNOWN_NG_KAHE_A),
+            ("LEAF_A", KNOWN_NG_LEAF_A),
+            ("LEAF_B", KNOWN_NG_LEAF_B),
+            ("VCOM_G", KNOWN_NG_VCOM_G),
+            ("VCOM_H", KNOWN_NG_VCOM_H),
         ];
         for (encoding, mu, expected) in [
-            (Encoding::Iblt, KAT_IBLT_MU, &iblt[..]),
-            (Encoding::NewtonGirard, KAT_NG_MU, &ng[..]),
+            (Encoding::Iblt, KNOWN_IBLT_MU, &iblt[..]),
+            (Encoding::NewtonGirard, KNOWN_NG_MU, &ng[..]),
         ] {
-            let (got_mu, got) = crs_digests(encoding);
+            let (got_mu, got) = common_reference_string_digests(encoding);
             assert_eq!(got_mu, mu, "{encoding:?}");
             let expected: Vec<_> = expected.iter().map(|&(p, d)| (p, d.to_string())).collect();
             assert_eq!(got, expected, "{encoding:?}");
@@ -542,7 +543,7 @@ mod tests {
     }
 
     #[test]
-    fn from_seed_derives_the_crs_from_the_seed_and_the_configuration() {
+    fn from_seed_derives_the_common_reference_string_from_the_seed_and_the_configuration() {
         let params = |seed: &Seed, n_servers, encoding, capacity, frame_bytes| {
             ProtocolParams::from_seed(seed, n_servers, encoding, capacity, frame_bytes)
         };
@@ -571,11 +572,11 @@ mod tests {
     }
 
     /// Each scheme gets the seed derived under its label from the
-    /// configuration's seed and reads each part from its own stream, as `crs`
-    /// specifies.
+    /// configuration's seed and reads each part from its own stream, as
+    /// `common_reference_string` specifies.
     #[test]
     fn from_seed_derives_each_part_as_specified() {
-        use crate::crs::CrsExpander;
+        use crate::common_reference_string::Expander;
         use crate::rings::HvcPoly;
         use crate::tree::NodeHash;
         use crate::{CsNTTPoly, CsPoly, KaheNTTPoly, KahePoly};
@@ -585,14 +586,14 @@ mod tests {
 
         let kahe = derive(&config, b"kahe");
         for (i, a) in pp.kahe.a_ntt().iter().enumerate() {
-            let expected = KahePoly::uniform(&mut CrsExpander::new(&kahe, b"a", i));
+            let expected = KahePoly::uniform(&mut Expander::new(&kahe, b"a", i));
             assert_eq!(*a, KaheNTTPoly::from(&expected));
         }
 
         let avc = derive(&config, b"avc");
         let (leaf, vcom) = (derive(&avc, b"leaf"), derive(&avc, b"vcom"));
         let cs_poly = |label: &[u8], i: usize| {
-            CsNTTPoly::from(&CsPoly::uniform(&mut CrsExpander::new(&leaf, label, i)))
+            CsNTTPoly::from(&CsPoly::uniform(&mut Expander::new(&leaf, label, i)))
         };
         let kappa = pp.cs.kappa_cs;
         for (j, a) in pp.cs.a_ntt.iter().enumerate() {
@@ -603,7 +604,7 @@ mod tests {
                 assert_eq!(*b, cs_poly(b"b", k * kappa + j));
             }
         }
-        let h = core::array::from_fn(|i| HvcPoly::uniform(&mut CrsExpander::new(&vcom, b"h", i)));
+        let h = core::array::from_fn(|i| HvcPoly::uniform(&mut Expander::new(&vcom, b"h", i)));
         assert!(pp.cs.node_hash == NodeHash::new(&h));
 
         let mse = Mse::setup(

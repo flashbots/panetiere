@@ -6,7 +6,7 @@ use negacyclic_rings::{Residues, Rns};
 use rand::Rng;
 use std::sync::OnceLock;
 
-use crate::crs::CrsExpander;
+use crate::common_reference_string::Expander;
 
 /// Degree of every ring: `R = Z[X]/(X^N + 1)`.
 pub const N: usize = 2048;
@@ -242,7 +242,7 @@ impl KahePoly {
     /// `[0, q)` read from `expander`, as a residue mod `q`. The coefficients
     /// are lifted, not centered; the polynomial is meant to be converted to
     /// the NTT domain.
-    pub(crate) fn uniform(expander: &mut CrsExpander) -> Self {
+    pub(crate) fn uniform(expander: &mut Expander) -> Self {
         let mut coeffs = [0u64; N];
         expander.fill_below(KAHE_MODULUS as u64, &mut coeffs);
         Self {
@@ -455,7 +455,7 @@ impl CsPoly {
     /// `[0, p)` read from `expander`, as a residue mod `p`. The coefficients
     /// are lifted, not centered; the polynomial is meant to be converted to
     /// the NTT domain.
-    pub(crate) fn uniform(expander: &mut CrsExpander) -> Self {
+    pub(crate) fn uniform(expander: &mut Expander) -> Self {
         let mut coeffs = [0u64; N];
         expander.fill_below(CS_MODULUS as u64, &mut coeffs);
         Self::from_coeffs(coeffs.map(|c| c as i32))
@@ -564,7 +564,7 @@ impl HvcPoly {
     /// A uniform polynomial: the coefficient of `X^j` is the `j`-th value in
     /// `[0, q_hvc)` read from `expander`, as a residue mod `q_hvc`. The
     /// coefficients are lifted, not centered.
-    pub(crate) fn uniform(expander: &mut CrsExpander) -> Self {
+    pub(crate) fn uniform(expander: &mut Expander) -> Self {
         let mut coeffs = [0u64; N];
         expander.fill_below(HVC_MODULUS as u64, &mut coeffs);
         Self::from_coeffs(coeffs.map(|c| c as i32))

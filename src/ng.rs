@@ -37,7 +37,7 @@
 //! the capacity.
 
 use crate::chunking;
-use crate::crs::Seed;
+use crate::common_reference_string::Seed;
 use crate::mse::{keep_mask, MseError, MultisetEncoding, MultisetEncodingSetup, EPS_MSE};
 use crate::rings::{
     center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS, RHO_MAX,

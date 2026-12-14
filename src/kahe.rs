@@ -23,7 +23,7 @@
 //!   representatives in `[−(t−1)/2, (t−1)/2]`. Aggregate decryption returns
 //!   `Σm mod t`.
 
-use crate::crs::{CrsExpander, Seed};
+use crate::common_reference_string::{Expander, Seed};
 use crate::dgauss;
 use crate::packing::{
     add_unpacked_poly64, bits_for_signed64, pack_poly64, poly_packed_len64, MAX_BITS64,
@@ -69,7 +69,8 @@ pub(crate) struct KaheParams {
 
 impl KaheParams {
     /// The vector `a`, in the NTT domain, expanded from the parameters' seed
-    /// (see [`crate::crs`]) at first use and sampled in coefficient form.
+    /// (see [`crate::common_reference_string`]) at first use and sampled in
+    /// coefficient form.
     ///
     /// Sampling in the NTT domain would save `μ` forward NTTs, but the `a`
     /// expanded from a seed would then depend on the NTT's root of unity and
@@ -86,7 +87,7 @@ impl KaheParams {
         let a: Vec<KaheNTTPoly> = (0..self.mu_kahe)
             .into_par_iter()
             .map(|i| {
-                let a = KahePoly::uniform(&mut CrsExpander::new(&self.seed, b"a", i));
+                let a = KahePoly::uniform(&mut Expander::new(&self.seed, b"a", i));
                 KaheNTTPoly::from(&a)
             })
             .collect();

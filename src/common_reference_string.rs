@@ -2,13 +2,15 @@
 //!
 //! Each scheme derives its parameters from a seed of its own: the child
 //! `label` of a seed `parent` is the first 32 bytes of
-//! `D(parent, label) = SHAKE256("panetiere/crs/v1/seed/" ‖ label ‖ parent)`
+//! `D(parent, label) = SHAKE256("panetiere/common-reference-string/v1/seed/"
+//! ‖ label ‖ parent)`
 //! (`derive`). Within a scheme, polynomial `i` of the part labeled `label` is
 //! read from the stream
-//! `E(seed, label, i) = SHAKE256("panetiere/crs/v1/part/" ‖ label ‖ seed ‖ i)`
-//! (`CrsExpander::new(seed, label, i)`): the coefficient of `X^j`, in
+//! `E(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
+//! ‖ label ‖ seed ‖ i)`
+//! (`Expander::new(seed, label, i)`): the coefficient of `X^j`, in
 //! coefficient form, is the `j`-th value read, a residue mod `m` sampled
-//! uniformly in `[0, m)` by rejection (`CrsExpander::fill_below`). A key is the
+//! uniformly in `[0, m)` by rejection (`Expander::fill_below`). A key is the
 //! first bytes of `E(seed, label, 0)`. Every number in an input, `i` included,
 //! is 4 little-endian bytes. Labels are byte strings and only have to differ
 //! among the children of one seed, and among its parts; each scheme chooses
@@ -64,12 +66,13 @@ pub const SEED_BYTES: usize = 32;
 /// The seed the CRS, or a scheme's part of it, is derived from.
 pub type Seed = [u8; SEED_BYTES];
 
-const SEED_DOMAIN: &[u8] = b"panetiere/crs/v1/seed/";
+const SEED_DOMAIN: &[u8] = b"panetiere/common-reference-string/v1/seed/";
 
-const PART_DOMAIN: &[u8] = b"panetiere/crs/v1/part/";
+const PART_DOMAIN: &[u8] = b"panetiere/common-reference-string/v1/part/";
 
 /// The seed of the child `label` of `parent`: the first 32 bytes of
-/// `D(parent, label) = SHAKE256("panetiere/crs/v1/seed/" ‖ label ‖ parent)`.
+/// `D(parent, label) = SHAKE256("panetiere/common-reference-string/v1/seed/"
+/// ‖ label ‖ parent)`.
 pub(crate) fn derive(parent: &Seed, label: &[u8]) -> Seed {
     let mut hasher = Shake256::default();
     hasher.update(SEED_DOMAIN);
@@ -81,16 +84,17 @@ pub(crate) fn derive(parent: &Seed, label: &[u8]) -> Seed {
 }
 
 /// The stream
-/// `E(seed, label, i) = SHAKE256("panetiere/crs/v1/part/" ‖ label ‖ seed ‖ i)`
+/// `E(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
+/// ‖ label ‖ seed ‖ i)`
 /// of a part, with `i` as 4 little-endian bytes; the module docs call it `E`.
 ///
 /// Derivations and parts start with different domains, so a child and a part
 /// never share an input, even with the same label. Within each, the seed and
 /// `i` have fixed lengths, so inputs with different labels differ, and so do
 /// inputs with the same label and different seeds or indices.
-pub(crate) struct CrsExpander(<Shake256 as sha3::digest::ExtendableOutput>::Reader);
+pub(crate) struct Expander(<Shake256 as sha3::digest::ExtendableOutput>::Reader);
 
-impl CrsExpander {
+impl Expander {
     pub(crate) fn new(seed: &Seed, label: &[u8], index: usize) -> Self {
         let index = u32::try_from(index).expect("a CRS index should fit in 32 bits");
         let mut hasher = Shake256::default();
@@ -98,7 +102,7 @@ impl CrsExpander {
         hasher.update(label);
         hasher.update(seed);
         hasher.update(&index.to_le_bytes());
-        CrsExpander(hasher.finalize_xof())
+        Expander(hasher.finalize_xof())
     }
 
     pub(crate) fn fill(&mut self, out: &mut [u8]) {
@@ -128,11 +132,12 @@ impl CrsExpander {
 }
 
 #[cfg(test)]
-pub(crate) mod kat {
+pub(crate) mod known_answers {
     use sha3::Digest as _;
 
-    // The known answers, which `scripts/crs_kat.py` writes.
-    include!("crs_kat.rs");
+    // The known answers, which
+    // `scripts/common_reference_string_known_answers.py` writes.
+    include!("common_reference_string_known_answers.rs");
 
     /// The SHA3-256 digest of the polynomials' coefficients, polynomial by
     /// polynomial, each coefficient lifted to `[0, m)` as 8 little-endian
@@ -163,7 +168,7 @@ mod tests {
     #[test]
     fn fill_below_is_in_range_and_covers_small_moduli() {
         let mut values = [0u64; 1000];
-        CrsExpander::new(&[7; SEED_BYTES], b"a", 0).fill_below(5, &mut values);
+        Expander::new(&[7; SEED_BYTES], b"a", 0).fill_below(5, &mut values);
         assert!(values.iter().all(|&v| v < 5));
         assert!((0..5).all(|v| values.contains(&v)));
     }
@@ -173,7 +178,7 @@ mod tests {
         // Recompute the first values by hand from the raw stream.
         let seed = [3; SEED_BYTES];
         let m = 150_413u64; // 18 bits, read from 3 bytes
-        let mut raw = CrsExpander::new(&seed, b"a", 5);
+        let mut raw = Expander::new(&seed, b"a", 5);
         let mut expected = Vec::new();
         while expected.len() < 20 {
             let mut buf = [0u8; 3];
@@ -184,7 +189,7 @@ mod tests {
             }
         }
         let mut got = [0u64; 20];
-        CrsExpander::new(&seed, b"a", 5).fill_below(m, &mut got);
+        Expander::new(&seed, b"a", 5).fill_below(m, &mut got);
         assert_eq!(got.to_vec(), expected);
     }
 
@@ -192,7 +197,7 @@ mod tests {
     fn streams_differ_by_label_seed_and_index() {
         let first = |seed: &Seed, label: &[u8], i| {
             let mut out = [0u8; 16];
-            CrsExpander::new(seed, label, i).fill(&mut out);
+            Expander::new(seed, label, i).fill(&mut out);
             out
         };
         let base = first(&[0; SEED_BYTES], b"a", 0);
@@ -205,7 +210,7 @@ mod tests {
     #[test]
     fn a_child_and_a_part_with_the_same_label_differ() {
         let mut part = [0u8; SEED_BYTES];
-        CrsExpander::new(&[2; SEED_BYTES], b"a", 0).fill(&mut part);
+        Expander::new(&[2; SEED_BYTES], b"a", 0).fill(&mut part);
         assert_ne!(derive(&[2; SEED_BYTES], b"a"), part);
     }
 

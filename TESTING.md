@@ -42,11 +42,14 @@ mark secret, the sample or whether an encoding writes cover traffic, and the
 sampler's kernels must contain no division. It needs Valgrind and objdump. CI
 runs it with the toolchain that `rust-toolchain.toml` pins, on x86-64 and arm64.
 
-The derivation of the CRS from a seed (`src/crs.rs`) is checked against known
-answers from `scripts/crs_kat.py`, an independent implementation with Python's
-`hashlib`. If the derivation changes on purpose, update the script first and
-run it: it writes the known answers to `src/crs_kat.rs`. CI runs
-`scripts/crs_kat.py --check`, which fails if that file is out of date.
+The derivation of the common reference string (CRS) from a seed
+(`src/common_reference_string.rs`) is checked against known answers from
+`scripts/common_reference_string_known_answers.py`, an independent
+implementation with Python's `hashlib`. If the derivation changes on purpose,
+update the script first and run it: it writes the known answers to
+`src/common_reference_string_known_answers.rs`. CI runs
+`scripts/common_reference_string_known_answers.py --check`, which fails if that
+file is out of date.
 
 The end-to-end tests in `src/e2e/` are the executable spec: `end_to_end.rs` (full round,
 *t*-of-*n*, replay and tampered openings, incomplete posts, thread

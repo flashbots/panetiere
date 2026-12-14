@@ -38,7 +38,7 @@
 //! projections are linear, so summing stored digits pointwise keeps
 //! `sum_openings` correct.
 
-use crate::crs::{derive, CrsExpander, Seed};
+use crate::common_reference_string::{derive, Expander, Seed};
 use crate::hvc_stream::StreamingHvcDot;
 use crate::hvc_sum::sum_hvc_polys;
 use crate::packing::{
@@ -112,7 +112,7 @@ impl LeafHash {
     /// `g_i` multiplies digit `d` of element `k` for `i = k·κ′ + d`.
     fn setup(seed: &Seed, xi: usize) -> Self {
         let g: Vec<HvcPoly> = (0..xi * HVC_WIDTH)
-            .map(|i| HvcPoly::uniform(&mut CrsExpander::new(seed, b"g", i)))
+            .map(|i| HvcPoly::uniform(&mut Expander::new(seed, b"g", i)))
             .collect();
         LeafHash {
             dot: StreamingHvcDot::new(&g),
@@ -464,7 +464,7 @@ impl HidingMerkleCommitment {
     }
 
     /// Parameters for `num_servers` servers, with `μ_cs = mu_cs` and
-    /// `κ_cs = kappa_cs`, derived from `seed` (see [`crate::crs`]). As in the
+    /// `κ_cs = kappa_cs`, derived from `seed` (see [`crate::common_reference_string`]). As in the
     /// paper, the hiding vector commitment consists of the leaf commitment and
     /// the vector commitment, and each gets its own child of `seed`.
     pub(crate) fn setup(
@@ -478,7 +478,7 @@ impl HidingMerkleCommitment {
         let (beta_cs, r_bound, beta_agg_hvc) = (BETA_CS, R_BOUND, beta_agg_hvc());
         let (leaf, vcom) = (derive(seed, b"leaf"), derive(seed, b"vcom"));
         let uniform = |label: &[u8], index: usize| {
-            let mut expander = CrsExpander::new(&leaf, label, index);
+            let mut expander = Expander::new(&leaf, label, index);
             CsNTTPoly::from(&CsPoly::uniform(&mut expander))
         };
         let a_ntt: Vec<CsNTTPoly> = (0..kappa_cs).map(|j| uniform(b"a", j)).collect();
@@ -491,7 +491,7 @@ impl HidingMerkleCommitment {
             .collect();
         let leaf_hash = LeafHash::setup(&vcom, 1 + mu_cs);
         let node_hash = NodeHash::new(&core::array::from_fn(|i| {
-            HvcPoly::uniform(&mut CrsExpander::new(&vcom, b"h", i))
+            HvcPoly::uniform(&mut Expander::new(&vcom, b"h", i))
         }));
         // Chipmunk tree is over the per-server leaf labels.
         let n_leaves = num_servers.next_power_of_two().max(2);
@@ -2281,10 +2281,14 @@ mod tests {
     }
 
     /// The leaf commitment's `a` and `B` with `μ_cs = 3`, so that `B` has
-    /// several rows, against `scripts/crs_kat.py`, for the seed 0, 1, …, 31.
+    /// several rows, against
+    /// `scripts/common_reference_string_known_answers.py`, for the seed
+    /// 0, 1, …, 31.
     #[test]
     fn setup_matches_known_answers() {
-        use crate::crs::kat::{digest, KAT_LEAF_MU3_A, KAT_LEAF_MU3_B};
+        use crate::common_reference_string::known_answers::{
+            digest, KNOWN_LEAF_MU3_A, KNOWN_LEAF_MU3_B,
+        };
         let seed: Seed = core::array::from_fn(|i| i as u8);
         let pp = HidingMerkleCommitment::setup(&seed, 4, 3, KAPPA_CS);
         let lifted = |p: &CsNTTPoly| -> Vec<u64> {
@@ -2294,10 +2298,10 @@ mod tests {
                 .map(|&c| c.rem_euclid(CS_MODULUS) as u64)
                 .collect()
         };
-        assert_eq!(digest(pp.a_ntt.iter().map(lifted)), KAT_LEAF_MU3_A);
+        assert_eq!(digest(pp.a_ntt.iter().map(lifted)), KNOWN_LEAF_MU3_A);
         assert_eq!(
             digest(pp.b_matrix_ntt.iter().flatten().map(lifted)),
-            KAT_LEAF_MU3_B
+            KNOWN_LEAF_MU3_B
         );
     }
 
@@ -2315,7 +2319,7 @@ mod tests {
                 let i = k * HVC_WIDTH + d;
                 let mut u = vec![HvcPoly::default(); pp.xi() * HVC_WIDTH];
                 u[i] = HvcPoly::from_coeffs(one);
-                let g_i = HvcPoly::uniform(&mut CrsExpander::new(&vcom, b"g", i));
+                let g_i = HvcPoly::uniform(&mut Expander::new(&vcom, b"g", i));
                 assert_eq!(pp.leaf_hash.hash(&u), g_i, "k = {k}, d = {d}");
             }
         }
@@ -2329,7 +2333,7 @@ mod tests {
         let pp = HidingMerkleCommitment::setup(&seed, 4, MU_CS, KAPPA_CS);
         let vcom = derive(&seed, b"vcom");
         let g: Vec<HvcPoly> = (0..pp.xi() * HVC_WIDTH)
-            .map(|i| HvcPoly::uniform(&mut CrsExpander::new(&vcom, b"g", i)))
+            .map(|i| HvcPoly::uniform(&mut Expander::new(&vcom, b"g", i)))
             .collect();
         assert!(pp.leaf_hash.dot == StreamingHvcDot::new(&g));
     }

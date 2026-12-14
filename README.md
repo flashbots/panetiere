@@ -126,16 +126,16 @@ Output delivery holds against clients that follow the protocol or stop
 malformed element or simply with a garbage ciphertext; anonymity holds against
 malicious clients.
 
-`ProtocolParams` holds the CRS, which `from_seed` derives from a 32-byte seed
-and its other arguments with SHAKE256, so only the seed and the arguments have
-to be shared; different arguments give independent CRSs. The module `crs`
-specifies the derivation. The seed has to be unpredictable, and no party may
-choose it: a party that chooses it can try seeds until it gets a CRS it likes.
-The output of a public randomness beacon qualifies if the round is fixed before
-its output is published. A longer source that isn't uniform, but has enough
-min-entropy that no one can guess it, can be hashed to 32 bytes. The other
-arguments have to be fixed before the seed is drawn, too, or a party could try
-many of them instead of many seeds.
+`ProtocolParams` holds the common reference string (CRS), which `from_seed`
+derives from a 32-byte seed and its other arguments with SHAKE256, so only the
+seed and the arguments have to be shared; different arguments give independent
+CRSs. The module `common_reference_string` specifies the derivation. The seed
+has to be unpredictable, and no party may choose it: a party that chooses it can
+try seeds until it gets a CRS it likes. The output of a public randomness beacon
+qualifies if the round is fixed before its output is published. A longer source
+that isn't uniform, but has enough min-entropy that no one can guess it, can be
+hashed to 32 bytes. The other arguments have to be fixed before the seed is
+drawn, too, or a party could try many of them instead of many seeds.
 `ServerId::new(i)` is the server's index into the set of servers.
 **`SessionId` must be unique per execution:** sealed
 openings are bound to `(sid, client_id, server_id)` as AEAD associated data, so
