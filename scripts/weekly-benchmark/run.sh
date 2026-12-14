@@ -53,6 +53,7 @@ restore() {
     fi
 }
 trap restore EXIT
+trap 'exit 1' TERM INT
 
 if [[ $reserve == yes ]]; then
     old_system_cpus=$(systemctl show --property=AllowedCPUs --value system.slice)

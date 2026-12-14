@@ -6,3 +6,4 @@ Requires=incus.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/panetiere-benchmark/run.sh
+TimeoutStartSec=1h
