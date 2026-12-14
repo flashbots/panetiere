@@ -67,7 +67,9 @@ jobs:
           files: lcov.info
           flags: ${{ matrix.flag }}
           use_oidc: true
-          fail_ci_if_error: false
+          # A failed upload from main fails the job, so it does not go
+          # unnoticed; PRs do not fail when Codecov is down.
+          fail_ci_if_error: ${{ github.event_name == 'push' }}
 
   # Native arm64: runs the NEON kernels, and the scalar fallbacks that the
   # x86 jobs skip because their runners have AVX2.
