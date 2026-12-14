@@ -105,7 +105,7 @@ incus exec "$name" -- su --login benchmark --command "
     git log --oneline --max-count=1
     rustup toolchain install --no-self-update
     cargo build --release --locked --package paper_bench
-    cargo bench --locked --no-run
+    cargo bench --locked --package panetiere --bench ring_kernels --no-run
     rm --force paper_bench.csv
     $pinned $paper_env PAPER_CSV=paper_bench.csv target/release/paper_bench
     $pinned cargo bench --locked --package panetiere --bench ring_kernels
