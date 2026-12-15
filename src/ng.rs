@@ -71,6 +71,14 @@ const NONRESIDUE: u64 = 3;
 // F_p scalars
 // ---------------------------------------------------------------
 
+/// All ones if `cond`, else zero, for a masked correction. The compiler would
+/// otherwise turn the mask back into a conditional move, which, like a
+/// branch, Valgrind reports when the condition is secret.
+#[inline]
+fn mask(cond: bool) -> u64 {
+    0u64.wrapping_sub(std::hint::black_box(cond as u64))
+}
+
 /// A modulus together with its Barrett reciprocal, so a modular multiply costs
 /// two `u128` multiplies instead of a `u128` division.
 #[derive(Clone, Copy, Debug)]
@@ -85,6 +93,7 @@ struct Fp {
 impl Fp {
     fn new(p: u64) -> Self {
         assert!(p >= 3, "modulus must be an odd prime");
+        assert!(p < 1 << 62, "modulus must leave room for 4p in a u64");
         let k = 64 - p.leading_zeros();
         Fp {
             p,
@@ -93,14 +102,18 @@ impl Fp {
         }
     }
 
-    /// `x mod p` for `x < 2^{2k}` (HAC 14.42 — the estimate leaves a residue
-    /// below `3p`, hence at most two corrections).
+    /// `x mod p` for `x < 2^{2k+1}`, so for a product of two residues or a
+    /// sum of two such products. Barrett's estimate of the quotient (HAC
+    /// 14.42) is short by at most 2 for `x < 2^{2k}` and by at most 3 up to
+    /// `2^{2k+1}`, so the residue is below `4p`; the three corrections are
+    /// masked, so the time doesn't depend on `x`.
     #[inline]
     fn reduce(self, x: u128) -> u64 {
+        debug_assert!(x >> (2 * self.k + 1) == 0, "x must be below 2^(2k+1)");
         let q = ((x >> (self.k - 1)) * self.mu) >> (self.k + 1);
         let mut r = (x - q * self.p as u128) as u64;
-        while r >= self.p {
-            r -= self.p;
+        for _ in 0..3 {
+            r -= self.p & mask(r >= self.p);
         }
         r
     }
@@ -111,23 +124,17 @@ impl Fp {
         (x % self.p as u128) as u64
     }
 
+    /// `(a + b) mod p`, with a masked correction instead of a branch.
     #[inline]
     fn add(self, a: u64, b: u64) -> u64 {
         let s = a + b;
-        if s >= self.p {
-            s - self.p
-        } else {
-            s
-        }
+        s - (self.p & mask(s >= self.p))
     }
 
+    /// `(a − b) mod p`, with a masked correction instead of a branch.
     #[inline]
     fn sub(self, a: u64, b: u64) -> u64 {
-        if a >= b {
-            a - b
-        } else {
-            a + self.p - b
-        }
+        a.wrapping_sub(b).wrapping_add(self.p & mask(a < b))
     }
 
     #[inline]
@@ -164,7 +171,8 @@ impl Fp {
     }
 
     /// `acc mod p`: Barrett while the sum is below `2^{2k}`, a division
-    /// beyond.
+    /// beyond. It branches on the sum, so it is for the decoder's long sums
+    /// of public values; the encoder reduces with [`Self::reduce`].
     #[inline]
     fn reduce_acc(self, acc: Wide) -> u64 {
         if acc.0 >> (2 * self.k) == 0 {
@@ -174,10 +182,10 @@ impl Fp {
         }
     }
 
-    /// `(a·b + c·d) mod p`, with a single reduction.
+    /// `(a·b + c·d) mod p`, with a single reduction: the sum is below `2p²`.
     #[inline]
     fn mul2(self, a: u64, b: u64, c: u64, d: u64) -> u64 {
-        self.reduce_acc(self.mul_acc(self.mul_acc(Wide::ZERO, a, b), c, d))
+        self.reduce(self.mul_acc(self.mul_acc(Wide::ZERO, a, b), c, d).0)
     }
 }
 
@@ -336,10 +344,17 @@ impl Ext {
         r
     }
 
+    /// A nonzero element, uniform up to `2^-k` per coordinate: each is `2k`
+    /// random bits reduced, and zero is bumped to one. A rejection would
+    /// branch on the draw.
     fn random<R: Rng>(self, rng: &mut R) -> F2 {
+        let f = self.f;
+        let bits = (1u128 << (2 * f.k)) - 1;
+        let a = f.reduce(rng.gen::<u128>() & bits);
+        let b = f.reduce(rng.gen::<u128>() & bits);
         F2 {
-            a: rng.gen_range(0..self.f.p),
-            b: rng.gen_range(0..self.f.p),
+            a: a + ((a | b) == 0) as u64,
+            b,
         }
     }
 }
@@ -817,7 +832,7 @@ impl Ng {
         debug_assert_eq!(symbols.len(), self.element_symbols());
         debug_assert_eq!(out.len(), self.n_scalars());
         let t = PLAINTEXT_MODULUS;
-        assert!(
+        debug_assert!(
             !r.is_zero() && r.a < t && r.b < t,
             "r must be a nonzero element of F"
         );
@@ -1080,13 +1095,7 @@ impl MultisetEncoding for Ng {
             "element length must match params.element_bytes",
         );
         let symbols = chunking::pack(element, BITS_PER_CHUNK, self.element_symbols());
-        let ext = Ext::new(PLAINTEXT_MODULUS);
-        let r = loop {
-            let r = ext.random(rng);
-            if !r.is_zero() {
-                break r;
-            }
-        };
+        let r = Ext::new(PLAINTEXT_MODULUS).random(rng);
         self.encode_with_key_into(&symbols, r, keep_mask(cover), out);
     }
 
@@ -1196,20 +1205,29 @@ mod tests {
     }
 
     /// Barrett must agree with the reference remainder everywhere it is used:
-    /// `reduce` over `[0, p²)`, and `reduce_acc` and `reduce_wide` over the
-    /// range of the deferred accumulators.
+    /// `reduce` over `[0, 2^{2k+1})`, and `reduce_acc` and `reduce_wide` over
+    /// the range of the deferred accumulators.
     #[test]
     fn barrett_matches_reference() {
         let mut rng = ChaCha20Rng::from_seed([41u8; 32]);
-        for &p in &[SMALL_P, PLAINTEXT_MODULUS, 3, 5] {
+        for &p in &[SMALL_P, PLAINTEXT_MODULUS, 3, 5, (1 << 62) - 57] {
             let f = Fp::new(p);
             let pp = p as u128 * p as u128;
-            for x in [0u128, 1, p as u128 - 1, p as u128, pp - 1] {
+            let top = 1u128 << (2 * f.k + 1);
+            for x in [
+                0u128,
+                1,
+                p as u128 - 1,
+                p as u128,
+                pp - 1,
+                2 * pp - 1,
+                top - 1,
+            ] {
                 assert_eq!(f.reduce(x), (x % p as u128) as u64, "reduce {x} mod {p}");
             }
             for _ in 0..20_000 {
-                let x = rng.gen::<u128>() % pp;
-                assert_eq!(f.reduce(x), (x % p as u128) as u64);
+                let x = rng.gen::<u128>() % top;
+                assert_eq!(f.reduce(x), (x % p as u128) as u64, "reduce {x} mod {p}");
                 let y = rng.gen::<u128>() % (3 * pp);
                 assert_eq!(
                     f.reduce_acc(Wide(y)),
