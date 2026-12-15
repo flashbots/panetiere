@@ -107,15 +107,12 @@ pub(crate) struct LeafHash {
 }
 
 impl LeafHash {
-    /// The hash for `ξ = xi` elements, from the Chipmunk vector commitment's
-    /// seed. The input `u` holds the `κ′ = HVC_WIDTH` digits of each element in
-    /// turn, so `g_i` multiplies digit `d` of element `k` for `i = k·κ′ + d`.
-    fn setup(seed: &Seed, xi: usize) -> Self {
-        let g: Vec<HvcPoly> = (0..xi * HVC_WIDTH)
-            .map(|i| HvcPoly::uniform(&mut Expander::new(seed, b"g", i)))
-            .collect();
+    /// The hash with `g`, for `g.len() / κ′` elements. The input `u` holds the
+    /// `κ′ = HVC_WIDTH` digits of each element in turn, so `g_i` multiplies
+    /// digit `d` of element `k` for `i = k·κ′ + d`.
+    fn new(g: &[HvcPoly]) -> Self {
         LeafHash {
-            dot: StreamingHvcDot::new(&g),
+            dot: StreamingHvcDot::new(g),
         }
     }
 
@@ -481,22 +478,32 @@ impl HidingMerkleCommitment {
             child_seed(seed, b"leaf_commitment"),
             child_seed(seed, b"chipmunk_vector_commitment"),
         );
-        let uniform = |label: &[u8], index: usize| {
+        let leaf_commitment_polynomial = |label: &[u8], index: usize| {
             let mut expander = Expander::new(&leaf_commitment, label, index);
             CsNTTPoly::from(&CsPoly::uniform(&mut expander))
         };
-        let a_ntt: Vec<CsNTTPoly> = (0..kappa_cs).map(|j| uniform(b"a", j)).collect();
+        let a_ntt: Vec<CsNTTPoly> = (0..kappa_cs)
+            .map(|j| leaf_commitment_polynomial(b"a", j))
+            .collect();
         let b_matrix_ntt: Vec<Vec<CsNTTPoly>> = (0..mu_cs)
             .map(|k| {
                 (0..kappa_cs)
-                    .map(|j| uniform(b"b", k * kappa_cs + j))
+                    .map(|j| leaf_commitment_polynomial(b"b", k * kappa_cs + j))
                     .collect()
             })
             .collect();
-        let leaf_hash = LeafHash::setup(&chipmunk_vector_commitment, 1 + mu_cs);
-        let node_hash = NodeHash::new(&core::array::from_fn(|i| {
-            HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"h", i))
-        }));
+        let chipmunk_polynomial = |label: &[u8], index: usize| {
+            HvcPoly::uniform(&mut Expander::new(
+                &chipmunk_vector_commitment,
+                label,
+                index,
+            ))
+        };
+        let g: Vec<HvcPoly> = (0..(1 + mu_cs) * HVC_WIDTH)
+            .map(|i| chipmunk_polynomial(b"g", i))
+            .collect();
+        let leaf_hash = LeafHash::new(&g);
+        let node_hash = NodeHash::new(&core::array::from_fn(|i| chipmunk_polynomial(b"h", i)));
         // Chipmunk tree is over the per-server leaf labels.
         let n_leaves = num_servers.next_power_of_two().max(2);
         CsParams {
@@ -1856,8 +1863,9 @@ mod tests {
     fn leaf_hash_is_linear() {
         let mut rng = ChaCha20Rng::from_seed([103u8; 32]);
         for xi in [1usize, 2, 5] {
-            let lh = LeafHash::setup(&rng.gen(), xi);
             let len = xi * HVC_WIDTH;
+            let g: Vec<HvcPoly> = (0..len).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
+            let lh = LeafHash::new(&g);
             let a: Vec<HvcPoly> = (0..len).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
             let b: Vec<HvcPoly> = (0..len).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
             let summed: Vec<HvcPoly> = a.iter().zip(&b).map(|(x, y)| *x + *y).collect();
