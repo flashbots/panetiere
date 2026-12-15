@@ -14,6 +14,8 @@
 #      mark secret inputs as undefined, so Memcheck reports every branch and
 #      every memory address that depends on them. Each test must pass without a
 #      report, except the controls (`control_*`), which must be reported.
+#      Reports from dependencies that are known and not ours to fix are
+#      suppressed by `scripts/ct_check.supp`, which says why.
 #   2. Divisions: the functions in FUNCTIONS must not contain a division or a
 #      square root, whose time depends on the operands on many CPUs, and may
 #      only call each other or the functions in ALLOWED_CALLS.
@@ -150,7 +152,7 @@ def build(root):
     sys.exit("cargo built no test executable for panetiere")
 
 
-def check_valgrind(exe):
+def check_valgrind(exe, root):
     """Runs the tests in `ct` modules under Valgrind; returns the failures."""
     names = [
         line.removesuffix(": test")
@@ -173,6 +175,7 @@ def check_valgrind(exe):
                 "valgrind",
                 "-q",
                 f"--error-exitcode={VALGRIND_ERROR}",
+                f"--suppressions={os.path.join(root, 'scripts', 'ct_check.supp')}",
                 exe,
                 "--ignored",
                 "--exact",
@@ -355,7 +358,7 @@ def main():
     )
     exe = build(root)
     print("Valgrind:")
-    failures = check_valgrind(exe)
+    failures = check_valgrind(exe, root)
     print("Divisions and calls:")
     funcs, got = disassembly(exe)
     more, found = check_functions(funcs, got, arch)

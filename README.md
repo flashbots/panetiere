@@ -302,18 +302,21 @@ in the debug test profile.
 
 ## Side channels
 
-Two parts are constant time. The sampler of KAHE keys and errors (`dgauss`)
-compares every sample with its whole table, without branches or memory accesses
-that depend on the sample. The multiset encodings neither branch nor index on
-whether a client sends a message or cover traffic, and the message is copied
-into its frame over the frame's whole length, so cover takes a client as long as
-a message of any length. The rest of the code makes no such attempt. For
-example, the IBLT encoding writes to cells at positions derived from the
-element's random key; the copy reads the message only as far as it goes, which
-someone watching the cache could see; and the encodings, the Shamir sharing and
-the additions in the KAHE ring reduce secret values with `%` and `rem_euclid`,
-which may compile to divisions. The KAHE errors are small enough by
-construction that scaling them by `t` needs no reduction.
+The client is constant time, and `scripts/ct_check.py` checks it under Valgrind
+in CI: from the key to the post, it neither branches nor accesses memory
+depending on the bytes it draws or on the message. The sampler of KAHE keys and
+errors (`dgauss`) compares every sample with its whole table. The multiset
+encodings neither branch nor index on whether a client sends a message or cover
+traffic, nor on the element's random key: the IBLT writes every cell of a row,
+masked. The message is copied into its frame over the frame's whole length, so
+cover takes a client as long as a message of any length. Secret values are
+reduced with masked corrections, or with `%` by a constant, which compiles to a
+multiplication; the KAHE errors are small enough by construction that scaling
+them by `t` needs no reduction. Two leaks remain: the copy reads the message
+only as far as it goes, which someone watching the cache could see, and the
+`ml-kem` crate samples its noise through a 16-entry table, within one cache
+line. The servers, the recipient and the bulletin, which only handle sums and
+ciphertexts, make no such attempt.
 
 ## Wire formats
 
