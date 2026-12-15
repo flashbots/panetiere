@@ -200,6 +200,9 @@ fn main() {
         0 => pp,
         t => pp.with_threshold(t),
     };
+    // Expand the CRS once, as a client does before its round, instead of in
+    // every parallel client of the first iteration.
+    pp.expand();
 
     eprintln!(
         "profile: S={} N={} iters={} role={} threads={} (μ_kahe={}, threshold={})",
