@@ -1,7 +1,10 @@
 //! Valgrind client requests for the constant-time tests. Memcheck treats memory
 //! marked secret as undefined, and reports every conditional jump and every
-//! memory address that depends on it. Outside Valgrind, the requests do nothing.
+//! memory address that depends on it. Outside Valgrind, the requests do
+//! nothing, and cost a few instructions; code that declares a value public
+//! calls one, so they are compiled in.
 
+#[cfg(test)]
 const MAKE_MEM_UNDEFINED: usize = 0x4D43_0001;
 const MAKE_MEM_DEFINED: usize = 0x4D43_0002;
 
@@ -41,12 +44,16 @@ fn client_request(args: [usize; 6]) {
     }
 }
 
+#[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+fn client_request(_args: [usize; 6]) {}
+
 fn mark<T: ?Sized>(request: usize, x: &T) {
     let addr = x as *const T as *const u8 as usize;
     client_request([request, addr, core::mem::size_of_val(x), 0, 0, 0]);
 }
 
 /// Marks `x` as secret.
+#[cfg(test)]
 pub(crate) fn secret<T: ?Sized>(x: &T) {
     mark(MAKE_MEM_UNDEFINED, x);
 }
