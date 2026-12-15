@@ -141,8 +141,9 @@ pub(crate) mod known_answers {
     include!("common_reference_string_known_answers.rs");
 
     /// The SHA3-256 digest of the polynomials' coefficients, polynomial by
-    /// polynomial, each coefficient lifted to `[0, m)` as 8 little-endian
-    /// bytes, in hex.
+    /// polynomial, each coefficient as 8 little-endian bytes, in hex. The
+    /// callers lift the coefficients to `[0, m)` for their modulus `m` first,
+    /// as the script does.
     pub(crate) fn digest<P: IntoIterator<Item = Vec<u64>>>(polys: P) -> String {
         let mut hasher = sha3::Sha3_256::new();
         for poly in polys {
