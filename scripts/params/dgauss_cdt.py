@@ -41,12 +41,13 @@
 # 2^64 - 1.
 
 import argparse
+import itertools
 import json
 import math
 import os
 import sys
 
-from mpmath import mp, mpf, exp, floor, log, pi
+from mpmath import exp, floor, log, mp, mpf, pi
 
 B = 192  # bits per threshold
 PREC = 1000  # working precision in bits; errors are far below 2^-(PREC - B - 64)
@@ -142,7 +143,7 @@ def tiers(thresholds):
     """The table as words, and (K0, K1) with the structure the kernel relies on (see
     the header)."""
     w = [((t >> 128) & MAX, (t >> 64) & MAX, t & MAX) for t in thresholds]
-    assert all(a < b for a, b in zip(thresholds, thresholds[1:])), (
+    assert all(a < b for a, b in itertools.pairwise(thresholds)), (
         "not strictly increasing"
     )
     k0 = next((i for i, x in enumerate(w) if x[0] == MAX), None)
