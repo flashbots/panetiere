@@ -999,7 +999,7 @@ dependencies = [
 [[package]]
 name = "negacyclic-rings"
 version = "0.1.0"
-source = "git+https://github.com/flashbots/negacyclic-rings?branch=main#565a6747c826755bfb1d747e1630863588834dc1"
+source = "git+https://github.com/flashbots/negacyclic-rings?branch=main#4da4730f3e70bcffb192a6863a98d65eb2d9fabe"
 dependencies = [
  "rand",
  "rand_chacha",
