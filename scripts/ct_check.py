@@ -117,7 +117,10 @@ def find_methods(funcs):
 
 
 def build(root):
-    env = dict(os.environ, RUSTFLAGS="")
+    # The keccak crate picks its AArch64 SHA3 backend at run time, by the CPU,
+    # and Valgrind doesn't implement those instructions: the portable backend
+    # for every architecture, so the build is the same on all.
+    env = dict(os.environ, RUSTFLAGS='--cfg keccak_backend="soft"')
     out = subprocess.run(
         [
             "cargo",
