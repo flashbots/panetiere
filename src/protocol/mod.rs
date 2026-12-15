@@ -572,7 +572,10 @@ mod tests {
         ] {
             let (got_mu, got) = common_reference_string_digests(encoding);
             assert_eq!(got_mu, mu, "{encoding:?}");
-            let expected: Vec<_> = expected.iter().map(|&(p, d)| (p, d.to_string())).collect();
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|&(part, digest)| (part, digest.to_string()))
+                .collect();
             assert_eq!(got, expected, "{encoding:?}");
         }
     }
