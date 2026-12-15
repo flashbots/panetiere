@@ -1,18 +1,17 @@
 //! The common reference string (CRS), derived from a public seed.
 //!
 //! Each scheme derives its parameters from a seed of its own: the child
-//! `label` of a seed `parent` is the first 32 bytes of
-//! `ChildSeed(parent, label) = SHAKE256("panetiere/common-reference-string/v1/seed/"
-//! ‖ label ‖ parent)`
-//! (`child_seed`). Within a scheme, polynomial `i` of the part labeled `label` is
-//! read from the stream
-//! `Expander(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
-//! ‖ label ‖ seed ‖ i)`
-//! (`Expander::new`): the coefficient of `X^j`, in
-//! coefficient form, is the `j`-th value read, a residue mod `m` sampled
-//! uniformly in `[0, m)` by rejection (`Expander::fill_below`). A key is the
-//! first bytes of `Expander(seed, label, 0)`. Every number in an input, `i` included,
-//! is 4 little-endian bytes. Labels are byte strings and only have to differ
+//! `label` of a seed `parent` is `child_seed(parent, label)`, the first 32
+//! bytes of
+//! `SHAKE256("panetiere/common-reference-string/v1/seed/" ‖ label ‖ parent)`.
+//! Within a scheme, polynomial `i` of the part labeled `label` is read from
+//! `Expander::new(seed, label, i)`, the stream
+//! `SHAKE256("panetiere/common-reference-string/v1/part/" ‖ label ‖ seed ‖ i)`:
+//! the coefficient of `X^j`, in coefficient form, is the `j`-th value read, a
+//! residue mod `m` sampled uniformly in `[0, m)` by rejection
+//! (`Expander::fill_below`). A key is the first bytes of
+//! `Expander::new(seed, label, 0)`. Every number in an input, `i` included, is
+//! 4 little-endian bytes. Labels are byte strings and only have to differ
 //! among the children of one seed, and among its parts; each scheme chooses
 //! its own.
 //!
@@ -77,8 +76,7 @@ const SEED_DOMAIN: &[u8] = b"panetiere/common-reference-string/v1/seed/";
 const PART_DOMAIN: &[u8] = b"panetiere/common-reference-string/v1/part/";
 
 /// The seed of the child `label` of `parent`: the first 32 bytes of
-/// `ChildSeed(parent, label) = SHAKE256("panetiere/common-reference-string/v1/seed/"
-/// ‖ label ‖ parent)`.
+/// `SHAKE256("panetiere/common-reference-string/v1/seed/" ‖ label ‖ parent)`.
 pub(crate) fn child_seed(parent: &Seed, label: &[u8]) -> Seed {
     let mut hasher = Shake256::default();
     hasher.update(SEED_DOMAIN);
@@ -90,8 +88,7 @@ pub(crate) fn child_seed(parent: &Seed, label: &[u8]) -> Seed {
 }
 
 /// The stream
-/// `Expander(seed, label, i) = SHAKE256("panetiere/common-reference-string/v1/part/"
-/// ‖ label ‖ seed ‖ i)`
+/// `SHAKE256("panetiere/common-reference-string/v1/part/" ‖ label ‖ seed ‖ i)`
 /// of a part, with `i` as 4 little-endian bytes.
 pub(crate) struct Expander(<Shake256 as sha3::digest::ExtendableOutput>::Reader);
 

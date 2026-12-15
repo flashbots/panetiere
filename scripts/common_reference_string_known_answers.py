@@ -50,15 +50,15 @@ def le32(value):
 
 
 def stream(seed, label, index, length):
-    """The first `length` bytes of Expander(seed, label, i) =
-    SHAKE256(PART_DOMAIN || label || seed || i), with i as 4 little-endian
-    bytes."""
+    """The first `length` bytes of SHAKE256(PART_DOMAIN || label || seed || i),
+    with i as 4 little-endian bytes: the stream of Expander::new(seed, label, i)
+    in Rust."""
     return hashlib.shake_256(PART_DOMAIN + label + seed + le32(index)).digest(length)
 
 
 def child_seed(parent, label):
     """The child `label` of `parent`: the first 32 bytes of
-    ChildSeed(parent, label) = SHAKE256(SEED_DOMAIN || label || parent)."""
+    SHAKE256(SEED_DOMAIN || label || parent), as child_seed in Rust."""
     return hashlib.shake_256(SEED_DOMAIN + label + parent).digest(32)
 
 
