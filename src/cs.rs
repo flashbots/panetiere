@@ -2295,11 +2295,12 @@ mod tests {
         };
         let seed: Seed = core::array::from_fn(|i| i as u8);
         let pp = HidingMerkleCommitment::setup(&seed, 4, 3, KAPPA_CS);
-        let lifted = |p: &CsNTTPoly| -> Vec<u64> {
-            let p = CsPoly::from(p);
-            p.coeffs()
+        let lifted = |polynomial: &CsNTTPoly| -> Vec<u64> {
+            let polynomial = CsPoly::from(polynomial);
+            polynomial
+                .coeffs()
                 .iter()
-                .map(|&c| c.rem_euclid(CS_MODULUS) as u64)
+                .map(|&coefficient| coefficient.rem_euclid(CS_MODULUS) as u64)
                 .collect()
         };
         assert_eq!(digest(pp.a_ntt.iter().map(lifted)), KNOWN_LEAF_MU3_A);

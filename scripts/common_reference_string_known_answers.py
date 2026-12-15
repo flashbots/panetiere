@@ -85,9 +85,9 @@ def poly(seed, label, index, m):
 
 def digest_polys(polys):
     hasher = hashlib.sha3_256()
-    for p in polys:
-        for c in p:
-            hasher.update(c.to_bytes(8, "little"))
+    for polynomial in polys:
+        for coefficient in polynomial:
+            hasher.update(coefficient.to_bytes(8, "little"))
     return hasher.digest()
 
 

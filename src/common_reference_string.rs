@@ -146,8 +146,8 @@ pub(crate) mod known_answers {
     pub(crate) fn digest<P: IntoIterator<Item = Vec<u64>>>(polys: P) -> String {
         let mut hasher = sha3::Sha3_256::new();
         for poly in polys {
-            for c in poly {
-                hasher.update(c.to_le_bytes());
+            for coefficient in poly {
+                hasher.update(coefficient.to_le_bytes());
             }
         }
         hex(&hasher.finalize())
@@ -158,7 +158,7 @@ pub(crate) mod known_answers {
     }
 
     fn hex(bytes: &[u8]) -> String {
-        bytes.iter().map(|b| format!("{b:02x}")).collect()
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 }
 

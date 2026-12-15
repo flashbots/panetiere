@@ -481,14 +481,14 @@ mod tests {
             let a = KahePoly::from(a);
             a.coeffs()
                 .iter()
-                .map(|&c| lift_i64(c, KAHE_MODULUS) as u64)
+                .map(|&coefficient| lift_i64(coefficient, KAHE_MODULUS) as u64)
                 .collect()
         });
         let cs = |a: &crate::CsNTTPoly| {
             let a = CsPoly::from(a);
             a.coeffs()
                 .iter()
-                .map(|&c| c.rem_euclid(CS_MODULUS) as u64)
+                .map(|&coefficient| coefficient.rem_euclid(CS_MODULUS) as u64)
                 .collect()
         };
         let chipmunk_vector_commitment = child_seed(
@@ -501,9 +501,13 @@ mod tests {
         let hvc = |label: &[u8], count: usize| -> Vec<Vec<u64>> {
             (0..count)
                 .map(|i| {
-                    let p =
+                    let polynomial =
                         HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, label, i));
-                    p.coeffs().iter().map(|&c| c as u64).collect()
+                    polynomial
+                        .coeffs()
+                        .iter()
+                        .map(|&coefficient| coefficient as u64)
+                        .collect()
                 })
                 .collect()
         };

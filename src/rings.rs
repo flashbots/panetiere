@@ -246,7 +246,7 @@ impl KahePoly {
         let mut coeffs = [0u64; N];
         expander.fill_below(KAHE_MODULUS as u64, &mut coeffs);
         Self {
-            coeffs: coeffs.map(|c| c as i64),
+            coeffs: coeffs.map(|coefficient| coefficient as i64),
         }
     }
 
@@ -458,7 +458,7 @@ impl CsPoly {
     pub(crate) fn uniform(expander: &mut Expander) -> Self {
         let mut coeffs = [0u64; N];
         expander.fill_below(CS_MODULUS as u64, &mut coeffs);
-        Self::from_coeffs(coeffs.map(|c| c as i32))
+        Self::from_coeffs(coeffs.map(|coefficient| coefficient as i32))
     }
 
     pub(crate) fn rand_poly<R: Rng>(rng: &mut R) -> Self {
@@ -567,7 +567,7 @@ impl HvcPoly {
     pub(crate) fn uniform(expander: &mut Expander) -> Self {
         let mut coeffs = [0u64; N];
         expander.fill_below(HVC_MODULUS as u64, &mut coeffs);
-        Self::from_coeffs(coeffs.map(|c| c as i32))
+        Self::from_coeffs(coeffs.map(|coefficient| coefficient as i32))
     }
 
     /// Uniform in `R_{q_hvc}`, in centered representatives.
