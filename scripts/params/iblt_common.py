@@ -346,7 +346,7 @@ def binom_cdf(k, n, q):
         return 1.0 if k >= n else 0.0
     lq, l1q = math.log(q), math.log1p(-q)
     total = 0.0
-    for i in range(0, k + 1):
+    for i in range(k + 1):
         lt = (
             math.lgamma(n + 1)
             - math.lgamma(i + 1)
@@ -372,7 +372,7 @@ def cp_upper(k, n, alpha):
     return hi
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def max_failures(n, target, alpha):
     """Largest k such that k failures in n trials still certify rate <= target."""
     k = -1
@@ -392,7 +392,7 @@ def nosingleton_count(delta, s):
     """Number of maps [s] -> [delta] with no bin hit exactly once (exact, by
     inclusion-exclusion over the bins hit exactly once)."""
     tot, fall = 0, 1
-    for j in range(0, min(s, delta) + 1):
+    for j in range(min(s, delta) + 1):
         if j > 0:
             fall *= s - j + 1
         tot += (-1) ** j * math.comb(delta, j) * fall * (delta - j) ** (s - j)
@@ -468,7 +468,7 @@ def nosingleton_probs(delta, rho):
     return acc
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _log2_binomials(rho):
     """log2 C(rho, s) for s = 0..rho (numpy array)."""
     return np.array(
@@ -542,7 +542,7 @@ def provable_delta(rho, theta, target, start):
 # ---------------------------------------------------------------------------
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def peeling_factor(theta):
     """Asymptotic peeling threshold: decoding fails w.h.p. once
     rho > c*_theta * (theta*delta), with c*_theta = min_{x>0} x / (theta (1-e^-x)^(theta-1))
@@ -557,7 +557,7 @@ def peeling_factor(theta):
     return 1 / best
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def nosingle_log2(delta, s):
     """log2 p_delta(s), the probability that s balls in delta bins leave no
     singleton (exact)."""
@@ -806,15 +806,16 @@ def search_thetas(args, solve, head=(), title="", simulate=True, notes=(), repor
     rows = []
     for theta in candidates():
         res = reason = pdelta = None
-        if not args.no_bound:
-            # skip the provable search if a rigorous lower bound already shows that
-            # it cannot beat the best provable shape (union bound >= Pr[fail])
-            if best_prov is None or not excluded(rho, theta, best_prov - 1, T):
-                pdelta = provable_delta(
-                    rho, theta, T, math.ceil(peeling_factor(theta) * rho / theta)
-                )
-                if best_prov is None or theta * pdelta < best_prov:
-                    best_prov = theta * pdelta
+        # skip the provable search if a rigorous lower bound already shows that
+        # it cannot beat the best provable shape (union bound >= Pr[fail])
+        if not args.no_bound and (
+            best_prov is None or not excluded(rho, theta, best_prov - 1, T)
+        ):
+            pdelta = provable_delta(
+                rho, theta, T, math.ceil(peeling_factor(theta) * rho / theta)
+            )
+            if best_prov is None or theta * pdelta < best_prov:
+                best_prov = theta * pdelta
         if simulate:
             if best_cells is not None:
                 reason = excluded(rho, theta, best_cells - 1, T)
