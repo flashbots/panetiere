@@ -150,3 +150,7 @@ The default grid is the paper's, 36 settings, and takes about 5 minutes on a lap
 ```sh
 PAPER_ENCODINGS=ng PAPER_CLIENTS=100 PAPER_SERVERS=8 PAPER_MESSAGE_BYTES=4096 target/release/paper_bench
 ```
+
+## Weekly benchmark
+
+[flashbots/panetiere-benchmarks](https://github.com/flashbots/panetiere-benchmarks) runs the paper benchmark and the Criterion benchmarks once a week on a dedicated server, keeps the results, and compares commits on the same server.
