@@ -558,13 +558,41 @@ mod tests {
     }
 
     /// Many parallel tasks reading `a` for the first time all get it. With the
-    /// expansion inside the cell's initialization, this hangs.
+    /// expansion inside the cell's initialization, they would deadlock: rarely
+    /// with a few threads, almost always with 32. So the reads run on a pool
+    /// of their own with 32 threads, whatever the machine's cores, and the
+    /// test fails if they haven't finished after a minute.
     #[test]
     fn first_use_from_parallel_tasks_gets_a() {
-        for round in 0..20u8 {
-            let pp = Kahe::setup(&[round; 32], 64, PLAINTEXT_MODULUS);
-            let total: usize = (0..64).into_par_iter().map(|_| pp.a_ntt().len()).sum();
-            assert_eq!(total, 64 * 64);
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+        const THREADS: usize = 32;
+        const TIMEOUT: Duration = Duration::from_secs(60);
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(THREADS)
+                .build()
+                .expect("the test's thread pool should build");
+            let totals: Vec<usize> = pool.install(|| {
+                (0..20u8)
+                    .map(|round| {
+                        let pp = Kahe::setup(&[round; 32], 64, PLAINTEXT_MODULUS);
+                        (0..64).into_par_iter().map(|_| pp.a_ntt().len()).sum()
+                    })
+                    .collect()
+            });
+            // The test may have given up already.
+            let _ = sender.send(totals);
+        });
+        match receiver.recv_timeout(TIMEOUT) {
+            Ok(totals) => assert_eq!(totals, vec![64 * 64; 20]),
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("reading `a` from parallel tasks deadlocked")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("reading `a` from parallel tasks panicked")
+            }
         }
     }
 
