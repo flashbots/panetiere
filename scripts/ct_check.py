@@ -182,6 +182,7 @@ def check_valgrind(exe):
             capture_output=True,
             text=True,
             preexec_fn=limit,
+            check=False,
         )
         reported = run.returncode == VALGRIND_ERROR
         ok = reported if control else run.returncode == 0
@@ -321,14 +322,15 @@ def check_functions(funcs, got, arch):
 def check_noinline(exe, found):
     """Checks that the listed functions are noinline in the LLVM IR; returns the
     failures."""
-    ir = open(exe + ".ll").read()
-    groups = dict(re.findall(r"^attributes (#\d+) = \{ (.*) \}$", ir, re.M))
+    with open(exe + ".ll") as f:
+        ir = f.read()
+    groups = dict(re.findall(r"^attributes (#\d+) = \{ (.*) \}$", ir, re.MULTILINE))
     failures = []
     for path, name in found.items():
         if name is None:
             continue
         m = re.search(
-            rf"^define [^\n]*@{re.escape(name)}\([^\n]*\)([^\n]*)\{{$", ir, re.M
+            rf"^define [^\n]*@{re.escape(name)}\([^\n]*\)([^\n]*)\{{$", ir, re.MULTILINE
         )
         attrs = m and " ".join(
             groups.get(g, "") for g in re.findall(r"#\d+", m.group(1))
