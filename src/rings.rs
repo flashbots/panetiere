@@ -684,7 +684,7 @@ pub(crate) fn pointwise_dot_cs(a: &[CsNTTPoly], b: &[CsNTTPoly]) -> CsNTTPoly {
     let mut result = CsNTTPoly::default();
     let a: Vec<_> = a.iter().map(|poly| &poly.coeffs).collect();
     let b: Vec<_> = b.iter().map(|poly| &poly.coeffs).collect();
-    cs_aux_rns().pointwise_mac(&mut result.coeffs, &a, &b);
+    cs_aux_rns().pointwise_mul_accumulate(&mut result.coeffs, &a, &b);
     result
 }
 
@@ -700,7 +700,7 @@ mod ring_tests {
         for value in [-CS_MODULUS_OVER_TWO, -1, 0, 1, CS_MODULUS_OVER_TWO] {
             let residues =
                 reduce_small_i32_rns2::<{ CS_AUX_RNS_MODULI[0] }, { CS_AUX_RNS_MODULI[1] }>(value);
-            assert_eq!(residues, ring.reduce_coeff(value as i128));
+            assert_eq!(residues, ring.reduce_coefficient(value as i128));
             assert_eq!(
                 lift_centered_rns2::<{ CS_AUX_RNS_MODULI[0] }, { CS_AUX_RNS_MODULI[1] }>(
                     ring.prefix_inverses[1],
@@ -721,7 +721,7 @@ mod ring_tests {
         let mut lifted = [0i64; N];
         cs.lift_centered_i64_into(&residues, &mut lifted);
         for i in 0..N {
-            let expected_residues = cs.reduce_coeff(input[i] as i128);
+            let expected_residues = cs.reduce_coefficient(input[i] as i128);
             assert_eq!([residues[0][i], residues[1][i]], expected_residues);
             assert_eq!(lifted[i] as i128, cs.lift_centered(expected_residues));
         }

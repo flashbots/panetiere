@@ -16,7 +16,9 @@ fn ring() -> &'static Ring32<N> {
 }
 
 fn forward(poly: &HvcPoly, scratch: &mut [u32; N]) {
-    ntt32::reduce_centered_i32_into(ring(), poly.coeffs(), scratch);
+    for (out, &coefficient) in scratch.iter_mut().zip(poly.coeffs()) {
+        *out = coefficient.rem_euclid(HVC_MODULUS) as u32;
+    }
     ntt32::ntt(ring(), scratch);
 }
 
