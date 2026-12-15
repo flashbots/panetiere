@@ -27,8 +27,9 @@ pub(crate) trait MultisetEncoding {
 
     /// Writes the encoding of `element` into `out`, or, if `cover`, the
     /// encoding of the empty multiset, as centered representatives mod `t`.
-    /// `out` has [`Self::n_scalars`] entries, all zero. The time taken doesn't
-    /// depend on `cover`.
+    /// `out` has [`Self::n_scalars`] entries, and every one is written. The
+    /// time taken doesn't depend on `cover`, and the addresses written don't
+    /// depend on the element's random key.
     fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], cover: bool, out: &mut [i64]);
 
     /// The multiset of elements, in no particular order, from a sum of

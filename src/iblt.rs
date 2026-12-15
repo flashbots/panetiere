@@ -80,14 +80,17 @@ fn prf_cipher(key: &[u8; KEY_BYTES]) -> Aes128 {
 }
 
 /// Bucket of the element with randomness `r` in `row`: AES-128 under the
-/// session key on the single block `row ‖ r`, reduced mod `δ`. The key is
-/// used for nothing else, so no domain separation is needed.
+/// session key on the single block `row ‖ r`, whose first 64 bits are scaled
+/// to `[0, δ)`. That is uniform up to `δ/2^64` and takes no division, whose
+/// time would depend on `r`. The key is used for nothing else, so no domain
+/// separation is needed.
 fn prf_bucket(cipher: &Aes128, row: usize, r: u128, delta: usize) -> usize {
     let mut block = [0u8; 16];
     block[..ROW_BYTES].copy_from_slice(&(row as u32).to_le_bytes());
     block[ROW_BYTES..].copy_from_slice(&r.to_le_bytes()[..16 - ROW_BYTES]);
     cipher.encrypt_block((&mut block).into());
-    (u128::from_le_bytes(block) % delta as u128) as usize
+    let word = u64::from_le_bytes(block.as_chunks::<8>().0[0]);
+    ((word as u128 * delta as u128) >> 64) as usize
 }
 
 impl Iblt {
@@ -120,9 +123,11 @@ impl Iblt {
         self.theta * self.delta
     }
 
-    /// One element takes one cell per row, so each cell is written once. Each
-    /// write is masked with `keep`, as [`keep_mask`] gives it. Never inlined,
-    /// so that every caller runs the one copy the constant-time test checks.
+    /// One element takes one cell per row, but every cell of the row is
+    /// written, masked to zero but for the element's, so that the addresses
+    /// don't depend on `r`; the mask also carries `keep`, as [`keep_mask`]
+    /// gives it. Never inlined, so that every caller runs the one copy the
+    /// constant-time test checks.
     #[inline(never)]
     fn encode_with_r(&self, element: &[u8], r: u128, keep: i64, out: &mut [i64]) {
         assert_eq!(
@@ -139,18 +144,24 @@ impl Iblt {
             *limb = center_lifted_i64((acc % t) as i64, PLAINTEXT_MODULUS as i64);
             acc /= t;
         }
-        let symbols = chunking::pack(element, BITS_PER_CHUNK, self.element_symbols());
+        let symbols: Vec<i64> = chunking::pack(element, BITS_PER_CHUNK, self.element_symbols())
+            .iter()
+            .map(|&x| center_lifted_i64(x as i64, PLAINTEXT_MODULUS as i64))
+            .collect();
         let cells = self.cells();
         let cipher = prf_cipher(&self.prf_key);
         for row in 0..self.theta {
-            let idx = row * self.delta + prf_bucket(&cipher, row, r, self.delta);
-            out[idx] = 1 & keep;
-            for (ell, &limb) in limbs.iter().enumerate() {
-                out[(1 + ell) * cells + idx] = limb & keep;
-            }
-            for (s, &x) in symbols.iter().enumerate() {
-                out[(1 + IBLT_OMEGA + s) * cells + idx] =
-                    center_lifted_i64(x as i64, PLAINTEXT_MODULUS as i64) & keep;
+            let bucket = prf_bucket(&cipher, row, r, self.delta);
+            for col in 0..self.delta {
+                let idx = row * self.delta + col;
+                let here = keep & -((col == bucket) as i64);
+                out[idx] = 1 & here;
+                for (ell, &limb) in limbs.iter().enumerate() {
+                    out[(1 + ell) * cells + idx] = limb & here;
+                }
+                for (s, &x) in symbols.iter().enumerate() {
+                    out[(1 + IBLT_OMEGA + s) * cells + idx] = x & here;
+                }
             }
         }
     }
@@ -237,7 +248,10 @@ impl MultisetEncoding for Iblt {
     }
 
     fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], cover: bool, out: &mut [i64]) {
-        let r: u128 = rng.gen::<u128>() % R_SPACE;
+        // the key limb by limb, each uniform up to 2^-30: reducing all its
+        // bits at once would be a 128-bit division, whose time depends on them
+        let t = PLAINTEXT_MODULUS;
+        let r = (0..IBLT_OMEGA).fold(0u128, |r, _| r * t as u128 + (rng.next_u64() % t) as u128);
         self.encode_with_r(element, r, keep_mask(cover), out);
     }
 
