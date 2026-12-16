@@ -110,7 +110,7 @@ impl LeafHash {
     /// The hash with `g`, for `g.len() / κ′` elements. The input `u` holds the
     /// `κ′ = HVC_WIDTH` digits of each element in turn, so `g_i` multiplies
     /// digit `d` of element `k` for `i = k·κ′ + d`.
-    fn new(g: &[HvcPoly]) -> Self {
+    pub(crate) fn new(g: &[HvcPoly]) -> Self {
         LeafHash {
             dot: StreamingHvcDot::new(g),
         }
@@ -2337,18 +2337,5 @@ mod tests {
                 assert_eq!(pp.leaf_hash.hash(&u), g_i, "k = {k}, d = {d}");
             }
         }
-    }
-
-    /// The leaf hash's `g` is the part labeled `g` of the Chipmunk vector
-    /// commitment's seed.
-    #[test]
-    fn setup_reads_g_from_the_seed() {
-        let seed = [9; 32];
-        let pp = HidingMerkleCommitment::setup(&seed, 4, MU_CS, KAPPA_CS);
-        let chipmunk_vector_commitment = child_seed(&seed, b"chipmunk_vector_commitment");
-        let g: Vec<HvcPoly> = (0..pp.xi() * HVC_WIDTH)
-            .map(|i| HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"g", i)))
-            .collect();
-        assert!(pp.leaf_hash.dot == StreamingHvcDot::new(&g));
     }
 }

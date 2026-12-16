@@ -468,8 +468,8 @@ mod tests {
     /// `a`, the leaf commitment's `a` and `B` and the IBLT's key are read from
     /// the parameters. The hashes keep their polynomials private, so `g` and
     /// `h` are recomputed from the specification;
-    /// `from_seed_derives_each_part_as_specified` and `cs`'s
-    /// `setup_reads_g_from_the_seed` check that the parameters hold them.
+    /// `from_seed_derives_each_part_as_specified` checks that the parameters
+    /// hold them.
     fn common_reference_string_digests(encoding: Encoding) -> (usize, Vec<(&'static str, String)>) {
         use crate::common_reference_string::known_answers::{digest, digest_bytes};
         use crate::common_reference_string::Expander;
@@ -615,7 +615,8 @@ mod tests {
     #[test]
     fn from_seed_derives_each_part_as_specified() {
         use crate::common_reference_string::Expander;
-        use crate::rings::HvcPoly;
+        use crate::cs::LeafHash;
+        use crate::rings::{HvcPoly, HVC_WIDTH};
         use crate::tree::NodeHash;
         use crate::{CsNTTPoly, CsPoly, KaheNTTPoly, KahePoly};
         let seed = [9; 32];
@@ -653,6 +654,10 @@ mod tests {
             HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"h", i))
         });
         assert!(pp.cs.node_hash == NodeHash::new(&h));
+        let g: Vec<HvcPoly> = (0..pp.cs.xi() * HVC_WIDTH)
+            .map(|i| HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"g", i)))
+            .collect();
+        assert!(pp.cs.leaf_hash == LeafHash::new(&g));
 
         let mse = Mse::setup(
             &child_seed(&config, b"mse"),
