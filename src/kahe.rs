@@ -561,13 +561,19 @@ mod tests {
     /// expansion inside the cell's initialization, they would deadlock: rarely
     /// with a few threads, almost always with 32. So the reads run on a pool
     /// of their own with 32 threads, whatever the machine's cores, and the
-    /// test fails if they haven't finished after a minute.
+    /// test fails if they haven't finished after a minute. Two polynomials
+    /// are enough for the expansion to run in parallel, and so to deadlock,
+    /// and they keep the test fast without optimizations, where many threads
+    /// arrive before the first expansion finishes and each expands `a`.
     #[test]
     fn first_use_from_parallel_tasks_gets_a() {
         use std::sync::mpsc::{channel, RecvTimeoutError};
         use std::time::Duration;
         const THREADS: usize = 32;
         const TIMEOUT: Duration = Duration::from_secs(60);
+        const ROUNDS: u8 = 50;
+        const MU: usize = 2;
+        const TASKS: usize = 64;
         let (sender, receiver) = channel();
         std::thread::spawn(move || {
             let pool = rayon::ThreadPoolBuilder::new()
@@ -575,10 +581,10 @@ mod tests {
                 .build()
                 .expect("the test's thread pool should build");
             let totals: Vec<usize> = pool.install(|| {
-                (0..20u8)
+                (0..ROUNDS)
                     .map(|round| {
-                        let pp = Kahe::setup(&[round; 32], 64, PLAINTEXT_MODULUS);
-                        (0..64).into_par_iter().map(|_| pp.a_ntt().len()).sum()
+                        let pp = Kahe::setup(&[round; 32], MU, PLAINTEXT_MODULUS);
+                        (0..TASKS).into_par_iter().map(|_| pp.a_ntt().len()).sum()
                     })
                     .collect()
             });
@@ -586,7 +592,7 @@ mod tests {
             let _ = sender.send(totals);
         });
         match receiver.recv_timeout(TIMEOUT) {
-            Ok(totals) => assert_eq!(totals, vec![64 * 64; 20]),
+            Ok(totals) => assert_eq!(totals, vec![TASKS * MU; ROUNDS as usize]),
             Err(RecvTimeoutError::Timeout) => {
                 panic!("reading `a` from parallel tasks deadlocked")
             }
