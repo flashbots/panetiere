@@ -14,10 +14,11 @@ use crate::{KahePoly, N};
 const ORACLE_DOMAIN: &[u8] = b"panetiere/ro-mask/v2";
 
 /// Why a message cannot be encoded.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum EncodeError {
     /// The message is longer than a frame holds
     /// ([`ProtocolParams::max_message_bytes`]).
+    #[error("the message is {got} bytes, but a frame holds at most {max}")]
     MessageTooLong {
         /// The message's length in bytes.
         got: usize,
@@ -27,13 +28,15 @@ pub enum EncodeError {
 }
 
 /// Why the round's plaintext does not decode to its messages.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum DecodeError {
     /// The sum could not be decoded: it holds more elements than the
     /// capacity, or is not a sum of honest encodings, or, with probability at
     /// most `2^-EPS_MSE`, it is an honest sum within the capacity.
-    Undecodable(MseError),
+    #[error("the sum of encodings does not decode")]
+    Undecodable(#[source] MseError),
     /// The sum holds more elements than there are complete posts.
+    #[error("the sum holds {got} elements, but there are only {max} complete posts")]
     TooManyElements {
         /// The number of elements decoded.
         got: usize,
@@ -42,6 +45,9 @@ pub enum DecodeError {
     },
     /// A decoded frame is not one a client produces: its length is above the
     /// maximum, or bytes after the message are not zero.
+    #[error(
+        "a decoded frame claims a message of {claimed} bytes, but a frame holds at most {max}, or has nonzero bytes after the message"
+    )]
     MalformedFrame {
         /// The length the frame claims for its message.
         claimed: u32,

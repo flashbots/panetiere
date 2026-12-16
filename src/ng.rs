@@ -892,15 +892,17 @@ struct NgEncoding<'a> {
 }
 
 /// Why NG could not decode a sum of encodings.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum NgError {
     /// `Λ` does not split into distinct nonzero linear factors: there were
     /// more contributors than the capacity, a contribution was malformed, or
     /// two contributors drew the same key, which happens with probability at
     /// most `C²/t^ω`, below `2^-EPS_MSE`.
+    #[error("the key polynomial does not split into distinct nonzero linear factors")]
     NotSplit,
     /// A column of `V` the solve did not use disagrees with the recovered
     /// solution.
+    #[error("a column the solve did not use disagrees with the solution")]
     CheckFailed,
 }
 

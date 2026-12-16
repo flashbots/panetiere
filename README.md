@@ -269,6 +269,12 @@ left out, if fewer than $t$ entries are valid; `Decode(DecodeError)` if the plai
 `TooManyClients` or `TooManyServers` if there are more slots than the
 parameters support.
 
+Every error implements `std::error::Error` and `Display`, and a wrapped error
+is the `source` of the one that holds it, so `?` into an `eyre::Result` or a
+`Box<dyn Error>` works and a report shows the whole chain: the round's plaintext
+does not decode, because the sum of encodings does not decode, because peeling
+stalled. `ClientId` and `ServerId` display as `client 3` and `server 1`.
+
 On the message side, a sum that cannot be decoded surfaces as
 `DecodeError::Undecodable(MseError)`, with the encoding's own reason inside.
 Even an honest sum within the capacity fails to decode with probability at most

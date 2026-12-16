@@ -133,9 +133,7 @@ async fn round(
         tokio::task::spawn_blocking(move || -> eyre::Result<(Vec<u8>, Vec<Span>)> {
             let server = Server::new(&worker.params.protocol, worker.id, &worker.key);
             let timer = Timer::start_cpu("server_round");
-            let entry = server
-                .run(&sid, &posts)
-                .map_err(|e| eyre!("server round failed: {e:?}"))?;
+            let entry = server.run(&sid, &posts).wrap_err("server round failed")?;
             Ok((entry, vec![timer.finish()]))
         })
         .await

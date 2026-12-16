@@ -44,15 +44,18 @@ pub(crate) fn keep_mask(cover: bool) -> i64 {
 }
 
 /// Why a sum of encodings could not be decoded.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum MseError {
     /// The IBLT could not decode the sum.
-    Iblt(IbltError),
+    #[error("the IBLT does not decode")]
+    Iblt(#[source] IbltError),
     /// NG could not decode the sum.
-    Ng(NgError),
+    #[error("Newton-Girard does not decode")]
+    Ng(#[source] NgError),
     /// A decoded element is not the chunking of any byte string: a symbol is
     /// at least `2^b`, `b` the bits per symbol, or bits past the element's
     /// last byte are set.
+    #[error("a decoded element is not the chunking of any byte string")]
     NotAnElement,
 }
 

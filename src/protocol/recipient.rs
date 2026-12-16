@@ -24,12 +24,14 @@ pub struct RecipientInput<B> {
 }
 
 /// Why a server's entry is left out.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum EntryFault {
     /// The entry doesn't parse as an aggregated opening.
+    #[error("the entry does not parse as an aggregated opening")]
     MalformedOpening,
     /// The entry is not an opening of the summed commitments at its
     /// server's position.
+    #[error("the entry does not open the summed commitments at the server's position")]
     InvalidOpening,
 }
 
@@ -38,11 +40,13 @@ pub enum EntryFault {
 /// commitments are public.
 ///
 /// [`ServerError::BadClientPost`]: super::server::ServerError::BadClientPost
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
+#[error("the entry of {server} is left out")]
 pub struct BadServerEntry {
     /// The server that published the entry.
     pub server: ServerId,
     /// What is wrong with the entry.
+    #[source]
     pub reason: EntryFault,
 }
 
@@ -80,9 +84,10 @@ impl RecipientOutput {
 }
 
 /// Why the recipient's round fails.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum RecipientError {
     /// More client slots than the parameters support.
+    #[error("{got} client slots, but a round takes at most {max}")]
     TooManyClients {
         /// The number of slots given.
         got: usize,
@@ -90,6 +95,7 @@ pub enum RecipientError {
         max: usize,
     },
     /// More server slots than the parameters have servers.
+    #[error("{got} server slots, but there are {max} servers")]
     TooManyServers {
         /// The number of slots given.
         got: usize,
@@ -102,13 +108,19 @@ pub enum RecipientError {
     /// such a round if the commitment is the fault.
     ///
     /// [`ServerError::BadClientPost`]: super::server::ServerError::BadClientPost
+    #[error("the post of {client} has a fault")]
     BadClientPost {
         /// The client whose post has the fault.
         client: ClientId,
         /// What is wrong with the post.
+        #[source]
         reason: PostFault,
     },
     /// Fewer valid entries than the threshold.
+    #[error(
+        "{valid} valid entries, but the threshold is {need}: {} entries were left out",
+        .bad_entries.len()
+    )]
     NotEnoughServers {
         /// The number of valid entries.
         valid: usize,
@@ -119,7 +131,8 @@ pub enum RecipientError {
     },
     /// The round's plaintext doesn't decode, or holds more messages than
     /// there are complete posts.
-    Decode(DecodeError),
+    #[error("the round's plaintext does not decode")]
+    Decode(#[source] DecodeError),
 }
 
 /// The round's plaintext, before decoding, and what the recipient found on

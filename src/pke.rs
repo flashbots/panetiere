@@ -152,10 +152,17 @@ pub(crate) fn decrypt(
         .map_err(|_| PkeError::Aead)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+/// Why a key does not parse, or a sealed envelope does not open.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum PkeError {
+    /// The envelope is shorter than its encapsulation and tag.
+    #[error("the sealed envelope is shorter than its encapsulation and tag")]
     TooShort,
+    /// The envelope does not authenticate under the key and associated data.
+    #[error("the sealed envelope does not authenticate")]
     Aead,
+    /// The bytes are not a key or an encapsulation.
+    #[error("the bytes are not a key or an encapsulation")]
     BadKey,
 }
 
