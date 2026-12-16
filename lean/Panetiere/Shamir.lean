@@ -12,17 +12,24 @@ public import Cslib.Crypto.Protocols.SecretSharing.Shamir
 # Shamir secret sharing is linear
 
 The paper's Shamir sharing (§2.4), built on cslib's `Shamir.share`: adding two sharings
-gives a sharing of the sum of the secrets (Lemma 7), and an example with four servers.
+gives a sharing of the sum of the secrets, and an example with four servers.
+
+The paper's linearity (Definition 7, which Theorem 6 gives Shamir's scheme) is about
+distributions: two independent sharings, added, are distributed like one sharing of the sum.
+`share_add` proves only its deterministic core: for fixed random coefficients, the sum of the
+two sharings is the sharing of the sum with the summed coefficients.
 -/
 
 @[expose] public section
+
+namespace Panetiere.Shamir
 
 open Cslib.Crypto.Protocols.SecretSharing
 
 variable {Scalar Party : Type} [Field Scalar] [Fintype Party]
 
--- Paper, Lemma 7 (linearity): add two sharings, secrets and random
--- coefficients alike, and you get a sharing of the sum of the secrets
+-- Paper, Definition 7 (linearity) for fixed coefficients: add two sharings,
+-- secrets and random coefficients alike, and you get a sharing of the sum of the secrets
 theorem share_add (params : Shamir.Params Scalar Party)
     (firstCoefficients secondCoefficients : Shamir.Randomness params)
     (firstSecret secondSecret : Scalar) (party : Party) :
@@ -84,5 +91,7 @@ example : Shamir.share fourServers firstClientCoefficients 3 0 = 1 := by
   rw [Polynomial.eval_C]
   -- what is left, 3 + 1 × 5 = 1 in ZMod 7, Lean checks by computing
   decide
+
+end Panetiere.Shamir
 
 end
