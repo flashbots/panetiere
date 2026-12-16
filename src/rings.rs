@@ -563,7 +563,8 @@ impl HvcPoly {
 
     /// A uniform polynomial: the coefficient of `X^j` is the `j`-th value in
     /// `[0, q_hvc)` read from `expander`, as a residue mod `q_hvc`. The
-    /// coefficients are lifted, not centered.
+    /// coefficients are lifted, not centered; the polynomial is meant to be
+    /// converted to the NTT domain.
     pub(crate) fn uniform(expander: &mut Expander) -> Self {
         let mut coeffs = [0u64; N];
         expander.fill_below(HVC_MODULUS as u64, &mut coeffs);
