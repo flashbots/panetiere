@@ -290,3 +290,90 @@ mod tests {
         Client::new(&mut rng, &pp, &SessionId([0; 32]), id, &servers(3));
     }
 }
+
+/// Tests that the client doesn't branch or access memory depending on its
+/// secrets, run under Valgrind by `scripts/ct_check.py`, which reports both for
+/// data marked secret: here every random byte the client draws, so the key,
+/// the errors, the shares, the hiding and the nonces, and the message. The
+/// parameters and the servers' keys are public.
+#[cfg(test)]
+mod ct {
+    use super::*;
+    use crate::protocol::Encoding;
+    use crate::valgrind::{public, secret};
+    use rand::RngCore;
+
+    /// An RNG whose every output is secret.
+    struct SecretRng(ChaCha20Rng);
+
+    impl RngCore for SecretRng {
+        fn next_u32(&mut self) -> u32 {
+            let x = self.0.next_u32();
+            secret(&x);
+            x
+        }
+        fn next_u64(&mut self) -> u64 {
+            let x = self.0.next_u64();
+            secret(&x);
+            x
+        }
+        fn fill_bytes(&mut self, dest: &mut [u8]) {
+            self.0.fill_bytes(dest);
+            secret(dest);
+        }
+        fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand::Error> {
+            self.fill_bytes(dest);
+            Ok(())
+        }
+    }
+
+    impl CryptoRng for SecretRng {}
+
+    fn post(encoding: Encoding, message: Option<&[u8]>) -> ClientOutput {
+        let mut setup_rng = ChaCha20Rng::from_seed([0x2A; 32]);
+        let pp = ProtocolParams::setup(&mut setup_rng, 3, encoding, 4, 32);
+        let servers: Vec<_> = (0..3)
+            .map(|_| pke::PrivateKey::generate(&mut setup_rng).public())
+            .collect();
+        let sid = SessionId([0x17; 32]);
+        let mut rng = SecretRng(ChaCha20Rng::from_seed([0x3B; 32]));
+        if let Some(message) = message {
+            secret(message);
+        }
+        let client = Client::new(&mut rng, &pp, &sid, ClientId(1), &servers);
+        let out = client
+            .finalize(&mut rng, std::hint::black_box(message))
+            .expect("the message fits the frame");
+        public(out.ciphertext());
+        public(out.commitment());
+        for opening in out.sealed_openings() {
+            public(&opening[..]);
+        }
+        out
+    }
+
+    #[test]
+    #[ignore = "run under Valgrind by scripts/ct_check.py"]
+    fn client_does_not_branch_or_index_on_secrets() {
+        for encoding in [Encoding::Iblt, Encoding::NewtonGirard] {
+            let message = [0xA5u8; 7];
+            let out = post(encoding, Some(&message));
+            assert_eq!(out.sealed_openings().len(), 3);
+            let cover = post(encoding, None);
+            assert_eq!(cover.sealed_openings().len(), 3);
+        }
+    }
+
+    #[test]
+    #[ignore = "control: Valgrind should report it"]
+    fn control_branch_on_the_message() {
+        let message = std::hint::black_box([0xA5u8; 7]);
+        secret(&message);
+        let mut n = 0u64;
+        if std::hint::black_box(message[0]) > 0x80 {
+            n = std::hint::black_box(n + 1);
+        }
+        public(&n);
+        std::hint::black_box(n);
+    }
+}

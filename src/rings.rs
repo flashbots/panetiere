@@ -6,6 +6,8 @@ use negacyclic_rings::{Residues, Rns};
 use rand::Rng;
 use std::sync::OnceLock;
 
+use crate::valgrind;
+
 /// Degree of every ring: `R = Z[X]/(X^N + 1)`.
 pub const N: usize = 2048;
 /// Most clients one round aggregates. The reference parameter set
@@ -121,6 +123,25 @@ pub(crate) fn center_lifted_i64(value: i64, modulus: i64) -> i64 {
 pub(crate) fn lift_centered_i64(value: i64, modulus: i64) -> i64 {
     debug_assert!((-(modulus / 2)..=modulus / 2).contains(&value));
     value + (modulus & (value >> 63))
+}
+
+/// Uniform in `[0, modulus)` from 32-bit draws, by Lemire's method: the draw
+/// times the modulus, whose high word is the result unless the low word falls
+/// among the `2^32 mod modulus` values that would bias it, in which case the
+/// draw is redrawn. No division touches a draw, which would take time that
+/// depends on it. Whether a draw is kept is declared public for the
+/// constant-time tests: a rejected draw is discarded, and how many were says
+/// nothing about the one kept.
+fn uniform_below<R: Rng>(rng: &mut R, modulus: u32) -> u32 {
+    let threshold = 0u32.wrapping_sub(modulus) % modulus;
+    loop {
+        let product = rng.next_u32() as u64 * modulus as u64;
+        let keep = product as u32 >= threshold;
+        valgrind::public(&keep);
+        if keep {
+            return (product >> 32) as u32;
+        }
+    }
 }
 
 #[inline]
@@ -451,18 +472,22 @@ impl CsPoly {
         &self.coeffs
     }
 
+    /// Uniform in `R_p`, in centered representatives.
     pub(crate) fn rand_poly<R: Rng>(rng: &mut R) -> Self {
-        let threshold = (((1u64 << 32) / CS_MODULUS as u64) * CS_MODULUS as u64) as u32;
-        Self::from_coeffs(arithmetic::rand_poly_i32(
-            rng,
-            CS_MODULUS,
-            CS_MODULUS_OVER_TWO,
-            threshold,
-        ))
+        Self::from_coeffs(core::array::from_fn(|_| {
+            uniform_below(rng, CS_MODULUS as u32) as i32 - CS_MODULUS_OVER_TWO
+        }))
     }
 
+    /// Uniform in `[−p, p]` per coefficient, for a `p` with `2p + 1` in a `u32`.
     pub(crate) fn rand_mod_p<R: Rng>(rng: &mut R, p: u32) -> Self {
-        Self::from_coeffs(arithmetic::rand_mod_p_i32(rng, p))
+        let modulus = p
+            .checked_mul(2)
+            .and_then(|m| m.checked_add(1))
+            .expect("2p + 1 should fit a u32");
+        Self::from_coeffs(core::array::from_fn(|_| {
+            uniform_below(rng, modulus) as i32 - p as i32
+        }))
     }
 
     pub(crate) fn center(&mut self) {

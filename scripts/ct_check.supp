@@ -1,0 +1,19 @@
+# Valgrind suppressions for scripts/ct_check.py: reports from dependencies
+# that are known and not ours to fix. Each says why it is harmless.
+
+# ml-kem 0.3 samples its centered binomial noise by looking each 4 bits of PRF
+# output up in a table of 16 field elements (SamplePolyCBD, src/algebra.rs), so
+# the address depends on the KEM's randomness. The table is 32 bytes, within
+# one cache line, so the lookup is not observable through the cache.
+{
+   ml-kem: table lookup in SamplePolyCBD, branch
+   Memcheck:Cond
+   ...
+   fun:*ml_kem*
+}
+{
+   ml-kem: table lookup in SamplePolyCBD, address
+   Memcheck:Value8
+   ...
+   fun:*ml_kem*
+}

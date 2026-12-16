@@ -27,8 +27,9 @@ pub(crate) trait MultisetEncoding {
 
     /// Writes the encoding of `element` into `out`, or, if `cover`, the
     /// encoding of the empty multiset, as centered representatives mod `t`.
-    /// `out` has [`Self::n_scalars`] entries, all zero. The time taken doesn't
-    /// depend on `cover`.
+    /// `out` has [`Self::n_scalars`] entries, and every one is written. The
+    /// time taken doesn't depend on `cover`, and the addresses written don't
+    /// depend on the element's random key.
     fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], cover: bool, out: &mut [i64]);
 
     /// The multiset of elements, in no particular order, from a sum of
@@ -40,6 +41,16 @@ pub(crate) trait MultisetEncoding {
 /// apply it to every write instead of branching on `cover`.
 pub(crate) fn keep_mask(cover: bool) -> i64 {
     std::hint::black_box(cover as i64) - 1
+}
+
+/// A draw uniform in `[0, modulus)` up to `modulus / 2^128`: the top 64 bits
+/// of 128 random bits times the modulus. A reduction would divide by the
+/// modulus, which takes time that depends on the bits, and a rejection would
+/// branch on them.
+pub(crate) fn uniform_below<R: Rng>(rng: &mut R, modulus: u64) -> u64 {
+    let modulus = modulus as u128;
+    let (high, low) = (rng.next_u64() as u128, rng.next_u64() as u128);
+    ((high * modulus + ((low * modulus) >> 64)) >> 64) as u64
 }
 
 /// Why a sum of encodings could not be decoded.
