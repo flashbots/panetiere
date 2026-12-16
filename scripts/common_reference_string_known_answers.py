@@ -68,16 +68,17 @@ def poly(seed, label, index, m):
     the bit length of m - 1, and rejected if it is at least m."""
     bits = (m - 1).bit_length()
     width = (bits + 7) // 8
+    mask = (1 << bits) - 1
     length = 2 * width * N
     data = stream(seed, label, index, length)
-    values, pos = [], 0
+    values, position = [], 0
     while len(values) < N:
-        if pos + width > len(data):
+        if position + width > len(data):
             # SHAKE's output is a prefix of any longer output, so read further.
             length *= 2
             data = stream(seed, label, index, length)
-        value = int.from_bytes(data[pos : pos + width], "little") & ((1 << bits) - 1)
-        pos += width
+        value = int.from_bytes(data[position : position + width], "little") & mask
+        position += width
         if value < m:
             values.append(value)
     return values
