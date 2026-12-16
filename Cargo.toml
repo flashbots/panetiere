@@ -12,7 +12,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-negacyclic-rings = { git = "https://github.com/Ruteri/negacyclic-rings", branch = "main" }
+negacyclic-rings = { git = "https://github.com/flashbots/negacyclic-rings", branch = "main" }
 ml-kem = "0.3"
 aes = "0.8"
 aes-gcm = "0.10"
