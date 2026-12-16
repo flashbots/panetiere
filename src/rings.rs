@@ -484,7 +484,7 @@ impl CsPoly {
         let modulus = p
             .checked_mul(2)
             .and_then(|m| m.checked_add(1))
-            .expect("2p + 1 fits a u32");
+            .expect("2p + 1 should fit a u32");
         Self::from_coeffs(core::array::from_fn(|_| {
             uniform_below(rng, modulus) as i32 - p as i32
         }))

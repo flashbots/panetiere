@@ -43,6 +43,16 @@ pub(crate) fn keep_mask(cover: bool) -> i64 {
     std::hint::black_box(cover as i64) - 1
 }
 
+/// A draw uniform in `[0, modulus)` up to `modulus / 2^128`: the top 64 bits
+/// of 128 random bits times the modulus. A reduction would divide by the
+/// modulus, which takes time that depends on the bits, and a rejection would
+/// branch on them.
+pub(crate) fn uniform_below<R: Rng>(rng: &mut R, modulus: u64) -> u64 {
+    let modulus = modulus as u128;
+    let (high, low) = (rng.next_u64() as u128, rng.next_u64() as u128);
+    ((high * modulus + ((low * modulus) >> 64)) >> 64) as u64
+}
+
 /// Why a sum of encodings could not be decoded.
 #[derive(Debug, PartialEq)]
 pub enum MseError {

@@ -16,7 +16,7 @@ use rayon::prelude::*;
 
 use crate::chunking;
 use crate::iblt_shape::iblt_shape;
-use crate::mse::{keep_mask, MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
+use crate::mse::{keep_mask, uniform_below, MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
 use crate::rings::{center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
 
 /// The key length `ω`: a key `r ∈ Z_{t^ω}` has `ω` base-`t` limbs.
@@ -150,18 +150,20 @@ impl Iblt {
             .collect();
         let cells = self.cells();
         let cipher = prf_cipher(&self.prf_key);
-        for row in 0..self.theta {
+        let mut masks = vec![0i64; cells];
+        for (row, row_masks) in masks.chunks_exact_mut(self.delta).enumerate() {
             let bucket = prf_bucket(&cipher, row, r, self.delta);
-            for col in 0..self.delta {
-                let idx = row * self.delta + col;
-                let here = keep & -((col == bucket) as i64);
-                out[idx] = 1 & here;
-                for (ell, &limb) in limbs.iter().enumerate() {
-                    out[(1 + ell) * cells + idx] = limb & here;
-                }
-                for (s, &x) in symbols.iter().enumerate() {
-                    out[(1 + IBLT_OMEGA + s) * cells + idx] = x & here;
-                }
+            for (col, mask) in row_masks.iter_mut().enumerate() {
+                *mask = keep & -((col == bucket) as i64);
+            }
+        }
+        // layer by layer, as the table is stored: writing a cell's every layer
+        // before the next cell's strides through the table and takes over
+        // twice as long
+        let values = core::iter::once(1).chain(limbs).chain(symbols);
+        for (layer, value) in out.chunks_exact_mut(cells).zip(values) {
+            for (cell, &mask) in layer.iter_mut().zip(&masks) {
+                *cell = value & mask;
             }
         }
     }
@@ -248,10 +250,12 @@ impl MultisetEncoding for Iblt {
     }
 
     fn encode_into<R: Rng>(&self, rng: &mut R, element: &[u8], cover: bool, out: &mut [i64]) {
-        // the key limb by limb, each uniform up to 2^-30: reducing all its
+        // the key limb by limb, each uniform up to t/2^128: reducing all its
         // bits at once would be a 128-bit division, whose time depends on them
-        let t = PLAINTEXT_MODULUS;
-        let r = (0..IBLT_OMEGA).fold(0u128, |r, _| r * t as u128 + (rng.next_u64() % t) as u128);
+        let t = PLAINTEXT_MODULUS as u128;
+        let r = (0..IBLT_OMEGA).fold(0u128, |r, _| {
+            r * t + uniform_below(rng, PLAINTEXT_MODULUS) as u128
+        });
         self.encode_with_r(element, r, keep_mask(cover), out);
     }
 

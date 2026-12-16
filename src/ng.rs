@@ -37,7 +37,7 @@
 //! the capacity.
 
 use crate::chunking;
-use crate::mse::{keep_mask, MseError, MultisetEncoding, EPS_MSE};
+use crate::mse::{keep_mask, uniform_below, MseError, MultisetEncoding, EPS_MSE};
 use crate::rings::{
     center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS, RHO_MAX,
 };
@@ -344,14 +344,11 @@ impl Ext {
         r
     }
 
-    /// A nonzero element, uniform up to `2^-k` per coordinate: each is `2k`
-    /// random bits reduced, and zero is bumped to one. A rejection would
-    /// branch on the draw.
+    /// A nonzero element, uniform up to `p / 2^128` per coordinate, with
+    /// zero bumped to one: a rejection would branch on the draw.
     fn random<R: Rng>(self, rng: &mut R) -> F2 {
-        let f = self.f;
-        let bits = (1u128 << (2 * f.k)) - 1;
-        let a = f.reduce(rng.gen::<u128>() & bits);
-        let b = f.reduce(rng.gen::<u128>() & bits);
+        let a = uniform_below(rng, self.f.p);
+        let b = uniform_below(rng, self.f.p);
         F2 {
             a: a + ((a | b) == 0) as u64,
             b,
