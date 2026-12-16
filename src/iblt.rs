@@ -17,9 +17,7 @@ use rayon::prelude::*;
 use crate::chunking;
 use crate::common_reference_string::{Expander, Seed};
 use crate::iblt_shape::iblt_shape;
-use crate::mse::{
-    keep_mask, MseError, MultisetEncoding, MultisetEncodingSetup, EPS_MSE, KEY_BYTES,
-};
+use crate::mse::{keep_mask, MseError, MultisetEncoding, EPS_MSE, KEY_BYTES};
 use crate::rings::{center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS};
 
 /// The key length `ω`: a key `r ∈ Z_{t^ω}` has `ω` base-`t` limbs.
@@ -112,6 +110,14 @@ impl Iblt {
             element_bytes,
             prf_key,
         }
+    }
+
+    /// The paper's `MSE.Setup`: the IBLT for up to `capacity` elements of
+    /// `element_bytes` bytes, with its PRF key read from `seed`.
+    pub(crate) fn setup(seed: &Seed, capacity: usize, element_bytes: usize) -> Self {
+        let mut key = [0u8; KEY_BYTES];
+        Expander::new(seed, b"key", 0).fill(&mut key);
+        Self::new(capacity, element_bytes, key)
     }
 
     /// The shape `(θ, δ)`: rows and buckets per row.
@@ -238,14 +244,6 @@ impl Iblt {
     #[cfg(test)]
     pub(crate) fn prf_key(&self) -> &[u8; KEY_BYTES] {
         &self.prf_key
-    }
-}
-
-impl MultisetEncodingSetup for Iblt {
-    fn setup(seed: &Seed, capacity: usize, element_bytes: usize) -> Self {
-        let mut key = [0u8; KEY_BYTES];
-        Expander::new(seed, b"key", 0).fill(&mut key);
-        Self::new(capacity, element_bytes, key)
     }
 }
 

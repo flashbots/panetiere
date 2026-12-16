@@ -37,11 +37,6 @@ pub(crate) trait MultisetEncoding {
     fn decode(&self, sum: &[i64]) -> Result<Vec<Vec<u8>>, MseError>;
 }
 
-/// The setup of a multiset encoding, the paper's `MSE.Setup`.
-pub(crate) trait MultisetEncodingSetup: MultisetEncoding + Sized {
-    fn setup(seed: &Seed, capacity: usize, element_bytes: usize) -> Self;
-}
-
 /// A mask that keeps a write, all ones, or, for `cover`, zeroes it. Encodings
 /// apply it to every write instead of branching on `cover`.
 pub(crate) fn keep_mask(cover: bool) -> i64 {

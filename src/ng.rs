@@ -38,7 +38,7 @@
 
 use crate::chunking;
 use crate::common_reference_string::Seed;
-use crate::mse::{keep_mask, MseError, MultisetEncoding, MultisetEncodingSetup, EPS_MSE};
+use crate::mse::{keep_mask, MseError, MultisetEncoding, EPS_MSE};
 use crate::rings::{
     center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS, RHO_MAX,
 };
@@ -796,6 +796,13 @@ impl Ng {
         }
     }
 
+    /// The paper's `MSE.Setup`: NG for up to `capacity` elements of
+    /// `element_bytes` bytes. NG has no part in the CRS, so `seed` is unused;
+    /// it is taken so that both encodings are set up alike.
+    pub(crate) fn setup(_seed: &Seed, capacity: usize, element_bytes: usize) -> Self {
+        Self::new(capacity, element_bytes)
+    }
+
     /// Symbols of `Z_t` per element.
     pub(crate) fn element_symbols(&self) -> usize {
         chunking::symbols(self.element_bytes, BITS_PER_CHUNK)
@@ -1061,12 +1068,6 @@ impl<'a> NgEncoding<'a> {
             a: lift_centered_i64(self.v[NG_OMEGA * idx], t as i64) as u64,
             b: lift_centered_i64(self.v[NG_OMEGA * idx + 1], t as i64) as u64,
         }
-    }
-}
-
-impl MultisetEncodingSetup for Ng {
-    fn setup(_seed: &Seed, capacity: usize, element_bytes: usize) -> Self {
-        Self::new(capacity, element_bytes)
     }
 }
 
