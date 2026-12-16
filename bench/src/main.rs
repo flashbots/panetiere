@@ -56,7 +56,7 @@ struct Cell {
     gamma: usize,
     /// The paper's `L`: bytes per frame, which holds a message of up to
     /// `L − 4` bytes and its length.
-    msg_bytes: usize,
+    message_bytes: usize,
 }
 
 /// The value of an environment variable, or `None` if it is not set. A value
@@ -113,21 +113,21 @@ fn cells() -> Vec<Cell> {
         .iter()
         .map(|s| parse("PAPER_SERVERS", s))
         .collect();
-    let sizes: Vec<usize> = env_list("PAPER_MSG_BYTES", "4096,16384")
+    let sizes: Vec<usize> = env_list("PAPER_MESSAGE_BYTES", "4096,16384")
         .iter()
-        .map(|s| parse("PAPER_MSG_BYTES", s))
+        .map(|s| parse("PAPER_MESSAGE_BYTES", s))
         .collect();
     let mut out = Vec::new();
     for &encoding in &encodings {
         for &(rho, capacity) in &clients {
             for &gamma in &servers {
-                for &msg_bytes in &sizes {
+                for &message_bytes in &sizes {
                     out.push(Cell {
                         encoding,
                         rho,
                         capacity,
                         gamma,
-                        msg_bytes,
+                        message_bytes,
                     });
                 }
             }
@@ -161,11 +161,11 @@ impl Samples {
         v[v.len() / 2]
     }
 
-    fn wall_med(&self) -> f64 {
+    fn wall_median(&self) -> f64 {
         Self::median(&self.wall)
     }
 
-    fn cpu_med(&self) -> f64 {
+    fn cpu_median(&self) -> f64 {
         Self::median(&self.cpu)
     }
 
@@ -186,7 +186,7 @@ struct CellResult {
     rho: usize,
     capacity: usize,
     gamma: usize,
-    msg_bytes: usize,
+    message_bytes: usize,
     // parameters
     threshold: usize,
     mu: usize,
@@ -194,10 +194,10 @@ struct CellResult {
     q: u64,
     sigma: f64,
     // bytes
-    post_b: usize,
-    opening_b: usize,
-    comm_b: usize,
-    server_entry_b: usize,
+    post_bytes: usize,
+    opening_bytes: usize,
+    commitment_bytes: usize,
+    server_entry_bytes: usize,
     // time
     client: Samples,
     server: Samples,
@@ -219,7 +219,7 @@ impl CellResult {
 fn cell_seed(c: &Cell, seed: u64) -> [u8; 32] {
     let mut h = Sha256::new();
     h.update(b"panetiere/paper-bench/v1/cell");
-    for v in [c.rho, c.capacity, c.gamma, c.msg_bytes] {
+    for v in [c.rho, c.capacity, c.gamma, c.message_bytes] {
         h.update((v as u64).to_le_bytes());
     }
     h.update(seed.to_le_bytes());
@@ -236,12 +236,12 @@ fn sub_seed(seed: &[u8; 32], label: &[u8], index: usize) -> [u8; 32] {
     h.finalize().into()
 }
 
-fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
+fn run_cell(c: &Cell, repetitions: usize, run_seed: u64) -> CellResult {
     let seed = cell_seed(c, run_seed);
     let mut rng = ChaCha20Rng::from_seed(seed);
 
     // Setup: CRS with the encoding, server keys, session.
-    let pp = ProtocolParams::setup(&mut rng, c.gamma, c.encoding, c.capacity, c.msg_bytes);
+    let pp = ProtocolParams::setup(&mut rng, c.gamma, c.encoding, c.capacity, c.message_bytes);
     let server_keys: Vec<pke::PrivateKey> = (0..c.gamma)
         .map(|_| pke::PrivateKey::generate(&mut rng))
         .collect();
@@ -268,9 +268,9 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
             client(&mut r, ClientId::new(i as u32), messages.get(i))
         })
         .collect();
-    let comm_b = wire[0].commitment().len();
-    let post_b = wire[0].ciphertext().len() + comm_b;
-    let opening_b = wire[0].sealed_openings()[0].len();
+    let commitment_bytes = wire[0].commitment().len();
+    let post_bytes = wire[0].ciphertext().len() + commitment_bytes;
+    let opening_bytes = wire[0].sealed_openings()[0].len();
 
     // The public parts of the posts (ciphertext and commitment) in client
     // order, and each server's sealed openings, routed by the server they are
@@ -309,18 +309,18 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
 
     // Untimed: every server's entry, as the bytes the recipient downloads.
     let entry_bytes: Vec<Vec<u8>> = (0..c.gamma).map(&server).collect();
-    let server_entry_b = entry_bytes[0].len();
+    let server_entry_bytes = entry_bytes[0].len();
 
     // Timed: client 0, with fresh randomness in every repetition.
     let mut client_t = Samples::default();
-    for rep in 0..reps {
-        let mut r = ChaCha20Rng::from_seed(sub_seed(&seed, b"timed-client", rep));
+    for repetition in 0..repetitions {
+        let mut r = ChaCha20Rng::from_seed(sub_seed(&seed, b"timed-client", repetition));
         client_t.time(|| client(&mut r, ClientId::new(0), messages.first()));
     }
 
     // Timed: server 0.
     let mut server_t = Samples::default();
-    for _ in 0..reps {
+    for _ in 0..repetitions {
         server_t.time(|| server(0));
     }
 
@@ -330,7 +330,7 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
     expected.sort();
     let recipient = Recipient::new(&pp);
     let mut recipient_t = Samples::default();
-    for _ in 0..reps {
+    for _ in 0..repetitions {
         let decoded = recipient_t.time(|| {
             let posts: Vec<_> = posts
                 .iter()
@@ -358,16 +358,16 @@ fn run_cell(c: &Cell, reps: usize, run_seed: u64) -> CellResult {
         rho: c.rho,
         capacity: c.capacity,
         gamma: c.gamma,
-        msg_bytes: c.msg_bytes,
+        message_bytes: c.message_bytes,
         threshold: pp.threshold(),
         mu: pp.message_polys(),
         t: pp.plaintext_modulus(),
         q: pp.ciphertext_modulus(),
         sigma: pp.sigma(),
-        post_b,
-        opening_b,
-        comm_b,
-        server_entry_b,
+        post_bytes,
+        opening_bytes,
+        commitment_bytes,
+        server_entry_bytes,
         client: client_t,
         server: server_t,
         recipient: recipient_t,
@@ -402,14 +402,17 @@ fn size(b: usize) -> String {
 /// Bytes on each link of one round, from the sizes of its messages.
 fn link_bytes(r: &CellResult) -> [(&'static str, usize); 6] {
     [
-        ("client → bulletin", r.post_b),
-        ("client → each server", r.opening_b),
-        ("client upload", r.post_b + r.gamma * r.opening_b),
-        ("server download", r.rho * (r.opening_b + r.comm_b)),
-        ("server → bulletin", r.server_entry_b),
+        ("client → bulletin", r.post_bytes),
+        ("client → each server", r.opening_bytes),
+        ("client upload", r.post_bytes + r.gamma * r.opening_bytes),
+        (
+            "server download",
+            r.rho * (r.opening_bytes + r.commitment_bytes),
+        ),
+        ("server → bulletin", r.server_entry_bytes),
         (
             "recipient download",
-            r.rho * r.post_b + r.gamma * r.server_entry_b,
+            r.rho * r.post_bytes + r.gamma * r.server_entry_bytes,
         ),
     ]
 }
@@ -421,7 +424,7 @@ fn print_result(r: &CellResult) {
         r.rho,
         r.capacity,
         r.gamma,
-        r.msg_bytes,
+        r.message_bytes,
         r.threshold,
         r.mu,
         r.t,
@@ -429,17 +432,17 @@ fn print_result(r: &CellResult) {
         r.sigma,
     );
     println!(
-        "  {:<10} {:>12} {:>12} {:>12} {:>12}",
-        "role", "wall med ms", "min", "max", "cpu med ms"
+        "  {:<10} {:>14} {:>12} {:>12} {:>14}",
+        "role", "wall median ms", "min", "max", "cpu median ms"
     );
     for (role, s) in r.roles() {
         println!(
-            "  {:<10} {:>12.2} {:>12.2} {:>12.2} {:>12.2}",
+            "  {:<10} {:>14.2} {:>12.2} {:>12.2} {:>14.2}",
             role,
-            s.wall_med(),
+            s.wall_median(),
             s.wall_min(),
             s.wall_max(),
-            s.cpu_med()
+            s.cpu_median()
         );
     }
     let links: Vec<String> = link_bytes(r)
@@ -454,13 +457,13 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "# {header_note}");
     out.push_str(
-        "encoding,rho,capacity,gamma,msg_bytes,threshold,mu,t,q,sigma,\
-         post_b,opening_b,comm_b,server_entry_b,client_upload_b,server_download_b,recipient_download_b",
+        "encoding,rho,capacity,gamma,message_bytes,threshold,mu,t,q,sigma,\
+         post_bytes,opening_bytes,commitment_bytes,server_entry_bytes,client_upload_bytes,server_download_bytes,recipient_download_bytes",
     );
     for role in ROLES {
         let _ = write!(
             out,
-            ",{role}_wall_med_ms,{role}_wall_min_ms,{role}_wall_max_ms,{role}_cpu_med_ms"
+            ",{role}_wall_median_ms,{role}_wall_min_ms,{role}_wall_max_ms,{role}_cpu_median_ms"
         );
     }
     out.push('\n');
@@ -473,16 +476,16 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
             r.rho,
             r.capacity,
             r.gamma,
-            r.msg_bytes,
+            r.message_bytes,
             r.threshold,
             r.mu,
             r.t,
             r.q,
             r.sigma,
-            r.post_b,
-            r.opening_b,
-            r.comm_b,
-            r.server_entry_b,
+            r.post_bytes,
+            r.opening_bytes,
+            r.commitment_bytes,
+            r.server_entry_bytes,
             links[2].1,
             links[3].1,
             links[5].1,
@@ -491,10 +494,10 @@ fn csv(results: &[CellResult], header_note: &str) -> String {
             let _ = write!(
                 out,
                 ",{:.3},{:.3},{:.3},{:.3}",
-                s.wall_med(),
+                s.wall_median(),
                 s.wall_min(),
                 s.wall_max(),
-                s.cpu_med()
+                s.cpu_median()
             );
         }
         out.push('\n');
@@ -526,31 +529,31 @@ fn main() {
         .stack_size(64 << 20)
         .build_global()
         .expect("the thread pool should not exist yet");
-    let reps: usize = env_var("PAPER_REPS")
-        .map(|s| parse("PAPER_REPS", &s))
+    let repetitions: usize = env_var("PAPER_REPETITIONS")
+        .map(|s| parse("PAPER_REPETITIONS", &s))
         .unwrap_or(5);
-    assert!(reps >= 1, "PAPER_REPS should be at least 1");
+    assert!(repetitions >= 1, "PAPER_REPETITIONS should be at least 1");
     let seed: u64 = env_var("PAPER_SEED")
         .map(|s| parse("PAPER_SEED", &s))
         .unwrap_or(0);
     let csv_path = env_var("PAPER_CSV").unwrap_or_else(|| "paper_bench.csv".into());
     let note = format!(
-        "panetiere paper_bench | revision {} | {} | cpu {} | allowed cpus {} | threads {} | reps {} | seed {}",
+        "panetiere paper_bench | revision {} | {} | cpu {} | allowed cpus {} | threads {} | repetitions {} | seed {}",
         env!("PANETIERE_REVISION"),
         env!("PANETIERE_RUSTC"),
         proc_field("/proc/cpuinfo", "model name"),
         proc_field("/proc/self/status", "Cpus_allowed_list"),
         rayon::current_num_threads(),
-        reps,
+        repetitions,
         seed,
     );
     println!("{note}");
-    println!("measured: wall and process CPU time (all threads) per role, median over reps; bytes are exact wire lengths");
+    println!("measured: wall and process CPU time (all threads) per role, median over repetitions; bytes are exact wire lengths");
     println!();
 
     let mut results = Vec::new();
     for cell in cells() {
-        let r = run_cell(&cell, reps, seed);
+        let r = run_cell(&cell, repetitions, seed);
         print_result(&r);
         results.push(r);
         // Rewritten after every cell, so a run cut short keeps what it measured.
@@ -572,7 +575,7 @@ mod tests {
                 rho: 3,
                 capacity: 2,
                 gamma: 3,
-                msg_bytes: 16,
+                message_bytes: 16,
             };
             let r = run_cell(&cell, 1, 0);
             print_result(&r);
