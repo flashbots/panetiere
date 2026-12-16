@@ -25,7 +25,7 @@ python3 generate_params.py --rho 300 --gamma 8192 --msg-bytes 1048580 --json ref
 (ε_KAHE = 2^-100, ε_MSE = 2^-40, Newton–Girard encoding). `--msg-bytes` is the paper's L, the frame the implementation masks: a message of up to 1 MiB and its 4-byte length. Every condition of the paper only gets easier for fewer clients, fewer servers, smaller messages and a smaller capacity, so the fixed values stay valid for every setting with
 
 - at most ρ = 300 clients and a capacity C ≤ ρ,
-- at most γ = 150,412 servers (Shamir sharing over Z_p needs p > γ),
+- between 2 and γ = 150,412 servers (with one server, the Shamir sharing hands it the key; Shamir sharing over Z_p needs p > γ),
 - at most µ = 36,143 ring elements per ciphertext, i.e. messages up to 1 MiB with Newton–Girard (smaller with an IBLT, see below),
 
 at the same ε. Compared to parameters optimized for 300 clients, 32 servers and 16 KiB messages, this costs nothing: all moduli and norm bounds have the same bit widths, so every size is identical. For 100 clients, 8 servers and 4 KiB messages, the overhead compared to that setting's own optimized parameters is about +4.5% client upload, +12% server upload and +2.4% recipient download.
@@ -39,7 +39,7 @@ at the same ε. Compared to parameters optimized for 300 clients, 32 servers and
 - Chipmunk tree depth τ = ⌈log₂ γ⌉ and the Shamir threshold ⌊γ/2⌋ + 1.
 - The aggregated norm bounds β_agg = ρ·β (leaf commitment) and ρ·η (Chipmunk), which also set the packing width of the aggregated openings.
 
-To verify a concrete configuration, write `reference.json` with the derived values for that setting (`setting`, `kahe.mu`, `kahe.mse`, `leaf.beta_agg`, `chipmunk.beta_agg`, `chipmunk.tau`) and run `--check-only` on it.
+The Rust test `derived_parameters_satisfy_the_paper` (in `src/reference_params.rs`) checks the derived values: for a grid of settings, it writes the parameter file the code uses and runs `--check-only` on it. See TESTING.md.
 
 ## Requirements
 

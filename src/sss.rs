@@ -11,23 +11,23 @@ use rand::Rng;
 /// field). Sharing polynomial `f(X) = secret + Σ_{k=1..t-1} c_k X^k` with
 /// `c_k ← R_q` random; `share_i := f(i+1)`. Recovery is Lagrange at X = 0
 /// using any subset of `t` shares.
-pub struct ShamirSharing;
+pub(crate) struct ShamirSharing;
 
 #[derive(Debug, PartialEq, Eq)]
-pub enum SssError {
+pub(crate) enum SssError {
     NotEnoughShares,
     DuplicateIndex,
     ZeroPoint,
 }
 
 #[derive(Clone, Debug)]
-pub struct ShamirParams {
+pub(crate) struct ShamirParams {
     pub t: usize,
     pub n: usize,
 }
 
 impl ShamirParams {
-    pub fn new(t: usize, n: usize) -> Self {
+    pub(crate) fn new(t: usize, n: usize) -> Self {
         assert!(t >= 1 && t <= n, "require 1 ≤ t ≤ n");
         assert!(n < CS_MODULUS as usize, "n must be < q for distinct points");
         Self { t, n }
@@ -36,7 +36,11 @@ impl ShamirParams {
 
 impl ShamirSharing {
     /// Returns `params.n` shares; `out[i]` is the evaluation at point `i+1`.
-    pub fn share<R: Rng>(rng: &mut R, params: &ShamirParams, secret: &CsPoly) -> Vec<CsPoly> {
+    pub(crate) fn share<R: Rng>(
+        rng: &mut R,
+        params: &ShamirParams,
+        secret: &CsPoly,
+    ) -> Vec<CsPoly> {
         let t = params.t;
         let n = params.n;
         let coeffs: Vec<CsPoly> = (0..t - 1).map(|_| CsPoly::rand_poly(rng)).collect();
@@ -65,7 +69,10 @@ impl ShamirSharing {
     /// Recover the secret from any `t` `(index, share)` samples (0-based
     /// indices into the original `share()` output). Extra samples beyond `t`
     /// are ignored.
-    pub fn recover(params: &ShamirParams, samples: &[(usize, CsPoly)]) -> Result<CsPoly, SssError> {
+    pub(crate) fn recover(
+        params: &ShamirParams,
+        samples: &[(usize, CsPoly)],
+    ) -> Result<CsPoly, SssError> {
         let t = params.t;
         if samples.len() < t {
             return Err(SssError::NotEnoughShares);

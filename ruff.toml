@@ -1,0 +1,8 @@
+# Ruff formats and lints the Python scripts. Its defaults: lines of up to 88
+# characters, 4-space indentation, and the default lint rules.
+line-length = 88
+indent-width = 4
+
+[lint]
+# The scripts format with %, which UP031 would turn into f-strings.
+extend-ignore = ["UP031"]

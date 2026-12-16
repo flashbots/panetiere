@@ -1,0 +1,6 @@
+# Commits that `git blame` skips, such as reformatting. GitHub reads this file;
+# for git blame in your clone, run once:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# scripts: format the Python scripts with Ruff (#110)
+16c46972e3f08324ed3563e29da9915e940999e7

@@ -1,10 +1,9 @@
 pub mod client;
+mod key_share;
 mod message;
 pub mod recipient;
 pub mod server;
-pub mod verify;
 
-pub use crate::cs::{Commitment, Opening};
 pub use crate::iblt::IbltError;
 pub use crate::mse::{Encoding, MseError};
 pub use crate::ng::NgError;
@@ -13,9 +12,12 @@ pub use message::{DecodeError, EncodeError};
 use crate::N;
 use rand::{CryptoRng, Rng};
 
-use crate::cs::{Cs, HidingMerkleCommitment, KAPPA_CS, MU_CS};
-use crate::kahe::{Kahe, KaheParams, SIGMA};
+use crate::cs::{
+    AggregatedOpening, Commitment, Cs, FreshOpening, HidingMerkleCommitment, KAPPA_CS, MU_CS,
+};
+use crate::kahe::{Ciphertext, Kahe, KaheParams, SIGMA};
 use crate::mse::{Mse, MultisetEncoding, KEY_BYTES};
+use crate::pke;
 use crate::rings::{PLAINTEXT_MODULUS, RHO_MAX};
 use crate::sss::ShamirParams;
 
@@ -52,6 +54,8 @@ pub(crate) fn element_bytes(frame_bytes: usize) -> usize {
     NONCE_BYTES + frame_bytes
 }
 
+/// A client's index in a round, below [`ProtocolParams::max_clients`]: the
+/// slot its post takes.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub struct ClientId(pub(crate) u32);
 
@@ -88,6 +92,24 @@ impl SessionId {
     }
 }
 
+/// Why a client's post makes a round fail, at a server or at the recipient.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PostFault {
+    /// The sealed opening doesn't decrypt under the key of the server it is
+    /// sealed for, the session, the client's slot and that server.
+    UndecryptableOpening,
+    /// The sealed opening decrypts, but not to an opening.
+    MalformedOpening,
+    /// The commitment doesn't parse.
+    MalformedCommitment,
+    /// The opening is not a fresh opening of the client's commitment at the
+    /// position of the server it is for.
+    InvalidOpening,
+    /// The ciphertext doesn't parse: it is not `μ` packed ring elements with
+    /// every coefficient below `q`. Only the recipient reads ciphertexts.
+    MalformedCiphertext,
+}
+
 /// AEAD associated data for one sealed opening.
 pub(crate) fn opening_aad(sid: &SessionId, client: ClientId, server: ServerId) -> Vec<u8> {
     const DOMAIN: &[u8] = b"panetiere/opening/v1";
@@ -117,7 +139,6 @@ pub struct ProtocolParams {
     pub(crate) kahe: KaheParams,
     pub(crate) cs: <HidingMerkleCommitment as Cs>::Params,
     pub(crate) shamir: ShamirParams,
-    pub(crate) min_clients: usize,
     /// Aggregate capacity derived at setup from commitment and KAHE bounds.
     pub(crate) max_clients: usize,
     pub(crate) mse: Mse,
@@ -134,11 +155,11 @@ impl ProtocolParams {
     ///
     /// # Panics
     ///
-    /// If the capacity is not between 1 and `RHO_MAX`, or above the most
-    /// clients a round can decode; if the frame is shorter than its 4-byte
-    /// length, or a message's length does not fit those 4 bytes; or if the
-    /// encoding takes more than `MU_MAX` polynomials, i.e. the frame is too
-    /// long for the capacity.
+    /// If there are fewer than 2 servers; if the capacity is not between 1 and
+    /// `RHO_MAX`, or above the most clients a round can decode; if the frame is
+    /// shorter than its 4-byte length, or a message's length does not fit those
+    /// 4 bytes; or if the encoding takes more than `MU_MAX` polynomials, i.e.
+    /// the frame is too long for the capacity.
     pub fn setup<R: CryptoRng + Rng>(
         rng: &mut R,
         n_servers: usize,
@@ -146,6 +167,7 @@ impl ProtocolParams {
         capacity: usize,
         frame_bytes: usize,
     ) -> Self {
+        assert!(n_servers >= 2, "there must be at least 2 servers");
         let mut mse_key = [0u8; KEY_BYTES];
         rng.fill(&mut mse_key);
         let mse = Mse::new(encoding, capacity, element_bytes(frame_bytes), mse_key);
@@ -162,7 +184,6 @@ impl ProtocolParams {
             kahe,
             cs,
             shamir,
-            min_clients: 1,
             mse,
         }
     }
@@ -178,13 +199,6 @@ impl ProtocolParams {
     /// [`honest_majority_threshold`]; this sets any other `1 ≤ t ≤ n_servers`.
     pub fn with_threshold(mut self, t: usize) -> Self {
         self.shamir = ShamirParams::new(t, self.shamir.n);
-        self
-    }
-
-    /// Replace the smallest client set a round decodes over (the anonymity
-    /// floor). The setup uses 1.
-    pub fn with_min_clients(mut self, min_clients: usize) -> Self {
-        self.min_clients = min_clients;
         self
     }
 
@@ -218,6 +232,29 @@ impl ProtocolParams {
         crate::rings::KAHE_MODULUS as u64
     }
 
+    /// Length in bytes of a client's ciphertext on the wire.
+    pub fn ciphertext_len(&self) -> usize {
+        Ciphertext::wire_len(&self.kahe)
+    }
+
+    /// Length in bytes of a client's commitment on the wire.
+    pub fn commitment_len(&self) -> usize {
+        Commitment::wire_len()
+    }
+
+    /// Length in bytes of one of a client's sealed openings: its opening for
+    /// one server, encrypted to that server.
+    pub fn sealed_opening_len(&self) -> usize {
+        FreshOpening::wire_len(&self.cs) + pke::SEAL_OVERHEAD
+    }
+
+    /// Length in bytes of a server's entry in a round of `complete_posts`
+    /// complete posts: its aggregated opening, packed for a sum over all of
+    /// them.
+    pub fn entry_len(&self, complete_posts: usize) -> usize {
+        AggregatedOpening::wire_len(&self.cs, complete_posts)
+    }
+
     /// The parameter `σ` of the discrete Gaussian distribution of the
     /// coefficients of KAHE keys and errors, with probabilities proportional
     /// to `exp(−x²/(2σ²))`.
@@ -228,8 +265,9 @@ impl ProtocolParams {
 
 fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
     // The reference parameters are generated for at most `RHO_MAX` clients, and
-    // the bridge of the summed keys back into KAHE's ring relies on it.
-    let commitment_cap = ((cs.r_bound / cs.beta_cs).min(cs.beta_agg_hvc / chipmunk_code::ZETA)
+    // the conversion of the summed keys back into KAHE's ring (`key_share`)
+    // relies on it.
+    let commitment_cap = ((cs.r_bound / cs.beta_cs).min(cs.beta_agg_hvc / crate::rings::ETA)
         as usize)
         .min(RHO_MAX as usize);
     let t = kahe.t_modulus as f64;
@@ -241,40 +279,6 @@ fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
         })
         .last()
         .unwrap_or(0)
-}
-
-/// Exact crypto bytes each role puts on the wire in one round.
-pub struct RoundWireSizes {
-    client_ciphertext: usize,
-    client_commitment: usize,
-    server_entry: usize,
-}
-
-impl RoundWireSizes {
-    /// One client's ciphertext.
-    pub fn client_ciphertext(&self) -> usize {
-        self.client_ciphertext
-    }
-
-    /// One client's commitment to its key shares.
-    pub fn client_commitment(&self) -> usize {
-        self.client_commitment
-    }
-
-    /// One server's aggregated opening, without its entry's header and client
-    /// list.
-    pub fn server_entry(&self) -> usize {
-        self.server_entry
-    }
-}
-
-/// Sizes without sampling a CRS
-pub fn round_wire_sizes(n_servers: usize, ctxt_polys: usize, rho: u32) -> RoundWireSizes {
-    RoundWireSizes {
-        client_ciphertext: crate::bulletin::ciphertext_len(ctxt_polys),
-        client_commitment: crate::cs::commitment_len(),
-        server_entry: crate::cs::aggregated_server_crypto_len_for(n_servers, MU_CS, KAPPA_CS, rho),
-    }
 }
 
 /// Parameters whose encoding fits one polynomial: NG for 8 messages of one
@@ -321,18 +325,18 @@ mod tests {
         }
     }
 
+    /// With one server, the Shamir sharing hands it the key.
+    #[test]
+    #[should_panic(expected = "at least 2 servers")]
+    fn setup_rejects_a_single_server() {
+        setup_one_poly(&mut ChaCha20Rng::from_seed([94; 32]), 1);
+    }
+
     #[test]
     fn aggregate_capacity_tracks_parameter_bounds() {
         let mut rng = ChaCha20Rng::from_seed([91; 32]);
         let pp = setup_one_poly(&mut rng, 4);
         assert_eq!(pp.max_clients, 300);
-        let at_cap: Vec<_> = (0..300).map(ClientId).collect();
-        assert_eq!(verify::check_client_count(&pp, &at_cap), Ok(()));
-        let above_cap: Vec<_> = (0..301).map(ClientId).collect();
-        assert_eq!(
-            verify::check_client_count(&pp, &above_cap),
-            Err(verify::VerifyError::TooManyClients { got: 301, max: 300 })
-        );
 
         let kahe = Kahe::setup_with_dims(&mut rng, 1, PLAINTEXT_MODULUS * 2);
         let max_clients = aggregate_capacity(&kahe, &pp.cs);
@@ -363,17 +367,6 @@ mod tests {
         assert_eq!(int(&r, "/kahe/mse/nonce_bits"), 8 * NONCE_BYTES as u64);
     }
 
-    /// The reference set's element is `⌈(ℓ + L)/(ω·b)⌉` elements of `F` for
-    /// its frame length `L`.
-    #[test]
-    fn element_length_matches_reference() {
-        let r = reference();
-        let frame = int(&r, "/setting/msg_bytes") as usize;
-        let ng = Ng::new(RHO_MAX as usize, element_bytes(frame));
-        let xi = int(&r, "/kahe/mse/xi") as usize;
-        assert_eq!(ng.xi(), xi);
-    }
-
     #[test]
     #[should_panic(expected = "must hold the message's length")]
     fn frame_must_hold_the_length() {
@@ -398,7 +391,7 @@ mod tests {
         let pp = setup_one_poly(&mut rng, DUMMY_SERVERS);
         let kahe = Kahe::setup_with_dims(&mut rng, DUMMY_MU_KAHE, SMALLEST_T_MODULUS);
         assert_eq!(pp.cs.r_bound / pp.cs.beta_cs, RHO_MAX);
-        assert_eq!(pp.cs.beta_agg_hvc / chipmunk_code::ZETA, RHO_MAX);
+        assert_eq!(pp.cs.beta_agg_hvc / crate::rings::ETA, RHO_MAX);
         assert_eq!(aggregate_capacity(&kahe, &pp.cs), RHO_MAX as usize);
     }
 }

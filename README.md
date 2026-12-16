@@ -15,8 +15,9 @@ supply the same unmodified client posts, bound to their sender and session, to
 all participants. The library does not implement that channel.
 
 Ring arithmetic comes from [negacyclic-rings](https://github.com/Ruteri/negacyclic-rings).
-[Chipmunk](https://github.com/Ruteri/Chipmunk) supplies the Ring-SIS hash and
-Merkle tree used by the commitment layer.
+The Ring-SIS hash and Merkle tree of the commitment layer, in `src/tree.rs`,
+follow [Chipmunk](https://eprint.iacr.org/2023/1820) (Fleischhacker, Herold,
+Simkin and Zhang; [reference implementation](https://github.com/GottfriedHerold/Chipmunk)).
 
 ## Roles
 
@@ -32,13 +33,18 @@ Merkle tree used by the commitment layer.
   share, interpolates $\sum sk$ from any $t$ of them, decrypts $\sum ct$,
   decodes.
 
-Any $t$ shares reconstruct $\sum sk$, so **anonymity needs enough servers to refuse
-to decrypt over any client set other than the canonical one — at least
-$S - t + 1$ of them.** The canonical set is a slice the caller supplies; the verifier
-only checks that the servers it counts agree on it. `ProtocolParams::min_clients` and
-`SetPolicy::min_clients` set its minimum size. Recovery enforces
-`ProtocolParams::max_clients`, derived from the commitment and KAHE noise budgets
-(300 with default parameters, potentially lower with custom parameters). `SetPolicy::max_clients` can tighten this cap, not raise it.
+Any $t$ shares reconstruct $\sum sk$, so **anonymity needs at least $S - t + 1$
+servers that each run once per session.** Two entries of one server for one
+session over different client sets differ by the key shares of the clients in
+one set but not the other, so $t$ servers that run twice reveal those clients'
+keys. `Server::run` keeps no state, so a deployment has to record which sessions
+each server answered.
+The round's client set is the clients whose posts are complete on the bulletin:
+every server and the recipient run over the posts they are given as complete,
+and every honest server and the recipient must be given the same ones, which a
+consistent bulletin provides. A round takes at most `ProtocolParams::max_clients`
+clients, derived from the commitment and KAHE noise budgets (300 with default
+parameters, potentially lower with custom parameters).
 
 ## Architecture
 
@@ -55,13 +61,15 @@ are internal.
 
 | Module | |
 |---|---|
-| `kahe` | key-additive homomorphic encryption, plus the CS↔KAHE bridge |
+| `kahe` | key-additive homomorphic encryption, its ciphertexts and their wire form |
 | `dgauss` | constant-time discrete Gaussian sampler for KAHE keys and errors |
 | `sss` | Shamir *t*-of-*n* sharing over the CS ring |
-| `cs` | additive vector commitment with addition hiding; `Opening` wire form |
+| `cs` | additive vector commitment with addition hiding, its openings and their wire form |
 | `pke` | ML-KEM-768 + AES-GCM envelopes for the key shares |
-| `bulletin` | the server's entry and its byte encoding, an in-memory bulletin |
-| `protocol::*` | the round drivers, verifier, recipient policy |
+| `packing` | bit-packing of integers and ring elements, used by every wire form |
+| `bulletin` | an in-memory bulletin |
+| `protocol::*` | the three roles: `client`, `server`, `recipient` |
+| `protocol::key_share` | the KAHE key through Shamir sharing: into the CS ring and back |
 | `protocol::message` | message layer: frames, masks and encodes messages |
 | `iblt` / `ng` | the two multiset encodings (IBLT with peeling; Newton–Girard, MDS) |
 
@@ -85,13 +93,11 @@ sequenceDiagram
 
     Note over C: Client::new — fresh KAHE key<br/>finalize — message or cover masked, encrypted
     C->>B: ciphertext, commitment, sealed openings (separate wire bytes)
-    B-->>S: canonical client set
-    B-->>S: client commitments, its own sealed openings (its Shamir shares)
-    Note over S: unseal_opening, then run_server_round —<br/>verify each opening, all-or-nothing over the canonical set
+    B-->>S: commitments and its own sealed openings of the complete posts (its Shamir shares)
+    Note over S: Server::run — unseal and verify each opening,<br/>all-or-nothing over the complete posts
     S->>B: summed opening (opens to the summed share)
     B-->>R: client ciphertexts and commitments + server entries
-    Note over R: recover_unverified_direct_from_bytes — verify each opening, drop culprits,<br/>interpolate Σsk from t shares, decrypt Σct
-    Note over R: decode_messages — Σm mod t back to messages
+    Note over R: Recipient::run — sum the complete posts, verify each entry, leave out faulty ones,<br/>interpolate Σsk from t shares, decrypt Σct, decode Σm mod t back to messages
 ```
 
 ### Setup
@@ -99,7 +105,7 @@ sequenceDiagram
 ```rust
 let pp = ProtocolParams::setup(&mut rng, n_servers, Encoding::NewtonGirard, capacity, frame_bytes);
 let server_key = pke::PrivateKey::generate(&mut rng);              // one per server
-let servers: Vec<(ServerId, pke::PublicKey)> = /* ordered by ServerId */;
+let servers: Vec<pke::PublicKey> = /* server i's key at index i */;
 let session = SessionId::new(/* 32 fresh bytes */);
 ```
 
@@ -129,16 +135,12 @@ cover traffic. The IBLT is the smallest table whose decoding fails with
 probability at most $2^{-40}$ at that capacity; the setup samples its PRF key
 with the rest of the CRS.
 
-```rust
-let msgs: Vec<Vec<u8>> = pp.decode_messages(&sid, &plaintext, Some(active))?;
-```
-
 The client and the recipient implement the paper's one-shot protocol: each
 element a client inserts (`Client::finalize`) is the byte string
 $s \| (m \oplus \mathrm{RO}(s))$ for a nonce $s$ drawn from the caller's
 cryptographically secure RNG, with
 $\mathrm{RO}(s) = \mathrm{SHAKE256}(\texttt{"panetiere/ro-mask/v2"} \| \mathit{sid} \| s)$,
-and `pp.decode_messages` unmasks them and returns the messages sorted. The
+and the recipient (`Recipient::run`) unmasks them and returns the messages sorted. The
 masked part $m$ is the frame of $L$ bytes: the message's length as a 4-byte
 little-endian integer, the message and zeros, so messages have up to $L - 4$
 bytes and trailing zero bytes survive the padding. The masking is what allows
@@ -175,85 +177,99 @@ real messages and covers.
 
 All three parts go on the bulletin, and each role reads what it needs: a server
 the commitments and its own sealed openings, the recipient the ciphertexts and
-the commitments. A sealed opening may also go to its server directly; it is
-already CCA2-sealed and context-bound. Each envelope holds a commitment
-`Opening` whose committed value is that server's Shamir share of the KAHE key —
-that share is the secret, the envelope only carries it. `servers` must be
-ordered by `ServerId`, and `sealed_openings()` comes back in that order. The key
+the commitments. The sealed openings go on the bulletin too, although only their
+server can open them: a post is complete, and its client part of the round, only
+if all of them are there, and every party has to see that the same way. Each
+envelope holds a commitment `FreshOpening` whose committed value is that
+server's Shamir share of the KAHE key — that share is the secret, the envelope
+only carries it. `servers` holds server `i`'s key at index `i`, and
+`sealed_openings()` holds the opening for server `i` at index `i`. The key
 is fresh per round — a hard requirement of the scheme.
 
 ### Server
 
 ```rust
-let op = unseal_opening(&server_key, &session, client_id, server_id, sealed)?;  // Option
-let entry = run_server_round(
-    &pp,
-    &ServerInbox::new(server_id, items),
-    canonical,
-    commitments,  // each client's, parsed with Commitment::from_bytes
-)?;
+let server = Server::new(&pp, server_id, &server_key);  // once, for every round
+// posts[j]: client j's commitment and the opening it sealed for this server,
+// as bytes, if its post is complete, and None otherwise
+let entry = server.run(&session, &posts)?;  // the server's entry, as bytes
 ```
 
-Before summing, the server checks every canonical client's opening against
-that client's own commitment at the server's position, as the paper's server
-step does. A failing opening returns `ServerRoundError::BadOpening(client)` and
-the server posts nothing, so a misbehaving client can never make an honest
-server's aggregate fail at the recipient; the named client can be dropped and
-the round re-run without it.
+A client's post is complete if its ciphertext, its commitment and all its
+sealed openings are on the bulletin. `posts[j]` is
+`Some(ServerInput { commitment, sealed_opening })` for a complete post of client
+`j` and `None` otherwise; client ids are indices below `pp.max_clients()`.
+The bytes can be owned (`Vec<u8>`) or borrowed (`&[u8]`).
+`InMemoryBulletin::server_view` gives a server its posts.
 
-The round is **all-or-nothing over `canonical`**: a client in the set with
-nothing in the inbox, or no commitment on the bulletin, returns
-`ServerRoundError::MissingClient` rather than summing a smaller set, because
-$\sum sk$ and $\sum ct$ must cover exactly the same clients or decryption yields
-noise. Extra inbox entries are ignored, so the same round can be re-run over any
-subset of what arrived. `unseal_openings` is the batch form.
+Before summing, the server unseals every opening and checks it against that
+client's own commitment at the server's position, as the paper's server step
+does. If any post has a fault, the server returns
+`ServerError::BadClientPost { client, reason }`, naming one such client,
+and publishes nothing, so a misbehaving client can never make an honest
+server's aggregate fail at the recipient. The reason (`PostFault`) says whether
+the opening didn't decrypt or parse, the commitment didn't parse, or the
+opening doesn't open the commitment. The openings are checked in a batch with
+random weights from a generator the server seeds from the operating system, so
+that no client can know them when it posts.
+
+The round is **all-or-nothing over the complete posts**, because $\sum sk$ and
+$\sum ct$ must cover exactly the same clients or decryption yields noise.
 
 ### Recipient
 
-`protocol::recipient` owns the canonical-set rule and drops faulty servers
-instead of failing the round.
-
 ```rust
-let policy = SetPolicy::anchored(&announced, min_clients, pp.max_clients());
-// posts: each client's (ciphertext, commitment) as bytes, off the bulletin
-let recovered = recover_unverified_direct_from_bytes(
-    &pp,
-    &policy,
-    |cid| posts.get(&cid).copied(),
-    &server_outputs,
-)?;
-// recovered.canonical(), recovered.plaintext(), recovered.culprits()
+let recipient = Recipient::new(&pp);
+// posts[j]: client j's ciphertext and commitment, as bytes, if its post is
+// complete, and None otherwise; entries[i]: server i's entry, if it published one
+let output = recipient.run(&session, &posts, &entries)?;
+// output.messages(), sorted; output.bad_entries(); output.complete_posts()
 ```
 
-Decoding is strictly over the canonical client set: servers that shared over
-any other set do not count towards $t$. `culprits` are the servers excluded to
-reach the threshold.
+`posts[j]` is `Some(RecipientInput { ciphertext, commitment })` for a complete
+post of client `j`, by the same rule as for the servers, and `None` otherwise.
+`entries[i]` is server `i`'s entry as `Server::run` returns it, or `None` if
+the server published nothing. `InMemoryBulletin::recipient_view` and
+`InMemoryBulletin::entries` give the recipient both.
 
-The plaintext is $\sum m_i \bmod t$ as `KahePoly`s, which goes straight back
-to the message layer.
+The recipient sums the complete posts and checks every entry against the summed
+commitments at its server's position. Entries that don't parse or don't verify
+are left out and come back in `bad_entries`, with the reason
+(`EntryFault`); anyone can check that, since the entries and commitments are
+public. A missing entry is not a fault: an honest server publishes nothing if a
+post is faulty. The recipient interpolates $\sum sk$ from the first $t$ valid
+entries, decrypts $\sum ct$ and decodes the plaintext $\sum m_i \bmod t$. The
+plaintext may hold fewer messages than there are complete posts, since a client
+may send cover traffic, but not more.
 
 ## Errors
 
-One `VerifyError` variant is server-attributable and carries an index into
-`server_outputs`: `InvalidServerOpening(i)`. The recipient
-(`recover_unverified_direct_from_bytes`) acts on exactly those, excluding and
-retrying until $t$ remain; everything else fails the round. A rejected round
-comes back as `RecipientError::Rejected(RejectReason)`, so a caller can report
-*why* rather than "no output". `RecipientError::BelowShareThreshold` is expected
-early in a round and is worth demoting to trace level.
+The server's round fails with `ServerError`: `BadClientPost { client, reason }`
+or `TooManyClients` (see [Server](#server)). The recipient's round fails with
+`RecipientError`:
+`BadClientPost { client, reason }` if a complete post's ciphertext or commitment
+doesn't parse, naming one such client; `NotEnoughServers`, with the entries
+left out, if fewer than $t$ entries are valid; `Decode(DecodeError)` if the plaintext doesn't decode; and
+`TooManyClients` or `TooManyServers` if there are more slots than the
+parameters support.
 
 On the message side, a sum that cannot be decoded surfaces as
 `DecodeError::Undecodable(MseError)`, with the encoding's own reason inside.
 Even an honest sum within the capacity fails to decode with probability at most
-$2^{-40}$. An over-subscribed IBLT stalls
-(`MseError::Iblt(IbltError::PeelStalled)`). NG is the paper's Newton–Girard
+$2^{-40}$. An over-subscribed IBLT stalls or exceeds the capacity
+(`MseError::Iblt(IbltError::{PeelStalled, OverCapacity})`). NG is the paper's Newton–Girard
 encoding, which only guarantees a correct decoding for at most $C$ elements
 from honest clients, and its decoder does not detect every round outside that:
 
 - More contributors than the capacity make `Λ` fail to split, which surfaces
   as `MseError::Ng(NgError::NotSplit)`. With honest
-  contributors, `Λ` still splits with probability about 1/C!, and the round
-  then decodes to garbage.
+  contributors, `Λ` still splits with probability about 1/C!, which isn't
+  small for small C (1/24 at C = 4, always at C = 1). The round then decodes
+  to up to C wrong elements. Checks that exist for other reasons usually
+  reject them: the padding bits of an element's last symbol
+  (`MseError::NotAnElement`), and the frame's length and zero bytes
+  (`DecodeError::MalformedFrame`). How often depends on the element's length,
+  and nothing guarantees it.
 - A malicious client can change cells of `V`, and the round then decodes to
   garbled messages. Below capacity, the columns of `V` the solve did not use
   usually catch this as `NgError::CheckFailed`. In a full round, with
@@ -269,20 +285,20 @@ IBLT that is not an honest sum comes back as
 decoder checks, as the paper's does, that each peeled key hashes to the cell it
 was read from and stops after `capacity` elements, so a forged contribution
 costs the recipient at most `capacity` peels.
-A `None` from
-`unseal_opening` is wrong session, wrong client/server, or a tampered envelope.
+A `PostFault::UndecryptableOpening` is a wrong session, a wrong client or
+server, or a tampered envelope.
 
 Nothing that arrives over the wire can panic a peer. Every remote input is
-validated and rejected by value: `PackedOpening::from_bytes` and
-`Opening::from_packed` bound the declared header before allocating,
-`Cs::sum_openings` returns `None` if the openings disagree on shape or position,
-`ShamirSharing::recover` checks index range and distinctness, and the verifier
-rejects an out-of-range or duplicated `ServerId` before using it. The `assert!`s
-that remain are on locally supplied arguments — parameter constructors
-(`ShamirParams::new`, `Iblt::new`, `Ng::new`) and the server keys passed to
-`Client::new`, one per server, ordered by `ServerId` — where a violation is a
-caller bug, not an attack. Range checks on the ring bridges are `debug_assert!`,
-so they only run in the debug test profile.
+validated and rejected by value: an opening parses only from exactly the
+length the parameters prescribe, so every opening has their shape before it is
+verified or summed, and `ShamirSharing::recover` checks index range and
+distinctness. The `assert!`s that remain are on what the caller passes in — the
+arguments of `ProtocolParams::setup`, the server keys passed to `Client::new`
+(one per server) and its client id (below `max_clients`), and the server id
+passed to `Server::new` — and on invariants inside the crate, such
+as the shapes and positions of openings; a violation of either is a bug, not an
+attack. Range checks on the ring bridges are `debug_assert!`, so they only run
+in the debug test profile.
 
 ## Side channels
 
@@ -294,8 +310,10 @@ into its frame over the frame's whole length, so cover takes a client as long as
 a message of any length. The rest of the code makes no such attempt. For
 example, the IBLT encoding writes to cells at positions derived from the
 element's random key; the copy reads the message only as far as it goes, which
-someone watching the cache could see; and reductions with `%` on secret values
-compile to divisions.
+someone watching the cache could see; and the encodings, the Shamir sharing and
+the additions in the KAHE ring reduce secret values with `%` and `rem_euclid`,
+which may compile to divisions. The KAHE errors are small enough by
+construction that scaling them by `t` needs no reduction.
 
 ## Wire formats
 
@@ -303,20 +321,31 @@ The crate serialises the crypto objects and nothing else — framing, transport,
 retries and authenticated delivery are the caller's.
 
 - A client's ciphertext and commitment come as bytes
-  (`ClientOutput::{ciphertext, commitment}`); `Commitment::from_bytes` parses a
-  commitment.
-- `ServerBulletinEntry::{to_bytes, try_from_bytes}`; encoding takes the
-  `ProtocolParams`, since the aggregated opening is bit-packed against the
-  bounds for its client count.
+  (`ClientOutput::{ciphertext, commitment}`): the ciphertext's ring elements and
+  the commitment's, each bit-packed against its modulus, with no header. The
+  roles take them as bytes too: a server parses each commitment, and the
+  recipient parses and sums the commitments, and sums the ciphertexts straight
+  from their bytes.
+- A server's entry comes as bytes from `Server::run`: its aggregated opening,
+  bit-packed against the bounds for a sum over the complete posts, with no
+  header. The recipient knows that count too. The bulletin slot says which
+  server published it: the entry verifies only at that server's position.
 - `pke::{PublicKey, PrivateKey}::{to_bytes, try_from_bytes}`.
 - Sealed openings are already bytes (`ClientOutput::sealed_openings`), opened
-  with `unseal_opening`.
-- `round_wire_sizes(n_servers, ctxt_polys, rho)` budgets a round without
-  sampling a CRS.
+  by `Server::run`: each a fresh opening, bit-packed against the fresh bounds
+  with no header, then encrypted to its server.
+- `ProtocolParams::{ciphertext_len, commitment_len, sealed_opening_len,
+  entry_len}` give the length of each, for a transport or a size check before
+  parsing.
 
-`bulletin::InMemoryBulletin` is a `Mutex`-backed vector of client outputs and
-server entries for tests and the demo — no persistence, ordering or
-authentication. It is not a bulletin board.
+`bulletin::InMemoryBulletin` is a `Mutex`-backed vector of client posts as
+wire bytes, one slot per client, and of server entries, one slot per server, for
+tests and the demo — no persistence, ordering or authentication. It is not a
+bulletin board. Clients publish with `publish_post`, servers with
+`publish_entry`; `server_view` and `recipient_view` give each party the complete
+posts, and `entries` gives the servers' entries. `publish_post` keeps a client's
+first complete post; an incomplete one, without exactly one sealed opening per
+server, is dropped and leaves the slot free.
 
 ## Contributing
 
