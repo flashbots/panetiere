@@ -3,7 +3,7 @@ use crate::bulletin::InMemoryBulletin;
 use crate::kahe::poly_mod_t;
 use crate::protocol::client::{seal_opening, Client};
 use crate::protocol::recipient::{Recipient, RecipientInput};
-use crate::protocol::server::{unseal, Server, ServerError, ServerInput};
+use crate::protocol::server::{unseal, Server, ServerError};
 use crate::protocol::PostFault;
 use crate::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId, LENGTH_BYTES};
 use crate::KahePoly;
@@ -84,22 +84,10 @@ fn servers_never_expand_kahe_a() {
         round.post_plaintext(&mut rng, &[m]);
     }
     let entries: Vec<_> = (0..round.server_keys.len())
-        .map(|i| {
-            let posts: Vec<_> = round
-                .posts
-                .iter()
-                .zip(&round.sealed)
-                .map(|(post, sealed)| {
-                    Some(ServerInput {
-                        commitment: &post.commitment,
-                        sealed_opening: &sealed[i],
-                    })
-                })
-                .collect();
-            let server = Server::new(&server_pp, ServerId(i as u32), &round.server_keys[i]);
+        .map(|server| {
             Some(
-                server
-                    .run(&SESSION, &posts)
+                round
+                    .run_server_with(server, &server_pp)
                     .expect("the server's round should succeed"),
             )
         })

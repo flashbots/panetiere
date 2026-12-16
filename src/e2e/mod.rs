@@ -143,6 +143,16 @@ impl Round {
 
     /// Server `server`'s round over every post.
     pub(crate) fn run_server(&self, server: usize) -> Result<Vec<u8>, ServerError> {
+        self.run_server_with(server, &self.pp)
+    }
+
+    /// Server `server`'s round over every post, with parameters `pp` of its
+    /// own.
+    pub(crate) fn run_server_with(
+        &self,
+        server: usize,
+        pp: &ProtocolParams,
+    ) -> Result<Vec<u8>, ServerError> {
         let posts: Vec<_> = self
             .posts
             .iter()
@@ -155,8 +165,7 @@ impl Round {
                 })
             })
             .collect();
-        Server::new(&self.pp, ServerId(server as u32), &self.server_keys[server])
-            .run(&self.sid, &posts)
+        Server::new(pp, ServerId(server as u32), &self.server_keys[server]).run(&self.sid, &posts)
     }
 
     /// Every server's round over every post.
