@@ -111,6 +111,12 @@ impl Iblt {
         }
     }
 
+    /// The shape `(θ, δ)`: rows and buckets per row.
+    #[cfg(test)]
+    pub(crate) fn shape(&self) -> (usize, usize) {
+        (self.theta, self.delta)
+    }
+
     /// `ξ`: symbols per element.
     pub(crate) fn element_symbols(&self) -> usize {
         chunking::symbols(self.element_bytes, BITS_PER_CHUNK)

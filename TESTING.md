@@ -50,6 +50,19 @@ entries, faulty posts, more messages than posts, every `RecipientError`).
 `tests/smoke.rs` runs one round through the public API only, with every
 wire item sent as bytes.
 
+The parameters the code derives for a setting (the encoding's shape and
+element length, µ, the tree depth) are checked against the paper's conditions
+by `derived_parameters_satisfy_the_paper` in `src/reference_params.rs`. For a
+grid of settings (both encodings, capacities up to `RHO_MAX`, frames up to the
+longest that fits, and up to the most servers the Shamir sharing allows), it
+writes the parameter file the code uses and runs
+`scripts/params/generate_params.py --check-only` on it. It needs Python with
+`scripts/params/requirements.txt`, so it's ignored by default; CI runs it:
+
+```sh
+cargo test --release --lib derived_parameters -- --ignored
+```
+
 ### Lint
 
 CI also checks formatting and runs clippy:

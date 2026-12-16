@@ -52,7 +52,7 @@ pub(crate) struct Params {
 
 impl Setup {
     pub(crate) fn params(&self) -> eyre::Result<Params> {
-        ensure!(self.servers > 0, "need at least one server");
+        ensure!(self.servers >= 2, "need at least 2 servers");
         ensure!(self.messages > 0, "need at least one message");
         ensure!(
             self.messages <= self.clients,

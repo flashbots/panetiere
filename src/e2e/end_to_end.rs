@@ -94,7 +94,7 @@ fn end_to_end_recovers_sum() {
 #[test]
 fn end_to_end_small() {
     let mut rng = ChaCha20Rng::from_seed([99u8; 32]);
-    for (s, c) in [(1usize, 1usize), (2, 1), (2, 3), (3, 5), (4, 1)] {
+    for (s, c) in [(2usize, 1usize), (2, 3), (3, 5), (4, 1)] {
         let (round, want) = round_of_sums(&mut rng, s, c);
         let decrypted = round
             .run_to_plaintext(&round.entries())
