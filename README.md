@@ -56,11 +56,12 @@ are, bottom-up, the schemes (`kahe`, `sss`, `cs`, `pke`), the round drivers
 under `protocol::`, the multiset encodings (`iblt`, `ng`) behind one trait in
 `mse`, chosen at setup and working on slices of scalars, and the message layer
 `protocol::message`, which turns messages into plaintexts (`Vec<KahePoly>`) and
-back. Only `protocol`, `bulletin` and `pke` are public; the schemes underneath
-are internal.
+back. Only `protocol`, `bulletin`, `pke` and `common_reference_string` are
+public; the schemes underneath are internal.
 
 | Module | |
 |---|---|
+| `common_reference_string` | the specification of the CRS's derivation from a public seed, and the derivation |
 | `kahe` | key-additive homomorphic encryption, its ciphertexts and their wire form |
 | `dgauss` | constant-time discrete Gaussian sampler for KAHE keys and errors |
 | `sss` | Shamir *t*-of-*n* sharing over the CS ring |
