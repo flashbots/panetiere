@@ -155,11 +155,11 @@ impl ProtocolParams {
     ///
     /// # Panics
     ///
-    /// If the capacity is not between 1 and `RHO_MAX`, or above the most
-    /// clients a round can decode; if the frame is shorter than its 4-byte
-    /// length, or a message's length does not fit those 4 bytes; or if the
-    /// encoding takes more than `MU_MAX` polynomials, i.e. the frame is too
-    /// long for the capacity.
+    /// If there are fewer than 2 servers; if the capacity is not between 1 and
+    /// `RHO_MAX`, or above the most clients a round can decode; if the frame is
+    /// shorter than its 4-byte length, or a message's length does not fit those
+    /// 4 bytes; or if the encoding takes more than `MU_MAX` polynomials, i.e.
+    /// the frame is too long for the capacity.
     pub fn setup<R: CryptoRng + Rng>(
         rng: &mut R,
         n_servers: usize,
@@ -167,6 +167,7 @@ impl ProtocolParams {
         capacity: usize,
         frame_bytes: usize,
     ) -> Self {
+        assert!(n_servers >= 2, "there must be at least 2 servers");
         let mut mse_key = [0u8; KEY_BYTES];
         rng.fill(&mut mse_key);
         let mse = Mse::new(encoding, capacity, element_bytes(frame_bytes), mse_key);
@@ -324,6 +325,13 @@ mod tests {
         }
     }
 
+    /// With one server, the Shamir sharing hands it the key.
+    #[test]
+    #[should_panic(expected = "at least 2 servers")]
+    fn setup_rejects_a_single_server() {
+        setup_one_poly(&mut ChaCha20Rng::from_seed([94; 32]), 1);
+    }
+
     #[test]
     fn aggregate_capacity_tracks_parameter_bounds() {
         let mut rng = ChaCha20Rng::from_seed([91; 32]);
@@ -357,17 +365,6 @@ mod tests {
         assert_eq!(int(&r, "/setting/eps_mse"), u64::from(EPS_MSE));
         assert_eq!(int(&r, "/setting/secpar"), SECURITY_BITS as u64);
         assert_eq!(int(&r, "/kahe/mse/nonce_bits"), 8 * NONCE_BYTES as u64);
-    }
-
-    /// The reference set's element is `⌈(ℓ + L)/(ω·b)⌉` elements of `F` for
-    /// its frame length `L`.
-    #[test]
-    fn element_length_matches_reference() {
-        let r = reference();
-        let frame = int(&r, "/setting/msg_bytes") as usize;
-        let ng = Ng::new(RHO_MAX as usize, element_bytes(frame));
-        let xi = int(&r, "/kahe/mse/xi") as usize;
-        assert_eq!(ng.xi(), xi);
     }
 
     #[test]

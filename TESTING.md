@@ -50,6 +50,19 @@ entries, faulty posts, more messages than posts, every `RecipientError`).
 `tests/smoke.rs` runs one round through the public API only, with every
 wire item sent as bytes.
 
+The parameters the code derives for a setting (the encoding's shape and
+element length, µ, the tree depth) are checked against the paper's conditions
+by `derived_parameters_satisfy_the_paper` in `src/reference_params.rs`. For a
+grid of settings (both encodings, capacities up to `RHO_MAX`, frames up to the
+longest that fits, and up to the most servers the Shamir sharing allows), it
+writes the parameter file the code uses and runs
+`scripts/params/generate_params.py --check-only` on it. It needs Python with
+`scripts/params/requirements.txt`, so it's ignored by default; CI runs it:
+
+```sh
+cargo test --release --lib derived_parameters -- --ignored
+```
+
 ### Lint
 
 CI also checks formatting and runs clippy:
@@ -139,8 +152,8 @@ The settings are environment variables, all optional:
 | `PAPER_ENCODINGS` | `ng,iblt` | multiset encodings |
 | `PAPER_CLIENTS` | `100,300,300x100` | client counts: `ρ`, or `ρxC` for ρ clients of which C send a message and ρ − C send cover traffic |
 | `PAPER_SERVERS` | `8,16,32` | server counts γ |
-| `PAPER_MSG_BYTES` | `4096,16384` | frame sizes `L` in bytes (messages of up to `L` − 4 bytes) |
-| `PAPER_REPS` | `5` | timed repetitions per role; odd, so the median is a measured value |
+| `PAPER_MESSAGE_BYTES` | `4096,16384` | frame sizes `L` in bytes (messages of up to `L` − 4 bytes) |
+| `PAPER_REPETITIONS` | `5` | timed repetitions per role; odd, so the median is a measured value |
 | `PAPER_SEED` | `0` | seed, hashed into every setting's inputs |
 | `PAPER_CSV` | `paper_bench.csv` | output file |
 | `RAYON_NUM_THREADS` | all CPUs | threads |
@@ -148,5 +161,9 @@ The settings are environment variables, all optional:
 The default grid is the paper's, 36 settings, and takes about 5 minutes on a laptop. For a single setting:
 
 ```sh
-PAPER_ENCODINGS=ng PAPER_CLIENTS=100 PAPER_SERVERS=8 PAPER_MSG_BYTES=4096 target/release/paper_bench
+PAPER_ENCODINGS=ng PAPER_CLIENTS=100 PAPER_SERVERS=8 PAPER_MESSAGE_BYTES=4096 target/release/paper_bench
 ```
+
+## Weekly benchmark
+
+[flashbots/panetiere-benchmarks](https://github.com/flashbots/panetiere-benchmarks) runs the paper benchmark and the Criterion benchmarks once a week on a dedicated server, keeps the results, and compares commits on the same server.
