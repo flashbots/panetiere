@@ -5,6 +5,7 @@ Authors: Leonardo Arias Fonseca
 -/
 module
 
+public import Panetiere.Privacy
 public import Panetiere.Reconstruction
 public import Panetiere.Shamir
 
