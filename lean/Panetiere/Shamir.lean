@@ -44,7 +44,7 @@ theorem share_add (params : Shamir.Params Scalar Party)
   simp only [Shamir.Polynomial.sharingPolynomial_eval]
   -- (p + q) at x = p at x + q at x
   simp only [Polynomial.eval_add]
-  -- what is left is ring arithmetic: s + t + x × (a + b) = (s + x × a) + (t + x × b)
+  -- ring arithmetic: s + t + x × (a + b) = (s + x × a) + (t + x × b)
   ring
 
 /-! ## Examples: concrete servers and a client, with numbers modulo 7 -/
@@ -57,7 +57,7 @@ instance : Fact (Nat.Prime 7) := ⟨by decide⟩
 -- threshold 1: a polynomial of degree 1, so any 2 servers can reconstruct
 def fourServers : Shamir.Params (ZMod 7) (Fin 4) where
   threshold := 1
-  -- threshold < number of servers
+  -- threshold < cardinality of the servers
   threshold_lt_card := by decide
   point := fun server => (server : ZMod 7) + 1
   point_injective := by
@@ -89,7 +89,7 @@ example : Shamir.share fourServers firstClientCoefficients 3 0 = 1 := by
   rw [first_coefficient]
   -- a constant evaluates to itself
   rw [Polynomial.eval_C]
-  -- what is left, 3 + 1 × 5 = 1 in ZMod 7, Lean checks by computing
+  -- 3 + 1 × 5 = 1 in ZMod 7, Lean checks by computing
   decide
 
 end Panetiere.Shamir
