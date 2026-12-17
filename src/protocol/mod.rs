@@ -171,12 +171,12 @@ pub struct ProtocolParams {
 
 impl ProtocolParams {
     /// Parameters for `n_servers` servers and rounds of up to `capacity`
-    /// messages in frames of `frame_bytes`, the paper's `L`, under `encoding`,
-    /// with the honest-majority threshold ([`honest_majority_threshold`]). A
-    /// frame holds the message's length in 4 bytes, so messages have up to
-    /// `frame_bytes - 4` bytes. The capacity is the most
-    /// senders in one round; with cover traffic that is fewer than the number
-    /// of clients.
+    /// messages of up to `max_message_bytes` bytes each, under `encoding`,
+    /// with the honest-majority threshold ([`honest_majority_threshold`]).
+    /// Each message travels in a frame with its 4-byte length, so frames, the
+    /// paper's `L`, have `L = max_message_bytes + 4` bytes. The capacity is the
+    /// most senders in one round; with cover traffic that is fewer than the
+    /// number of clients.
     ///
     /// The common reference string (CRS), made of KAHE's vector `a`, the
     /// commitment's parameters and the encoding's key, is derived from `seed`
@@ -191,18 +191,18 @@ impl ProtocolParams {
     ///
     /// If the number of servers is below 2 or not below the Shamir modulus
     /// `p = 150,413`; if the capacity is not between 1 and `RHO_MAX`, or above
-    /// the most clients a round can decode; if the frame is shorter than its
-    /// 4-byte length, or a message's length does not fit those 4 bytes; or if
-    /// the encoding takes more than `MU_MAX` polynomials, i.e. the frame is too
-    /// long for the capacity.
+    /// the most clients a round can decode; if `max_message_bytes` does not fit
+    /// the frame's 4-byte length; or if the encoding takes more than `MU_MAX`
+    /// polynomials, i.e. the messages are too long for the capacity.
     pub fn from_seed(
         seed: &Seed,
         n_servers: usize,
         encoding: Encoding,
         capacity: usize,
-        frame_bytes: usize,
+        max_message_bytes: usize,
     ) -> Self {
         assert!(n_servers >= 2, "there must be at least 2 servers");
+        let frame_bytes = max_message_bytes.saturating_add(LENGTH_BYTES);
         let shamir = ShamirParams::new(honest_majority_threshold(n_servers), n_servers);
         let element_bytes = element_bytes(frame_bytes);
         let config = config_seed(seed, n_servers, encoding, capacity, frame_bytes);
@@ -348,13 +348,7 @@ pub(crate) fn setup_one_poly<R: rand::CryptoRng + rand::Rng>(
     rng: &mut R,
     n_servers: usize,
 ) -> ProtocolParams {
-    let pp = ProtocolParams::from_seed(
-        &rng.gen(),
-        n_servers,
-        Encoding::NewtonGirard,
-        8,
-        LENGTH_BYTES + 1,
-    );
+    let pp = ProtocolParams::from_seed(&rng.gen(), n_servers, Encoding::NewtonGirard, 8, 1);
     assert_eq!(pp.message_polys(), 1);
     pp
 }
@@ -476,7 +470,8 @@ mod tests {
         use crate::rings::{lift_i64, HvcPoly, CS_MODULUS, HVC_WIDTH, KAHE_MODULUS};
         use crate::{CsPoly, KahePoly};
         let seed: Seed = core::array::from_fn(|i| i as u8);
-        let pp = ProtocolParams::from_seed(&seed, 4, encoding, 8, 64);
+        // messages of 60 bytes: frames of 64, the `L` of the known answers
+        let pp = ProtocolParams::from_seed(&seed, 4, encoding, 8, 64 - LENGTH_BYTES);
         let kahe_a = pp.kahe.a_ntt().iter().map(|a| {
             let a = KahePoly::from(a);
             a.coeffs()
@@ -582,8 +577,8 @@ mod tests {
 
     #[test]
     fn from_seed_derives_the_common_reference_string_from_the_seed_and_the_configuration() {
-        let params = |seed: &Seed, n_servers, encoding, capacity, frame_bytes| {
-            ProtocolParams::from_seed(seed, n_servers, encoding, capacity, frame_bytes)
+        let params = |seed: &Seed, n_servers, encoding, capacity, max_message_bytes| {
+            ProtocolParams::from_seed(seed, n_servers, encoding, capacity, max_message_bytes)
         };
         let pp = params(&[5; 32], 4, Encoding::Iblt, 8, 64);
         let again = params(&[5; 32], 4, Encoding::Iblt, 8, 64);
@@ -620,7 +615,7 @@ mod tests {
         use crate::tree::NodeHash;
         use crate::{CsNTTPoly, CsPoly, KaheNTTPoly, KahePoly};
         let seed = [9; 32];
-        let pp = ProtocolParams::from_seed(&seed, 4, Encoding::Iblt, 8, 64);
+        let pp = ProtocolParams::from_seed(&seed, 4, Encoding::Iblt, 8, 64 - LENGTH_BYTES);
         let config = config_seed(&seed, 4, Encoding::Iblt, 8, 64);
 
         let kahe = child_seed(&config, b"kahe");

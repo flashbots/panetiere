@@ -12,7 +12,7 @@ use rand_chacha::ChaCha20Rng;
 
 const N_SERVERS: usize = 4;
 const N_COVER: usize = 1;
-const FRAME_BYTES: usize = 16;
+const MESSAGE_BYTES: usize = 12;
 
 #[test]
 fn round_over_the_wire() {
@@ -25,7 +25,7 @@ fn round_over_the_wire() {
         N_SERVERS,
         Encoding::Iblt,
         messages.len(),
-        FRAME_BYTES,
+        MESSAGE_BYTES,
     );
     let session = SessionId::new([0x5A; 32]);
 

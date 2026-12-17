@@ -5,7 +5,7 @@ use crate::protocol::client::{seal_opening, Client};
 use crate::protocol::recipient::{Recipient, RecipientInput};
 use crate::protocol::server::{unseal, Server, ServerError};
 use crate::protocol::PostFault;
-use crate::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId, LENGTH_BYTES};
+use crate::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use crate::KahePoly;
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
@@ -70,8 +70,7 @@ fn full_round_is_thread_count_invariant() {
 fn servers_never_expand_kahe_a() {
     let mut rng = ChaCha20Rng::from_seed([0x3A; 32]);
     let seed: [u8; 32] = rng.gen();
-    let params =
-        || ProtocolParams::from_seed(&seed, 4, Encoding::NewtonGirard, 8, LENGTH_BYTES + 1);
+    let params = || ProtocolParams::from_seed(&seed, 4, Encoding::NewtonGirard, 8, 1);
     let (pp, server_pp) = (params(), params());
     pp.expand();
     assert!(pp.kahe.a_is_expanded());
