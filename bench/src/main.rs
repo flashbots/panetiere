@@ -54,8 +54,8 @@ struct Cell {
     rho: usize,
     capacity: usize,
     gamma: usize,
-    /// The paper's `L`: bytes per frame, which holds a message of up to
-    /// `L − 4` bytes and its length.
+    /// Bytes per message. The frame, the paper's `L`, holds the message and its
+    /// 4-byte length: `L = message_bytes + 4`.
     message_bytes: usize,
 }
 
@@ -421,7 +421,7 @@ fn link_bytes(r: &CellResult) -> [(&'static str, usize); 6] {
 
 fn print_result(r: &CellResult) {
     println!(
-        "{} | ρ = {}, C = {}, γ = {}, {} B frames | t_s = {}, µ = {} | t = {}, q = {}, σ = {}",
+        "{} | ρ = {}, C = {}, γ = {}, {} B messages | t_s = {}, µ = {} | t = {}, q = {}, σ = {}",
         label(r.encoding),
         r.rho,
         r.capacity,

@@ -103,7 +103,13 @@ fn parameter_file(r: &Value, setting: &Setting) -> Value {
         n_servers,
         frame_bytes,
     } = *setting;
-    let pp = ProtocolParams::from_seed(&[0; 32], n_servers, encoding, capacity, frame_bytes);
+    let pp = ProtocolParams::from_seed(
+        &[0; 32],
+        n_servers,
+        encoding,
+        capacity,
+        frame_bytes - LENGTH_BYTES,
+    );
     let mse = match &pp.mse {
         Mse::Iblt(iblt) => {
             let (theta, delta) = iblt.shape();

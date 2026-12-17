@@ -110,7 +110,7 @@ let pp = ProtocolParams::from_seed(
     n_servers,
     Encoding::NewtonGirard,
     capacity,
-    frame_bytes,
+    max_message_bytes,
 );
 let server_key = pke::PrivateKey::generate(&mut rng);              // one per server
 let servers: Vec<pke::PublicKey> = /* server i's key at index i */;
@@ -144,12 +144,13 @@ reuse lets an envelope be replayed from one round into another.
 
 ### Message layer
 
-The setup sizes the multiset encoding from "at most $C$ senders, frames of $L$
-bytes", and that fixes $\mu_\mathrm{kahe}$: every client contributes exactly
-`pp.message_polys()` polys, real or cover. The capacity $C$ is the most messages
-one round can carry: the number of clients, or fewer when some of them only send
-cover traffic. The IBLT is the smallest table whose decoding fails with
-probability at most $2^{-40}$ at that capacity; its PRF key is part of the CRS.
+The setup sizes the multiset encoding from "at most $C$ senders, messages of
+up to $M$ bytes", and that fixes $\mu_\mathrm{kahe}$: every client contributes
+exactly `pp.message_polys()` polys, real or cover. The capacity $C$ is the most
+messages one round can carry: the number of clients, or fewer when some of them
+only send cover traffic. The IBLT is the smallest table whose decoding fails
+with probability at most $2^{-40}$ at that capacity; its PRF key is part of the
+CRS.
 
 The client and the recipient implement the paper's one-shot protocol: each
 element a client inserts (`Client::finalize`) is the byte string
@@ -157,11 +158,10 @@ $s \| (m \oplus \mathrm{RO}(s))$ for a nonce $s$ drawn from the caller's
 cryptographically secure RNG, with
 $\mathrm{RO}(s) = \mathrm{SHAKE256}(\texttt{"panetiere/ro-mask/v2"} \| \mathit{sid} \| s)$,
 and the recipient (`Recipient::run`) unmasks them and returns the messages sorted. The
-masked part $m$ is the frame of $L$ bytes: the message's length as a 4-byte
-little-endian integer, the message and zeros, so messages have up to $L - 4$
-bytes and trailing zero bytes survive the padding. The masking is what allows
-the security proof to fix the corrupted clients' inputs before the honest
-messages are known. The honest messages themselves are hidden by the encryption.
+masked part $m$ is the frame of $L = M + 4$ bytes: the message's length as a
+4-byte little-endian integer, the message and zeros, so trailing zero bytes
+survive the padding. The masking is what allows the security proof to fix the
+corrupted clients' inputs before the honest messages are known. The honest messages themselves are hidden by the encryption.
 The nonce is sized so that $\rho(Q + \rho)/|N| \le 2^{-128}$ with $Q = 2^{64}$
 oracle queries at the largest round of $\rho = 300$ clients: 26 bytes. Both
 encodings chunk an element into 34-bit symbols of $\mathbb{Z}_t$.

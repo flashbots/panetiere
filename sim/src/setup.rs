@@ -67,14 +67,13 @@ impl Setup {
         let mut seed = [0u8; 32];
         seed[..8].copy_from_slice(&self.seed.to_le_bytes());
         // A seed from the configuration is only fit for a simulation: in a
-        // deployment, no party may choose it. A frame also holds the message's
-        // length in 4 bytes.
+        // deployment, no party may choose it.
         let protocol = ProtocolParams::from_seed(
             &seed,
             self.servers,
             self.encoding.into(),
             self.messages,
-            self.message_bytes + 4,
+            self.message_bytes,
         );
         ensure!(
             self.clients <= protocol.max_clients(),

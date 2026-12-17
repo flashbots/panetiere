@@ -188,10 +188,10 @@ mod tests {
     const SID: SessionId = SessionId([0x11; 32]);
 
     /// Both encodings, same sizing, so every test below runs twice.
-    fn variants(capacity: usize, frame_bytes: usize) -> Vec<ProtocolParams> {
+    fn variants(capacity: usize, max_message_bytes: usize) -> Vec<ProtocolParams> {
         let mut rng = ChaCha20Rng::from_seed([0x5C; 32]);
         [Encoding::Iblt, Encoding::NewtonGirard]
-            .map(|e| ProtocolParams::from_seed(&rng.gen(), 2, e, capacity, frame_bytes))
+            .map(|e| ProtocolParams::from_seed(&rng.gen(), 2, e, capacity, max_message_bytes))
             .into()
     }
 
@@ -210,7 +210,7 @@ mod tests {
 
     #[test]
     fn round_trip_at_capacity() {
-        for p in variants(8, 68) {
+        for p in variants(8, 64) {
             let mut rng = ChaCha20Rng::from_seed([1u8; 32]);
             assert_eq!(p.max_message_bytes(), 64);
 
@@ -245,7 +245,7 @@ mod tests {
 
     #[test]
     fn message_one_byte_too_long_rejected() {
-        for p in variants(8, 64) {
+        for p in variants(8, 60) {
             let mut rng = ChaCha20Rng::from_seed([2u8; 32]);
             let max = p.max_message_bytes();
             assert!(p
@@ -272,7 +272,7 @@ mod tests {
     /// encoding's key, so it runs the encoding rather than skipping it.
     #[test]
     fn cover_draws_what_an_empty_message_draws() {
-        for p in variants(8, 32) {
+        for p in variants(8, 28) {
             let mut cover = ChaCha20Rng::from_seed([9u8; 32]);
             let mut empty = cover.clone();
             p.encode_message(&mut cover, &SID, None).unwrap();
@@ -284,7 +284,7 @@ mod tests {
 
     #[test]
     fn cover_is_empty_and_a_cover_only_round_decodes_empty() {
-        for p in variants(8, 32) {
+        for p in variants(8, 28) {
             let mut rng = ChaCha20Rng::from_seed([5u8; 32]);
             let covers: Vec<Vec<KahePoly>> = (0..8)
                 .map(|_| p.encode_message(&mut rng, &SID, None).unwrap())
@@ -307,7 +307,7 @@ mod tests {
     #[test]
     fn oversubscribed_fails_loudly() {
         let encodings = [Encoding::Iblt, Encoding::NewtonGirard];
-        for (p, encoding) in variants(4, 16).into_iter().zip(encodings) {
+        for (p, encoding) in variants(4, 12).into_iter().zip(encodings) {
             let mut rng = ChaCha20Rng::from_seed([3u8; 32]);
             // Sized for 4, given 40.
             let contributions: Vec<Vec<KahePoly>> = (0..40u8)
@@ -338,7 +338,7 @@ mod tests {
     /// Fewer elements than complete posts decode, more don't.
     #[test]
     fn more_elements_than_posts_reported() {
-        for p in variants(8, 16) {
+        for p in variants(8, 12) {
             let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
             let contributions: Vec<Vec<KahePoly>> = (0..3u8)
                 .map(|i| p.encode_message(&mut rng, &SID, Some(&[i; 4])).unwrap())
@@ -357,13 +357,13 @@ mod tests {
     #[test]
     #[should_panic(expected = "the plaintext should have the parameters' width")]
     fn plaintext_of_another_width_panics() {
-        let p = &variants(8, 16)[0];
+        let p = &variants(8, 12)[0];
         let _ = p.decode_messages(&SID, &vec![KahePoly::default(); p.message_polys() + 1], 0);
     }
 
     #[test]
     fn every_byte_value_round_trips() {
-        for p in variants(8, 260) {
+        for p in variants(8, 256) {
             let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
             let messages: Vec<Vec<u8>> = (0..4u8)
                 .map(|i| (0..=255u8).map(|b| b.rotate_left(u32::from(i))).collect())
@@ -426,7 +426,7 @@ mod tests {
 
     #[test]
     fn encoding_carries_only_the_masked_message() {
-        for p in variants(4, 68) {
+        for p in variants(4, 64) {
             let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
             let message = vec![0x42u8; 64];
             let plain = p.encode_message(&mut rng, &SID, Some(&message)).unwrap();
@@ -442,7 +442,7 @@ mod tests {
     /// Zero padding alone would eat these; the length header keeps them.
     #[test]
     fn trailing_zero_bytes_and_empty_messages_survive() {
-        for p in variants(4, 20) {
+        for p in variants(4, 16) {
             let mut rng = ChaCha20Rng::from_seed([8u8; 32]);
             let messages: Vec<Vec<u8>> = vec![vec![], vec![0], vec![1, 0, 0], vec![0; 16]];
             let contributions: Vec<Vec<KahePoly>> = messages
@@ -462,7 +462,7 @@ mod tests {
 
     #[test]
     fn wrong_session_does_not_unmask() {
-        for p in variants(4, 20) {
+        for p in variants(4, 16) {
             let mut rng = ChaCha20Rng::from_seed([9u8; 32]);
             let message = vec![5u8; 16];
             let plain = p.encode_message(&mut rng, &SID, Some(&message)).unwrap();
@@ -482,7 +482,7 @@ mod tests {
     /// overruns its element instead of reading past it.
     #[test]
     fn overlong_length_header_rejected() {
-        for p in variants(4, 8) {
+        for p in variants(4, 4) {
             let mut rng = ChaCha20Rng::from_seed([11u8; 32]);
             let max = p.max_message_bytes();
             let mut frame = vec![0u8; LENGTH_BYTES + max];
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn nonzero_bytes_after_the_message_rejected() {
-        for p in variants(4, 12) {
+        for p in variants(4, 8) {
             let mut rng = ChaCha20Rng::from_seed([13u8; 32]);
             let mut frame = vec![0u8; LENGTH_BYTES + 8];
             frame[..LENGTH_BYTES].copy_from_slice(&3u32.to_le_bytes());

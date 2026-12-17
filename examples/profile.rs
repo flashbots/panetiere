@@ -16,9 +16,8 @@
 //!   PROFILE_ITERS=10    iterations of the timed inner loop (default 10)
 //!   PROFILE_ENCODING=ng multiset encoding, `ng` or `iblt` (default ng)
 //!   PROFILE_CAPACITY=0  messages per round (0 = PROFILE_N)
-//!   PROFILE_FRAME_BYTES=5 bytes per frame, a message of up to 4 bytes less
-//!                       (default 5); with the capacity and encoding, this
-//!                       sets the KAHE width
+//!   PROFILE_MESSAGE_BYTES=1 bytes per message (default 1); with the capacity
+//!                       and encoding, this sets the KAHE width
 //!   PROFILE_THRESHOLD=0 Shamir threshold (0 = honest majority, ⌊S/2⌋ + 1)
 //!   PROFILE_ROLE=all    which party's work the timed loop repeats:
 //!                       `all` runs the whole round per iteration;
@@ -190,11 +189,11 @@ fn main() {
         0 => n,
         c => c,
     };
-    let frame_bytes = env_usize("PROFILE_FRAME_BYTES", 5);
+    let message_bytes = env_usize("PROFILE_MESSAGE_BYTES", 1);
     let role = Role::from_env();
 
     let mut rng = ChaCha20Rng::from_seed([(s as u8).wrapping_mul(7) ^ n as u8; 32]);
-    let pp = ProtocolParams::from_seed(&rng.gen(), s, encoding, capacity, frame_bytes);
+    let pp = ProtocolParams::from_seed(&rng.gen(), s, encoding, capacity, message_bytes);
     // PROFILE_THRESHOLD = 0 keeps the honest-majority ⌊S/2⌋ + 1.
     let pp = match env_usize("PROFILE_THRESHOLD", 0) {
         0 => pp,

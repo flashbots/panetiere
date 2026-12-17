@@ -16,7 +16,7 @@ use rand_chacha::ChaCha20Rng;
 
 const N_SERVERS: usize = 4;
 const N_COVER: usize = 2;
-const FRAME_BYTES: usize = 32;
+const MESSAGE_BYTES: usize = 28;
 
 fn main() {
     let mut rng = ChaCha20Rng::from_seed([0u8; 32]);
@@ -38,7 +38,7 @@ fn main() {
         N_SERVERS,
         Encoding::Iblt,
         messages.len(),
-        FRAME_BYTES,
+        MESSAGE_BYTES,
     );
 
     println!(

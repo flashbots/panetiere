@@ -217,7 +217,7 @@ mod tests {
     #[test]
     fn finalize_gives_the_parts_as_bytes_and_rejects_a_long_message() {
         let mut rng = ChaCha20Rng::from_seed([0x71; 32]);
-        let pp = ProtocolParams::from_seed(&rng.gen(), 3, Encoding::NewtonGirard, 4, 64);
+        let pp = ProtocolParams::from_seed(&rng.gen(), 3, Encoding::NewtonGirard, 4, 60);
         let servers: Vec<_> = (0..3)
             .map(|_| pke::PrivateKey::generate(&mut rng).public())
             .collect();
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn opening_i_is_sealed_for_server_i_only() {
         let mut rng = ChaCha20Rng::from_seed([0x74; 32]);
-        let pp = ProtocolParams::from_seed(&rng.gen(), 3, Encoding::NewtonGirard, 4, 64);
+        let pp = ProtocolParams::from_seed(&rng.gen(), 3, Encoding::NewtonGirard, 4, 60);
         let keys: Vec<_> = (0..3)
             .map(|_| pke::PrivateKey::generate(&mut rng))
             .collect();
@@ -277,7 +277,7 @@ mod tests {
     #[should_panic(expected = "there should be one key per server")]
     fn new_rejects_a_missing_server_key() {
         let mut rng = ChaCha20Rng::from_seed([0x73; 32]);
-        let pp = ProtocolParams::from_seed(&rng.gen(), 3, Encoding::NewtonGirard, 4, 64);
+        let pp = ProtocolParams::from_seed(&rng.gen(), 3, Encoding::NewtonGirard, 4, 60);
         Client::new(&mut rng, &pp, &SessionId([0; 32]), ClientId(0), &servers(2));
     }
 
@@ -285,7 +285,7 @@ mod tests {
     #[should_panic(expected = "the client id should be one of the parameters' client slots")]
     fn new_rejects_a_client_id_out_of_range() {
         let mut rng = ChaCha20Rng::from_seed([0x75; 32]);
-        let pp = ProtocolParams::from_seed(&rng.gen(), 3, Encoding::NewtonGirard, 4, 64);
+        let pp = ProtocolParams::from_seed(&rng.gen(), 3, Encoding::NewtonGirard, 4, 60);
         let id = ClientId(pp.max_clients as u32);
         Client::new(&mut rng, &pp, &SessionId([0; 32]), id, &servers(3));
     }

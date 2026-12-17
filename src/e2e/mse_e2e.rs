@@ -13,14 +13,14 @@ use rand_chacha::ChaCha20Rng;
 const SESSION: SessionId = SessionId([0x3C; 32]);
 
 /// Long enough that both encodings take more than one polynomial.
-const FRAME_BYTES: usize = 4096;
+const MESSAGE_BYTES: usize = 4092;
 
 #[test]
 fn messages_and_cover_recover_through_a_round() {
     let mut rng = ChaCha20Rng::from_seed([0xC1; 32]);
     let (n_active, n_cover) = (4, 8);
     for encoding in [Encoding::Iblt, Encoding::NewtonGirard] {
-        let pp = ProtocolParams::from_seed(&rng.gen(), 3, encoding, n_active, FRAME_BYTES);
+        let pp = ProtocolParams::from_seed(&rng.gen(), 3, encoding, n_active, MESSAGE_BYTES);
         assert!(pp.message_polys() > 1, "{encoding:?}");
         let messages: Vec<Vec<u8>> = (0..n_active)
             .map(|i| {
