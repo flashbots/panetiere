@@ -10,18 +10,18 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub(crate) struct Span {
     pub(crate) name: String,
-    pub(crate) start_us: u64,
-    pub(crate) end_us: u64,
+    pub(crate) start_microseconds: u64,
+    pub(crate) end_microseconds: u64,
     /// Bytes sent or received during the step.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) bytes: Option<usize>,
     /// CPU time the whole process used during the step. Next to the wall time
     /// it shows how many cores the step kept busy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) cpu_us: Option<u64>,
+    pub(crate) cpu_microseconds: Option<u64>,
 }
 
-pub(crate) fn now_us() -> u64 {
+pub(crate) fn now_microseconds() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_micros() as u64)
@@ -29,7 +29,7 @@ pub(crate) fn now_us() -> u64 {
 
 pub(crate) struct Timer {
     name: String,
-    start_us: u64,
+    start_microseconds: u64,
     cpu: Option<ProcessTime>,
 }
 
@@ -37,7 +37,7 @@ impl Timer {
     pub(crate) fn start(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            start_us: now_us(),
+            start_microseconds: now_microseconds(),
             cpu: None,
         }
     }
@@ -53,10 +53,10 @@ impl Timer {
     pub(crate) fn finish(self) -> Span {
         Span {
             name: self.name,
-            start_us: self.start_us,
-            end_us: now_us(),
+            start_microseconds: self.start_microseconds,
+            end_microseconds: now_microseconds(),
             bytes: None,
-            cpu_us: self.cpu.map(|c| c.elapsed().as_micros() as u64),
+            cpu_microseconds: self.cpu.map(|c| c.elapsed().as_micros() as u64),
         }
     }
 
@@ -73,16 +73,16 @@ impl Timer {
 /// opening from every client.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Window {
-    first_us: Option<u64>,
-    last_us: u64,
+    first_microseconds: Option<u64>,
+    last_microseconds: u64,
     bytes: usize,
 }
 
 impl Window {
     pub(crate) fn record(&mut self, bytes: usize) {
-        let now = now_us();
-        self.first_us.get_or_insert(now);
-        self.last_us = now;
+        let now = now_microseconds();
+        self.first_microseconds.get_or_insert(now);
+        self.last_microseconds = now;
         self.bytes += bytes;
     }
 
@@ -90,10 +90,10 @@ impl Window {
     pub(crate) fn span(&self, name: &str) -> Option<Span> {
         Some(Span {
             name: name.to_string(),
-            start_us: self.first_us?,
-            end_us: self.last_us,
+            start_microseconds: self.first_microseconds?,
+            end_microseconds: self.last_microseconds,
             bytes: Some(self.bytes),
-            cpu_us: None,
+            cpu_microseconds: None,
         })
     }
 }
@@ -102,10 +102,14 @@ impl Window {
 pub(crate) fn merge(name: &str, spans: &[Span]) -> Span {
     Span {
         name: name.to_string(),
-        start_us: spans.iter().map(|s| s.start_us).min().unwrap_or(0),
-        end_us: spans.iter().map(|s| s.end_us).max().unwrap_or(0),
+        start_microseconds: spans
+            .iter()
+            .map(|s| s.start_microseconds)
+            .min()
+            .unwrap_or(0),
+        end_microseconds: spans.iter().map(|s| s.end_microseconds).max().unwrap_or(0),
         bytes: Some(spans.iter().filter_map(|s| s.bytes).sum()),
-        cpu_us: None,
+        cpu_microseconds: None,
     }
 }
 
@@ -114,7 +118,7 @@ pub(crate) fn merge(name: &str, spans: &[Span]) -> Span {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub(crate) struct Usage {
     /// CPU time, user and system, including networking and serialization.
-    pub(crate) cpu_us: u64,
+    pub(crate) cpu_microseconds: u64,
     /// Most memory the process held at once. `None` without linux's `/proc`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) peak_rss_bytes: Option<u64>,
@@ -148,7 +152,7 @@ pub(crate) fn take_usage() -> Usage {
     let sent = interface_counter("tx_bytes");
     let received = interface_counter("rx_bytes");
     let mut reported = REPORTED.lock().unwrap_or_else(PoisonError::into_inner);
-    let cpu_us = cpu.saturating_sub(reported.cpu).as_micros() as u64;
+    let cpu_microseconds = cpu.saturating_sub(reported.cpu).as_micros() as u64;
     reported.cpu = cpu;
     let sent_bytes = sent.map(|n| n.saturating_sub(std::mem::replace(&mut reported.sent, n)));
     let received_bytes =
@@ -164,7 +168,7 @@ pub(crate) fn take_usage() -> Usage {
         Some(kb * 1024)
     };
     let usage = Usage {
-        cpu_us,
+        cpu_microseconds,
         peak_rss_bytes: field("VmHWM:"),
         rss_bytes: field("VmRSS:"),
         sent_bytes,
