@@ -26,8 +26,8 @@ open Cslib.Crypto.Protocols.SecretSharing
 
 /-! ## Example: two clients, four servers, numbers modulo 7 -/
 
--- with threshold 1 the tail polynomial is the constant coefficient 0,
--- so a server's share is secret + (the server's point) × (coefficient 0)
+-- with threshold 1 the sharing polynomial is secret + (coefficient of x) × x, so a server's share
+-- is secret + (the server's point) × (coefficient of x); the coefficient of x is at position 0
 theorem fourServers_share (coefficients : Shamir.Randomness fourServers) (secret : ZMod 7)
     (server : Fin 4) :
     Shamir.share fourServers coefficients secret server =
@@ -36,8 +36,8 @@ theorem fourServers_share (coefficients : Shamir.Randomness fourServers) (secret
   have degree_below_one :
       (Shamir.Polynomial.tailPolynomial fourServers.threshold coefficients).degree < 1 :=
     Shamir.Polynomial.tailPolynomial_degree_lt _ _
-  -- the tail's coefficient 0 is the coefficient 0 we gave
-  have first_coefficient :
+  -- the tail's constant term is the coefficient of x we gave
+  have coefficient_of_x :
       (Shamir.Polynomial.tailPolynomial fourServers.threshold coefficients).coeff 0 =
         coefficients ⟨0, by decide⟩ :=
     Shamir.Polynomial.tailPolynomial_coeff _ coefficients ⟨0, by decide⟩
@@ -45,31 +45,31 @@ theorem fourServers_share (coefficients : Shamir.Randomness fourServers) (secret
   -- the sharing polynomial at x is secret + x × (tail at x)
   rw [Shamir.Polynomial.sharingPolynomial_eval]
   -- degree < 1 means degree ≤ 0
-  -- a polynomial of degree ≤ 0 is a constant: its coefficient 0
+  -- a polynomial of degree ≤ 0 is a constant: its constant term
   rw [Polynomial.eq_C_of_degree_le_zero (Nat.WithBot.lt_one_iff_le_zero.mp degree_below_one)]
-  -- the tail's coefficient 0 is the coefficient 0 we gave
-  rw [first_coefficient]
+  -- the tail's constant term is the coefficient of x we gave
+  rw [coefficient_of_x]
   -- a constant evaluates to itself
   rw [Polynomial.eval_C]
 
--- the second client: secret 2, random coefficient 4
+-- the second client: secret 2, random coefficient of x 4, so the polynomial 2 + 4x
 def secondClientCoefficients : Shamir.Randomness fourServers := fun _ => 4
 
 -- server 0 sits at the point 1 and gets 2 + 1 × 4 = 6 from the second client
 example : Shamir.share fourServers secondClientCoefficients 2 0 = 6 := by
-  -- the share is secret + point × coefficient 0
+  -- the share is secret + point × (coefficient of x)
   rw [fourServers_share]
   -- 2 + 1 × 4 = 6 in ZMod 7, Lean checks by computing
   decide
 
 -- server 0 adds the first client's share, 1, and the second client's share, 6:
 -- 1 + 6 = 0 modulo 7, which is server 0's share of the secret 3 + 2 = 5
--- with the coefficient 5 + 4 = 2, because 5 + 1 × 2 = 0 modulo 7
+-- with the coefficient of x 5 + 4 = 2, because 5 + 1 × 2 = 0 modulo 7
 example :
     Shamir.share fourServers firstClientCoefficients 3 0
         + Shamir.share fourServers secondClientCoefficients 2 0 =
       Shamir.share fourServers (firstClientCoefficients + secondClientCoefficients) (3 + 2) 0 := by
-  -- each share is secret + point × coefficient 0
+  -- each share is secret + point × (coefficient of x)
   rw [fourServers_share, fourServers_share, fourServers_share]
   -- (3 + 1 × 5) + (2 + 1 × 4) = (3 + 2) + 1 × (5 + 4) in ZMod 7, Lean checks by computing
   decide
