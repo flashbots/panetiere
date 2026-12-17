@@ -54,7 +54,12 @@ theorem share_add (params : Shamir.Params Scalar Party)
 instance : Fact (Nat.Prime 7) := ⟨by decide⟩
 
 -- four servers, numbered 0 to 3, at the points 1, 2, 3 and 4, numbers modulo 7;
--- threshold 1: a polynomial of degree 1, so any 2 servers can reconstruct
+-- threshold 1: a polynomial of degree 1, so any 2 servers can reconstruct.
+-- cslib writes the sharing polynomial as secret + x × tail(x), and the random coefficients are
+-- the tail's: position 0 in the list is the coefficient of x, position 1 of x², and so on.
+-- With threshold 1 the list has one position, so the tail is a constant: its constant term,
+-- the part without x, which Lean writes `coeff 0`. For the first client below, the tail is 5
+-- and the sharing polynomial is 3 + x × 5 = 3 + 5x
 def fourServers : Shamir.Params (ZMod 7) (Fin 4) where
   threshold := 1
   -- threshold < cardinality of the servers
@@ -65,7 +70,7 @@ def fourServers : Shamir.Params (ZMod 7) (Fin 4) where
     decide
   point_nonzero := by decide
 
--- the first client: secret 3, random coefficient 5
+-- the first client: secret 3, random coefficient of x 5, so the polynomial 3 + 5x
 def firstClientCoefficients : Shamir.Randomness fourServers := fun _ => 5
 
 -- server 0 sits at the point 1 and gets 3 + 1 × 5 = 8 = 1 modulo 7
@@ -74,8 +79,8 @@ example : Shamir.share fourServers firstClientCoefficients 3 0 = 1 := by
   have degree_below_one :
       (Shamir.Polynomial.tailPolynomial fourServers.threshold firstClientCoefficients).degree < 1 :=
     Shamir.Polynomial.tailPolynomial_degree_lt _ _
-  -- the tail's coefficients are the ones we gave
-  have first_coefficient :
+  -- the tail's constant term is the coefficient of x we gave
+  have coefficient_of_x :
       (Shamir.Polynomial.tailPolynomial fourServers.threshold firstClientCoefficients).coeff 0 =
         5 :=
     Shamir.Polynomial.tailPolynomial_coeff _ firstClientCoefficients ⟨0, by decide⟩
@@ -83,10 +88,10 @@ example : Shamir.share fourServers firstClientCoefficients 3 0 = 1 := by
   -- the sharing polynomial at x is secret + x × (tail at x)
   rw [Shamir.Polynomial.sharingPolynomial_eval]
   -- degree < 1 means degree ≤ 0
-  -- a polynomial of degree ≤ 0 is a constant: its coefficient 0
+  -- a polynomial of degree ≤ 0 is a constant: its constant term
   rw [Polynomial.eq_C_of_degree_le_zero (Nat.WithBot.lt_one_iff_le_zero.mp degree_below_one)]
-  -- the tail's coefficient 0 is 5
-  rw [first_coefficient]
+  -- the tail's constant term is 5
+  rw [coefficient_of_x]
   -- a constant evaluates to itself
   rw [Polynomial.eval_C]
   -- 3 + 1 × 5 = 1 in ZMod 7, Lean checks by computing
