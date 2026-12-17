@@ -83,7 +83,7 @@ example : Shamir.share fourServers firstClientCoefficients 3 0 = 1 := by
   -- the sharing polynomial at x is secret + x × (tail at x)
   rw [Shamir.Polynomial.sharingPolynomial_eval]
   -- degree < 1 means degree ≤ 0
-  -- a polynomial of degree ≤ 0 is the constant C (coeff 0)
+  -- a polynomial of degree ≤ 0 is a constant: its coefficient 0
   rw [Polynomial.eq_C_of_degree_le_zero (Nat.WithBot.lt_one_iff_le_zero.mp degree_below_one)]
   -- the tail's coefficient 0 is 5
   rw [first_coefficient]
