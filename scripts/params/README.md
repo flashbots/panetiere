@@ -28,7 +28,7 @@ python3 generate_params.py --rho 300 --gamma 8192 --msg-bytes 1048580 --json ref
 - between 2 and γ = 150,412 servers (with one server, the Shamir sharing hands it the key; Shamir sharing over Z_p needs p > γ),
 - at most µ = 36,143 ring elements per ciphertext, i.e. messages up to 1 MiB with Newton–Girard (smaller with an IBLT, see below),
 
-at the same ε. Compared to parameters optimized for 300 clients, 32 servers and 16 KiB messages, this costs nothing: all moduli and norm bounds have the same bit widths, so every size is identical. For 100 clients, 8 servers and 4 KiB messages, the overhead compared to that setting's own optimized parameters is about +4.5% client upload, +12% server upload and +2.4% recipient download.
+at the same ε. Compared to parameters optimized for 300 clients, 32 servers and 16 KiB messages, this costs nothing: all moduli and norm bounds have the same bit widths, so every size is identical. For 100 clients, 8 servers and 4 KiB messages, the overhead compared to that setting's own optimized parameters is about +5.0% client upload, +12% server upload and +3.2% recipient download.
 
 **Fixed:** t, q, σ, ν, ω, the chunk size b = 34 bits and the nonce length of the KAHE and the multiset encoding; p, β, κ and µ of the leaf commitment; q, η, κ, κ′ and ξ of Chipmunk. t ≡ 1 mod 2^20, so Z_t has NTTs up to length 2^20, and F_{t²} = Z_t[Y]/(Y² − c) for a non-residue c.
 

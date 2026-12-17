@@ -143,8 +143,7 @@ fn recipient_and_servers_on_other_posts_fail() {
     ));
 
     // the recipient sums a post the servers didn't see
-    let t = r.pp.kahe.t_modulus;
-    let m = super::rand_message_poly(&mut rng, t);
+    let m = super::rand_message_poly(&mut rng, &r.pp);
     r.post_plaintext(&mut rng, &[m]);
     assert!(every_entry_bad(r.run_to_plaintext(&entries)));
 }

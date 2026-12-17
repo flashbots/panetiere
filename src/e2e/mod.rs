@@ -24,15 +24,37 @@ pub(crate) fn publish(bulletin: &InMemoryBulletin, output: ClientOutput) {
     bulletin.publish_post(client, ciphertext, commitment, sealed_openings);
 }
 
+/// `plaintext` with the coefficients beyond those the ciphertexts under `pp`
+/// carry set to zero: decryption leaves them meaningless, so the tests compare
+/// only the carried ones.
+pub(crate) fn carried(pp: &ProtocolParams, plaintext: Vec<KahePoly>) -> Vec<KahePoly> {
+    let mut coefficients: Vec<[i64; N]> = plaintext
+        .iter()
+        .map(|ring_element| *ring_element.coeffs())
+        .collect();
+    coefficients.as_flattened_mut()[pp.kahe.n_coefficients()..].fill(0);
+    coefficients
+        .into_iter()
+        .map(KahePoly::from_coeffs)
+        .collect()
+}
+
 /// A polynomial with centered coefficients in `[−(t−1)/2, (t−1)/2]`, the
-/// KAHE plaintext space `R_t`.
-pub(crate) fn rand_message_poly<R: Rng>(rng: &mut R, t: u64) -> KahePoly {
+/// KAHE plaintext space `R_t`, for parameters of one ring element: random
+/// in the coefficients its ciphertexts carry and zero beyond.
+pub(crate) fn rand_message_poly<R: Rng>(rng: &mut R, pp: &ProtocolParams) -> KahePoly {
+    assert_eq!(
+        pp.message_polys(),
+        1,
+        "the parameters should take one ring element"
+    );
+    let t = pp.kahe.t_modulus;
     let half = t as i64 / 2;
-    let mut coeffs = [0i64; N];
-    for c in coeffs.iter_mut() {
-        *c = rng.gen_range(0..t) as i64 - half;
+    let mut coefficients = [0i64; N];
+    for coefficient in &mut coefficients[..pp.kahe.n_coefficients()] {
+        *coefficient = rng.gen_range(0..t) as i64 - half;
     }
-    KahePoly::from_coeffs(coeffs)
+    KahePoly::from_coeffs(coefficients)
 }
 
 /// The parameters, the servers' keys and one round's posts, as wire bytes.
@@ -86,7 +108,7 @@ impl Round {
         let t = round.pp.kahe.t_modulus;
         let mut sum = KahePoly::default();
         for _ in 0..n_clients {
-            let m = rand_message_poly(rng, t);
+            let m = rand_message_poly(rng, &round.pp);
             sum += m;
             round.post_plaintext(rng, &[m]);
         }
@@ -198,12 +220,17 @@ impl Round {
     }
 
     /// The recipient's round over every post and `entries`, up to the
-    /// plaintext.
+    /// plaintext, [`carried`].
     pub(crate) fn run_to_plaintext(
         &self,
         entries: &[Option<Vec<u8>>],
     ) -> Result<Decrypted, RecipientError> {
-        Recipient::new(&self.pp).run_to_plaintext(&self.recipient_posts(), entries)
+        Recipient::new(&self.pp)
+            .run_to_plaintext(&self.recipient_posts(), entries)
+            .map(|mut decrypted| {
+                decrypted.plaintext = carried(&self.pp, decrypted.plaintext);
+                decrypted
+            })
     }
 
     /// Replaces the opening `client` sealed for `server` by that opening

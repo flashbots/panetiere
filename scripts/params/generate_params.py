@@ -366,9 +366,10 @@ class ChipmunkParams:
 # ---------------------------------------------------------------------------
 
 
-def kahe_ct_bits(n, mu, q):
-    """KAHE ciphertext: mu elements of R_q."""
-    return mu * n * bits_mod(q)
+def kahe_ct_bits(elems, q):
+    """KAHE ciphertext: the elems coefficients of R_q^mu the encoding uses; the rest
+    of the last element is not sent."""
+    return elems * bits_mod(q)
 
 
 def leaf_opening_bits(n, kappa, bound):
@@ -404,7 +405,7 @@ class Sizes:
 
 
 def compute_sizes(s, kahe, leaf, avc):
-    ct = kahe_ct_bits(s.n, kahe.mu, kahe.q)
+    ct = kahe_ct_bits(kahe.mse.elems, kahe.q)
     com = vc_com_bits(s.n, avc.q)
     op = chipmunk_opening_bits(
         s.n, avc.tau, avc.kappa, avc.kappa_prime, avc.xi, avc.eta
@@ -1243,7 +1244,7 @@ def find_kahe_params(s, verbose):
         for c in (kahe_candidate(s, b, shape, emp) for b in range(b_min, b_max + 1))
         if c is not None
     ]
-    best = min(cands, key=lambda c: kahe_ct_bits(s.n, c.mu, c.q))
+    best = min(cands, key=lambda c: kahe_ct_bits(c.mse.elems, c.q))
     if not ok(best):
         print("[KAHE] best candidate unexpectedly fails the RLWE check.")
         return None
@@ -1258,7 +1259,7 @@ def find_kahe_params(s, verbose):
                 "%.2f" % c.sigma,
                 c.mse.omega,
                 c.mse.xi,
-                fmt_bytes(kahe_ct_bits(s.n, c.mu, c.q)),
+                fmt_bytes(kahe_ct_bits(c.mse.elems, c.q)),
             ]
             for c in cands
         ]
