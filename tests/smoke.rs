@@ -7,7 +7,7 @@ use panetiere::protocol::client::Client;
 use panetiere::protocol::recipient::{Recipient, RecipientInput};
 use panetiere::protocol::server::{Server, ServerInput};
 use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
-use rand::SeedableRng;
+use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 
 const N_SERVERS: usize = 4;
@@ -20,8 +20,8 @@ fn round_over_the_wire() {
     let messages: &[&[u8]] = &[b"first", b"second", b"third"];
     let n_clients = messages.len() + N_COVER;
 
-    let pp = ProtocolParams::setup(
-        &mut rng,
+    let pp = ProtocolParams::from_seed(
+        &rng.gen(),
         N_SERVERS,
         Encoding::Iblt,
         messages.len(),

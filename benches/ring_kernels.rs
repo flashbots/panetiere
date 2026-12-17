@@ -9,7 +9,10 @@ fn hvc(c: &mut Criterion) {
     let polys: Vec<_> = (0..63).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
     let streaming: Vec<_> = [6, 24, 30, 63]
         .into_iter()
-        .map(|width| StreamingHvcDot::init(&mut rng, width))
+        .map(|width| {
+            let bases: Vec<_> = (0..width).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
+            StreamingHvcDot::new(&bases)
+        })
         .collect();
     let sum_polys: Vec<_> = (0..100).map(|_| HvcPoly::rand_poly(&mut rng)).collect();
     let sum_refs: Vec<_> = sum_polys.iter().collect();

@@ -2,7 +2,6 @@ use std::sync::OnceLock;
 
 use negacyclic_rings::ntt32::{self, Ring32};
 use negacyclic_rings::params::{find_psi32, generate_ring32};
-use rand::Rng;
 
 use crate::rings::{center_lifted_i64, HvcPoly, HVC_MODULUS};
 use crate::N;
@@ -57,17 +56,19 @@ unsafe fn accumulate_product_neon(accumulator: &mut [u64], left: &[u32; N], righ
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StreamingHvcDot {
     bases_ntt: Vec<[u32; N]>,
 }
 
 impl StreamingHvcDot {
-    pub fn init<R: Rng>(rng: &mut R, len: usize) -> Self {
+    /// The dot product with `bases`.
+    pub fn new(bases: &[HvcPoly]) -> Self {
         let mut scratch = [0u32; N];
-        let bases_ntt = (0..len)
-            .map(|_| {
-                forward(&HvcPoly::rand_poly(rng), &mut scratch);
+        let bases_ntt = bases
+            .iter()
+            .map(|base| {
+                forward(base, &mut scratch);
                 scratch
             })
             .collect();
@@ -105,7 +106,7 @@ mod tests {
     use super::*;
     use rand::{rngs::StdRng, SeedableRng};
 
-    /// the bases `init` draws from `rng`, in the order it draws them
+    /// `width` uniform bases from `rng`
     fn bases(mut rng: StdRng, width: usize) -> Vec<HvcPoly> {
         (0..width).map(|_| HvcPoly::rand_poly(&mut rng)).collect()
     }
@@ -133,13 +134,13 @@ mod tests {
     #[test]
     fn streaming_hash_matches_reduced_dot() {
         for width in [6, 24, 30, 63] {
-            let basis_rng = StdRng::seed_from_u64(0x4856_4300 + width as u64);
+            let bases = bases(StdRng::seed_from_u64(0x4856_4300 + width as u64), width);
             let mut input_rng = StdRng::seed_from_u64(0x494e_5000 + width as u64);
-            let streaming = StreamingHvcDot::init(&mut basis_rng.clone(), width);
+            let streaming = StreamingHvcDot::new(&bases);
             let inputs: Vec<_> = (0..width)
                 .map(|_| HvcPoly::rand_poly(&mut input_rng))
                 .collect();
-            let expected = reduced_dot(&bases(basis_rng, width), &inputs);
+            let expected = reduced_dot(&bases, &inputs);
             assert_eq!(streaming.hash(&inputs), expected, "width {width}");
         }
     }
@@ -147,10 +148,9 @@ mod tests {
     /// the NTT kernel agrees with schoolbook multiplication in the ring
     #[test]
     fn streaming_hash_matches_schoolbook() {
-        let basis_rng = StdRng::seed_from_u64(0x4856_4302);
+        let bases = bases(StdRng::seed_from_u64(0x4856_4302), 2);
         let mut input_rng = StdRng::seed_from_u64(0x494e_5002);
-        let streaming = StreamingHvcDot::init(&mut basis_rng.clone(), 2);
-        let bases = bases(basis_rng, 2);
+        let streaming = StreamingHvcDot::new(&bases);
         let inputs: Vec<_> = (0..2).map(|_| HvcPoly::rand_poly(&mut input_rng)).collect();
         let expected =
             HvcPoly::schoolbook(&bases[0], &inputs[0]) + HvcPoly::schoolbook(&bases[1], &inputs[1]);

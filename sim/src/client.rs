@@ -43,8 +43,11 @@ struct Node {
 }
 
 pub(crate) async fn run(listener: TcpListener, setup: Setup, args: Args) -> eyre::Result<()> {
+    let params = setup.params().wrap_err("failed to derive parameters")?;
+    // Expand the CRS at startup, so that the first round doesn't time it.
+    params.protocol.expand();
     let node = Arc::new(Node {
-        params: setup.params().wrap_err("failed to derive parameters")?,
+        params,
         setup,
         args,
         http: http::client()?,

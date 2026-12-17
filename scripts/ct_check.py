@@ -115,7 +115,10 @@ def find_methods(funcs):
 
 
 def build(root):
-    env = dict(os.environ, RUSTFLAGS="")
+    # The keccak crate's portable code: on arm64 it would otherwise use the
+    # CPU's SHA-3 instructions, which Valgrind can't run. Only keccak reads
+    # this cfg.
+    env = dict(os.environ, RUSTFLAGS='--cfg keccak_backend="soft"')
     out = subprocess.run(
         [
             "cargo",

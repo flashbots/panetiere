@@ -4,19 +4,20 @@ mod message;
 pub mod recipient;
 pub mod server;
 
+pub use crate::common_reference_string::{Seed, SEED_BYTES};
 pub use crate::iblt::IbltError;
 pub use crate::mse::{Encoding, MseError};
 pub use crate::ng::NgError;
 pub use message::{DecodeError, EncodeError};
 
 use crate::N;
-use rand::{CryptoRng, Rng};
 
+use crate::common_reference_string::child_seed;
 use crate::cs::{
     AggregatedOpening, Commitment, Cs, FreshOpening, HidingMerkleCommitment, KAPPA_CS, MU_CS,
 };
 use crate::kahe::{Ciphertext, Kahe, KaheParams, SIGMA};
-use crate::mse::{Mse, MultisetEncoding, KEY_BYTES};
+use crate::mse::{Mse, MultisetEncoding};
 use crate::pke;
 use crate::rings::{PLAINTEXT_MODULUS, RHO_MAX};
 use crate::sss::ShamirParams;
@@ -134,6 +135,30 @@ pub fn honest_majority_threshold(n_servers: usize) -> usize {
     n_servers / 2 + 1
 }
 
+/// The seed of one configuration: the child of `seed` labeled
+/// `"config" ‖ e ‖ γ ‖ C ‖ L`, where `e` is the encoding's code
+/// ([`Encoding::code`]), `γ = n_servers`, `C = capacity` and
+/// `L = frame_bytes`, each as 4 little-endian bytes.
+pub(crate) fn config_seed(
+    seed: &Seed,
+    n_servers: usize,
+    encoding: Encoding,
+    capacity: usize,
+    frame_bytes: usize,
+) -> Seed {
+    let le32 = |value: usize| {
+        u32::try_from(value)
+            .expect("the configuration's numbers should fit in 32 bits")
+            .to_le_bytes()
+    };
+    let mut label = b"config".to_vec();
+    label.extend_from_slice(&encoding.code().to_le_bytes());
+    for value in [n_servers, capacity, frame_bytes] {
+        label.extend_from_slice(&le32(value));
+    }
+    child_seed(seed, &label)
+}
+
 /// Bundle of public parameters carried through one protocol session.
 pub struct ProtocolParams {
     pub(crate) kahe: KaheParams,
@@ -153,27 +178,51 @@ impl ProtocolParams {
     /// senders in one round; with cover traffic that is fewer than the number
     /// of clients.
     ///
+    /// The common reference string (CRS), made of KAHE's vector `a`, the
+    /// commitment's parameters and the encoding's key, is derived from `seed`
+    /// and these arguments, as [`crate::common_reference_string`] describes.
+    /// Every party that knows them gets the same parameters, and different
+    /// arguments give independent CRSs. The seed must be unpredictable and
+    /// chosen by no party, and the arguments must be fixed before it is drawn.
+    ///
+    /// KAHE's vector `a` is expanded at first use, or by [`Self::expand`].
+    ///
     /// # Panics
     ///
-    /// If there are fewer than 2 servers; if the capacity is not between 1 and
-    /// `RHO_MAX`, or above the most clients a round can decode; if the frame is
-    /// shorter than its 4-byte length, or a message's length does not fit those
-    /// 4 bytes; or if the encoding takes more than `MU_MAX` polynomials, i.e.
-    /// the frame is too long for the capacity.
-    pub fn setup<R: CryptoRng + Rng>(
-        rng: &mut R,
+    /// If the number of servers is below 2 or not below the Shamir modulus
+    /// `p = 150,413`; if the capacity is not between 1 and `RHO_MAX`, or above
+    /// the most clients a round can decode; if the frame is shorter than its
+    /// 4-byte length, or a message's length does not fit those 4 bytes; or if
+    /// the encoding takes more than `MU_MAX` polynomials, i.e. the frame is too
+    /// long for the capacity.
+    pub fn from_seed(
+        seed: &Seed,
         n_servers: usize,
         encoding: Encoding,
         capacity: usize,
         frame_bytes: usize,
     ) -> Self {
         assert!(n_servers >= 2, "there must be at least 2 servers");
-        let mut mse_key = [0u8; KEY_BYTES];
-        rng.fill(&mut mse_key);
-        let mse = Mse::new(encoding, capacity, element_bytes(frame_bytes), mse_key);
-        let kahe = Kahe::setup_with_dims(rng, mse.n_scalars().div_ceil(N), PLAINTEXT_MODULUS);
-        let cs = HidingMerkleCommitment::setup_with_dims(rng, n_servers, MU_CS, KAPPA_CS);
         let shamir = ShamirParams::new(honest_majority_threshold(n_servers), n_servers);
+        let element_bytes = element_bytes(frame_bytes);
+        let config = config_seed(seed, n_servers, encoding, capacity, frame_bytes);
+        let mse = Mse::setup(
+            &child_seed(&config, b"mse"),
+            encoding,
+            capacity,
+            element_bytes,
+        );
+        let kahe = Kahe::setup(
+            &child_seed(&config, b"kahe"),
+            mse.n_scalars().div_ceil(N),
+            PLAINTEXT_MODULUS,
+        );
+        let cs = HidingMerkleCommitment::setup(
+            &child_seed(&config, b"hiding_vector_commitment"),
+            n_servers,
+            MU_CS,
+            KAPPA_CS,
+        );
         let max_clients = aggregate_capacity(&kahe, &cs);
         assert!(
             capacity <= max_clients,
@@ -200,6 +249,16 @@ impl ProtocolParams {
     pub fn with_threshold(mut self, t: usize) -> Self {
         self.shamir = ShamirParams::new(t, self.shamir.n);
         self
+    }
+
+    /// Expands the parts of the CRS that are otherwise expanded at first use,
+    /// so that a client or the recipient doesn't pay for it in a round. This
+    /// is KAHE's vector `a`, which takes `μ` polynomials of 16 KiB each. A
+    /// server never uses it and doesn't need to call this. Calling it before
+    /// using the parameters from several threads also avoids expanding `a`
+    /// more than once.
+    pub fn expand(&self) {
+        self.kahe.expand_a();
     }
 
     pub fn n_servers(&self) -> usize {
@@ -285,8 +344,17 @@ fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
 /// byte. For the tests of what lies below the encoding, which encrypt
 /// arbitrary plaintexts of that width.
 #[cfg(test)]
-pub(crate) fn setup_one_poly<R: CryptoRng + Rng>(rng: &mut R, n_servers: usize) -> ProtocolParams {
-    let pp = ProtocolParams::setup(rng, n_servers, Encoding::NewtonGirard, 8, LENGTH_BYTES + 1);
+pub(crate) fn setup_one_poly<R: rand::CryptoRng + rand::Rng>(
+    rng: &mut R,
+    n_servers: usize,
+) -> ProtocolParams {
+    let pp = ProtocolParams::from_seed(
+        &rng.gen(),
+        n_servers,
+        Encoding::NewtonGirard,
+        8,
+        LENGTH_BYTES + 1,
+    );
     assert_eq!(pp.message_polys(), 1);
     pp
 }
@@ -298,7 +366,7 @@ mod tests {
     use crate::ng::Ng;
     use crate::reference_params::{int, reference};
     use crate::rings::MU_MAX;
-    use rand::SeedableRng;
+    use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha20Rng;
 
     #[test]
@@ -338,7 +406,7 @@ mod tests {
         let pp = setup_one_poly(&mut rng, 4);
         assert_eq!(pp.max_clients, 300);
 
-        let kahe = Kahe::setup_with_dims(&mut rng, 1, PLAINTEXT_MODULUS * 2);
+        let kahe = Kahe::setup(&rng.gen(), 1, PLAINTEXT_MODULUS * 2);
         let max_clients = aggregate_capacity(&kahe, &pp.cs);
         assert!(max_clients > 0 && max_clients < 300);
         let budget = |rho: usize| {
@@ -389,9 +457,214 @@ mod tests {
         const SMALLEST_T_MODULUS: u64 = 2;
         let mut rng = ChaCha20Rng::from_seed([97; 32]);
         let pp = setup_one_poly(&mut rng, DUMMY_SERVERS);
-        let kahe = Kahe::setup_with_dims(&mut rng, DUMMY_MU_KAHE, SMALLEST_T_MODULUS);
+        let kahe = Kahe::setup(&rng.gen(), DUMMY_MU_KAHE, SMALLEST_T_MODULUS);
         assert_eq!(pp.cs.r_bound / pp.cs.beta_cs, RHO_MAX);
         assert_eq!(pp.cs.beta_agg_hvc / crate::rings::ETA, RHO_MAX);
         assert_eq!(aggregate_capacity(&kahe, &pp.cs), RHO_MAX as usize);
+    }
+
+    /// The digest of each part of the CRS that `from_seed` derives for the
+    /// seed 0, 1, …, 31, 4 servers, capacity 8 and frames of 64 bytes. KAHE's
+    /// `a`, the leaf commitment's `a` and `B` and the IBLT's key are read from
+    /// the parameters. The hashes keep their polynomials private, so `g` and
+    /// `h` are recomputed from the specification;
+    /// `from_seed_derives_each_part_as_specified` checks that the parameters
+    /// hold them.
+    fn common_reference_string_digests(encoding: Encoding) -> (usize, Vec<(&'static str, String)>) {
+        use crate::common_reference_string::known_answers::{digest, digest_bytes};
+        use crate::common_reference_string::Expander;
+        use crate::rings::{lift_i64, HvcPoly, CS_MODULUS, HVC_WIDTH, KAHE_MODULUS};
+        use crate::{CsPoly, KahePoly};
+        let seed: Seed = core::array::from_fn(|i| i as u8);
+        let pp = ProtocolParams::from_seed(&seed, 4, encoding, 8, 64);
+        let kahe_a = pp.kahe.a_ntt().iter().map(|a| {
+            let a = KahePoly::from(a);
+            a.coeffs()
+                .iter()
+                .map(|&coefficient| lift_i64(coefficient, KAHE_MODULUS) as u64)
+                .collect()
+        });
+        let cs = |a: &crate::CsNTTPoly| {
+            let a = CsPoly::from(a);
+            a.coeffs()
+                .iter()
+                .map(|&coefficient| coefficient.rem_euclid(CS_MODULUS) as u64)
+                .collect()
+        };
+        let chipmunk_vector_commitment = child_seed(
+            &child_seed(
+                &config_seed(&seed, 4, encoding, 8, 64),
+                b"hiding_vector_commitment",
+            ),
+            b"chipmunk_vector_commitment",
+        );
+        let hvc = |label: &[u8], count: usize| -> Vec<Vec<u64>> {
+            (0..count)
+                .map(|i| {
+                    let polynomial =
+                        HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, label, i));
+                    polynomial
+                        .coeffs()
+                        .iter()
+                        .map(|&coefficient| coefficient as u64)
+                        .collect()
+                })
+                .collect()
+        };
+        let mut digests = vec![
+            ("KAHE_A", digest(kahe_a)),
+            ("LEAF_A", digest(pp.cs.a_ntt.iter().map(cs))),
+            (
+                "LEAF_B",
+                digest(pp.cs.b_matrix_ntt.iter().flatten().map(cs)),
+            ),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_G",
+                digest(hvc(b"g", pp.cs.xi() * HVC_WIDTH)),
+            ),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_H",
+                digest(hvc(b"h", 2 * HVC_WIDTH)),
+            ),
+        ];
+        if let Mse::Iblt(iblt) = &pp.mse {
+            digests.push(("KEY", digest_bytes(iblt.prf_key())));
+        }
+        (pp.message_polys(), digests)
+    }
+
+    /// Every part of the CRS, for both encodings, against an independent
+    /// implementation of the specification,
+    /// `scripts/common_reference_string_known_answers.py`.
+    #[test]
+    fn from_seed_matches_known_answers() {
+        use crate::common_reference_string::known_answers::*;
+        let iblt = [
+            ("KAHE_A", KNOWN_IBLT_KAHE_A),
+            ("LEAF_A", KNOWN_IBLT_LEAF_A),
+            ("LEAF_B", KNOWN_IBLT_LEAF_B),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_G",
+                KNOWN_IBLT_CHIPMUNK_VECTOR_COMMITMENT_G,
+            ),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_H",
+                KNOWN_IBLT_CHIPMUNK_VECTOR_COMMITMENT_H,
+            ),
+            ("KEY", KNOWN_IBLT_KEY),
+        ];
+        let ng = [
+            ("KAHE_A", KNOWN_NG_KAHE_A),
+            ("LEAF_A", KNOWN_NG_LEAF_A),
+            ("LEAF_B", KNOWN_NG_LEAF_B),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_G",
+                KNOWN_NG_CHIPMUNK_VECTOR_COMMITMENT_G,
+            ),
+            (
+                "CHIPMUNK_VECTOR_COMMITMENT_H",
+                KNOWN_NG_CHIPMUNK_VECTOR_COMMITMENT_H,
+            ),
+        ];
+        for (encoding, mu, expected) in [
+            (Encoding::Iblt, KNOWN_IBLT_MU, &iblt[..]),
+            (Encoding::NewtonGirard, KNOWN_NG_MU, &ng[..]),
+        ] {
+            let (got_mu, got) = common_reference_string_digests(encoding);
+            assert_eq!(got_mu, mu, "{encoding:?}");
+            let expected: Vec<_> = expected
+                .iter()
+                .map(|&(part, digest)| (part, digest.to_string()))
+                .collect();
+            assert_eq!(got, expected, "{encoding:?}");
+        }
+    }
+
+    #[test]
+    fn from_seed_derives_the_common_reference_string_from_the_seed_and_the_configuration() {
+        let params = |seed: &Seed, n_servers, encoding, capacity, frame_bytes| {
+            ProtocolParams::from_seed(seed, n_servers, encoding, capacity, frame_bytes)
+        };
+        let pp = params(&[5; 32], 4, Encoding::Iblt, 8, 64);
+        let again = params(&[5; 32], 4, Encoding::Iblt, 8, 64);
+        assert_eq!(pp.kahe.a_ntt(), again.kahe.a_ntt());
+        assert_eq!(pp.cs.a_ntt, again.cs.a_ntt);
+        assert_eq!(pp.cs.b_matrix_ntt, again.cs.b_matrix_ntt);
+        assert!(pp.cs.node_hash == again.cs.node_hash);
+        assert_eq!(pp.mse, again.mse);
+        // Another seed, or a change of any argument, gives an independent
+        // CRS. The commitment's parameters are compared, since all of them
+        // are in every configuration.
+        for other in [
+            params(&[6; 32], 4, Encoding::Iblt, 8, 64),
+            params(&[5; 32], 5, Encoding::Iblt, 8, 64),
+            params(&[5; 32], 4, Encoding::NewtonGirard, 8, 64),
+            params(&[5; 32], 4, Encoding::Iblt, 9, 64),
+            params(&[5; 32], 4, Encoding::Iblt, 8, 65),
+        ] {
+            assert_ne!(pp.cs.a_ntt, other.cs.a_ntt);
+            assert_ne!(pp.cs.b_matrix_ntt, other.cs.b_matrix_ntt);
+            assert!(pp.cs.node_hash != other.cs.node_hash);
+            assert_ne!(pp.kahe.a_ntt()[0], other.kahe.a_ntt()[0]);
+        }
+    }
+
+    /// Each scheme gets the seed derived under its label from the
+    /// configuration's seed and reads each part from its own stream, as
+    /// `common_reference_string` specifies.
+    #[test]
+    fn from_seed_derives_each_part_as_specified() {
+        use crate::common_reference_string::Expander;
+        use crate::cs::LeafHash;
+        use crate::rings::{HvcPoly, HVC_WIDTH};
+        use crate::tree::NodeHash;
+        use crate::{CsNTTPoly, CsPoly, KaheNTTPoly, KahePoly};
+        let seed = [9; 32];
+        let pp = ProtocolParams::from_seed(&seed, 4, Encoding::Iblt, 8, 64);
+        let config = config_seed(&seed, 4, Encoding::Iblt, 8, 64);
+
+        let kahe = child_seed(&config, b"kahe");
+        for (i, a) in pp.kahe.a_ntt().iter().enumerate() {
+            let expected = KahePoly::uniform(&mut Expander::new(&kahe, b"a", i));
+            assert_eq!(*a, KaheNTTPoly::from(&expected));
+        }
+
+        let hiding_vector_commitment = child_seed(&config, b"hiding_vector_commitment");
+        let (leaf_commitment, chipmunk_vector_commitment) = (
+            child_seed(&hiding_vector_commitment, b"leaf_commitment"),
+            child_seed(&hiding_vector_commitment, b"chipmunk_vector_commitment"),
+        );
+        let cs_poly = |label: &[u8], i: usize| {
+            CsNTTPoly::from(&CsPoly::uniform(&mut Expander::new(
+                &leaf_commitment,
+                label,
+                i,
+            )))
+        };
+        let kappa = pp.cs.kappa_cs;
+        for (j, a) in pp.cs.a_ntt.iter().enumerate() {
+            assert_eq!(*a, cs_poly(b"a", j));
+        }
+        for (k, row) in pp.cs.b_matrix_ntt.iter().enumerate() {
+            for (j, b) in row.iter().enumerate() {
+                assert_eq!(*b, cs_poly(b"b", k * kappa + j));
+            }
+        }
+        let h = core::array::from_fn(|i| {
+            HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"h", i))
+        });
+        assert!(pp.cs.node_hash == NodeHash::new(&h));
+        let g: Vec<HvcPoly> = (0..pp.cs.xi() * HVC_WIDTH)
+            .map(|i| HvcPoly::uniform(&mut Expander::new(&chipmunk_vector_commitment, b"g", i)))
+            .collect();
+        assert!(pp.cs.leaf_hash == LeafHash::new(&g));
+
+        let mse = Mse::setup(
+            &child_seed(&config, b"mse"),
+            Encoding::Iblt,
+            8,
+            element_bytes(64),
+        );
+        assert_eq!(pp.mse, mse);
     }
 }

@@ -23,6 +23,7 @@
 //!   representatives in `[−(t−1)/2, (t−1)/2]`. Aggregate decryption returns
 //!   `Σm mod t`.
 
+use crate::common_reference_string::{Expander, Seed};
 use crate::dgauss;
 use crate::packing::{
     add_unpacked_poly64, bits_for_signed64, pack_poly64, poly_packed_len64, MAX_BITS64,
@@ -32,6 +33,7 @@ use crate::{pointwise_dot_kahe, KaheNTTPoly, KahePoly, KAHE_MODULUS, N};
 use rand::{CryptoRng, Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
 use rayon::prelude::*;
+use std::sync::OnceLock;
 
 /// KAHE scheme contract.
 pub(crate) trait KaheScheme {
@@ -58,9 +60,50 @@ pub(crate) trait KaheScheme {
 }
 
 pub(crate) struct KaheParams {
-    pub(crate) a_ntt: Vec<KaheNTTPoly>,
+    /// The seed `a` is expanded from.
+    seed: Seed,
+    a_ntt: OnceLock<Vec<KaheNTTPoly>>,
     pub(crate) mu_kahe: usize,
     pub(crate) t_modulus: u64,
+}
+
+impl KaheParams {
+    /// The vector `a`, in the NTT domain, expanded from the parameters' seed
+    /// (see [`crate::common_reference_string`]) at first use and sampled in
+    /// coefficient form.
+    ///
+    /// Sampling in the NTT domain would save `μ` forward NTTs, but the `a`
+    /// expanded from a seed would then depend on the NTT's root of unity and
+    /// evaluation order, which another implementation may choose differently.
+    pub(crate) fn a_ntt(&self) -> &[KaheNTTPoly] {
+        if let Some(a) = self.a_ntt.get() {
+            return a;
+        }
+        // Expanded outside the cell: while this thread waits for the parallel
+        // expansion, rayon may run another task on it that reads `a`, and that
+        // read would block forever inside `get_or_init`. Threads that arrive
+        // before the first expansion finishes each expand `a`; one result is
+        // kept.
+        let a: Vec<KaheNTTPoly> = (0..self.mu_kahe)
+            .into_par_iter()
+            .map(|i| {
+                let a = KahePoly::uniform(&mut Expander::new(&self.seed, b"a", i));
+                KaheNTTPoly::from(&a)
+            })
+            .collect();
+        self.a_ntt.get_or_init(|| a)
+    }
+
+    /// Expands `a` now rather than at first use.
+    pub(crate) fn expand_a(&self) {
+        self.a_ntt();
+    }
+
+    /// Whether `a` has been expanded.
+    #[cfg(test)]
+    pub(crate) fn a_is_expanded(&self) -> bool {
+        self.a_ntt.get().is_some()
+    }
 }
 
 /// A *fresh* KAHE key — one discrete-Gaussian ring element. Only valid input to
@@ -260,11 +303,10 @@ pub(crate) fn poly_mod_t(poly: &KahePoly, t: u64) -> KahePoly {
 pub(crate) struct Kahe;
 
 impl Kahe {
-    pub(crate) fn setup_with_dims<R: Rng>(
-        rng: &mut R,
-        mu_kahe: usize,
-        t_modulus: u64,
-    ) -> KaheParams {
+    /// Parameters for `μ = mu_kahe` polynomials and plaintext modulus
+    /// `t_modulus`, with the vector `a` expanded from `seed` at first use
+    /// ([`KaheParams::a_ntt`]) or by [`KaheParams::expand_a`].
+    pub(crate) fn setup(seed: &Seed, mu_kahe: usize, t_modulus: u64) -> KaheParams {
         assert!(mu_kahe >= 1, "μ_kahe must be ≥ 1");
         assert!(
             mu_kahe <= MU_MAX,
@@ -275,19 +317,9 @@ impl Kahe {
             t_modulus <= (KAHE_MODULUS_OVER_TWO / dgauss::MAX_ABS) as u64,
             "t_modulus · MAX_ABS must stay below q/2, so that errors scale without a reduction"
         );
-        // Sample directly NTT-resident — uniform-in-NTT slot is statistically
-        // equivalent to NTT(uniform coeff poly) and saves `μ` forward NTTs.
-        let a_ntt: Vec<KaheNTTPoly> = {
-            let mut values: Vec<_> = std::iter::repeat_with(KaheNTTPoly::default)
-                .take(mu_kahe)
-                .collect();
-            for value in &mut values {
-                value.fill_random(rng);
-            }
-            values
-        };
         KaheParams {
-            a_ntt,
+            seed: *seed,
+            a_ntt: OnceLock::new(),
             mu_kahe,
             t_modulus,
         }
@@ -314,13 +346,14 @@ impl KaheScheme for Kahe {
     /// `c_i = a_i·sk + t·e_i`, with a fresh `e_i ← D_σ`.
     fn enc_zero<R: CryptoRng + Rng>(rng: &mut R, pp: &KaheParams, k: &KaheKey) -> Ciphertext {
         let t = pp.t_modulus as i64;
+        let a_ntt = pp.a_ntt();
         let sk_ntt = KaheNTTPoly::from(k.inner());
         let total = pp.mu_kahe;
         let seeds = crate::fork_seeds(rng, total);
         let c = (0..total)
             .into_par_iter()
             .map(|i| {
-                let pad = pad_poly(&pp.a_ntt, &sk_ntt, i);
+                let pad = pad_poly(a_ntt, &sk_ntt, i);
                 let mut item_rng = ChaCha20Rng::from_seed(seeds[i]);
                 let e = dgauss::sample_poly(&mut item_rng);
                 let te = scale_error(&e, t);
@@ -338,12 +371,13 @@ impl KaheScheme for Kahe {
             pp.mu_kahe,
             "the ciphertext should be as wide as the parameters"
         );
+        let a_ntt = pp.a_ntt();
         let sk_ntt = KaheNTTPoly::from(k.inner());
         let total = c.len();
         (0..total)
             .into_par_iter()
             .map(|i| {
-                let pad = pad_poly(&pp.a_ntt, &sk_ntt, i);
+                let pad = pad_poly(a_ntt, &sk_ntt, i);
                 let raw = c[i] - pad;
                 poly_mod_t(&raw, pp.t_modulus)
             })
@@ -391,7 +425,7 @@ mod tests {
     }
 
     fn one_poly<R: Rng>(rng: &mut R) -> KaheParams {
-        Kahe::setup_with_dims(rng, 1, PLAINTEXT_MODULUS)
+        Kahe::setup(&rng.gen(), 1, PLAINTEXT_MODULUS)
     }
 
     fn rand_message_poly<R: Rng>(rng: &mut R, t: u64) -> KahePoly {
@@ -497,7 +531,7 @@ mod tests {
     #[test]
     fn round_trip_wide_mu() {
         let mut rng = ChaCha20Rng::from_seed([13u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 20, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 20, PLAINTEXT_MODULUS);
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
@@ -508,11 +542,71 @@ mod tests {
         assert_eq!(Kahe::dec(&pp, &c, &agg), m);
     }
 
+    /// `a` is expanded only when it is first used or `expand_a` is called, and
+    /// both give the same `a`.
+    #[test]
+    fn a_is_expanded_at_first_use_or_on_request() {
+        let seed = [16u8; 32];
+        let lazy = Kahe::setup(&seed, 3, PLAINTEXT_MODULUS);
+        let eager = Kahe::setup(&seed, 3, PLAINTEXT_MODULUS);
+        assert!(!lazy.a_is_expanded());
+        assert!(!eager.a_is_expanded());
+        eager.expand_a();
+        assert!(eager.a_is_expanded());
+        assert_eq!(lazy.a_ntt(), eager.a_ntt());
+        assert!(lazy.a_is_expanded());
+    }
+
+    /// Many parallel tasks reading `a` for the first time all get it. With the
+    /// expansion inside the cell's initialization, they would deadlock: rarely
+    /// with a few threads, almost always with 32. So the reads run on a pool
+    /// of their own with 32 threads, whatever the machine's cores, and the
+    /// test fails if they haven't finished after a minute. Two polynomials
+    /// are enough for the expansion to run in parallel, and so to deadlock,
+    /// and they keep the test fast without optimizations, where many threads
+    /// arrive before the first expansion finishes and each expands `a`.
+    #[test]
+    fn first_use_from_parallel_tasks_gets_a() {
+        use std::sync::mpsc::{channel, RecvTimeoutError};
+        use std::time::Duration;
+        const THREADS: usize = 32;
+        const TIMEOUT: Duration = Duration::from_secs(60);
+        const ROUNDS: u8 = 50;
+        const MU: usize = 2;
+        const TASKS: usize = 64;
+        let (sender, receiver) = channel();
+        std::thread::spawn(move || {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(THREADS)
+                .build()
+                .expect("the test's thread pool should build");
+            let totals: Vec<usize> = pool.install(|| {
+                (0..ROUNDS)
+                    .map(|round| {
+                        let pp = Kahe::setup(&[round; 32], MU, PLAINTEXT_MODULUS);
+                        (0..TASKS).into_par_iter().map(|_| pp.a_ntt().len()).sum()
+                    })
+                    .collect()
+            });
+            // The test may have given up already.
+            let _ = sender.send(totals);
+        });
+        match receiver.recv_timeout(TIMEOUT) {
+            Ok(totals) => assert_eq!(totals, vec![TASKS * MU; ROUNDS as usize]),
+            Err(RecvTimeoutError::Timeout) => {
+                panic!("reading `a` from parallel tasks deadlocked")
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                panic!("reading `a` from parallel tasks panicked")
+            }
+        }
+    }
+
     #[test]
     #[should_panic(expected = "μ_kahe must be ≤")]
     fn setup_rejects_mu_above_max() {
         let mut rng = ChaCha20Rng::from_seed([14u8; 32]);
-        Kahe::setup_with_dims(&mut rng, MU_MAX + 1, PLAINTEXT_MODULUS);
+        Kahe::setup(&rng.gen(), MU_MAX + 1, PLAINTEXT_MODULUS);
     }
 
     #[test]
@@ -520,13 +614,13 @@ mod tests {
     fn setup_rejects_t_that_overflows_the_scaling() {
         let mut rng = ChaCha20Rng::from_seed([15u8; 32]);
         let t = (KAHE_MODULUS_OVER_TWO / dgauss::MAX_ABS) as u64 + 1;
-        Kahe::setup_with_dims(&mut rng, 1, t);
+        Kahe::setup(&rng.gen(), 1, t);
     }
 
     #[test]
     fn additive_homomorphism_wide_mu() {
         let mut rng = ChaCha20Rng::from_seed([17u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 12, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 12, PLAINTEXT_MODULUS);
         let n = 5;
         let keys: Vec<KaheKey> = (0..n).map(|_| Kahe::gen(&mut rng, &pp)).collect();
         let msgs: Vec<Vec<KahePoly>> = (0..n)
@@ -619,7 +713,7 @@ mod tests {
     #[test]
     fn ciphertext_is_message_plus_pad_plus_scaled_noise() {
         let mut rng = ChaCha20Rng::from_seed([45u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 16, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 16, PLAINTEXT_MODULUS);
         let k = Kahe::gen(&mut rng, &pp);
         let m: Vec<KahePoly> = (0..pp.mu_kahe)
             .map(|_| rand_message_poly(&mut rng, pp.t_modulus))
@@ -643,7 +737,7 @@ mod tests {
         let unit_key = KaheKey(KahePoly::from_coeffs(one));
         let c_unit = encrypt(&mut rng, &pp, &unit_key, &m);
         let unmasked: Vec<KahePoly> = (0..pp.mu_kahe)
-            .map(|i| c_unit.polys()[i] - m[i] - KahePoly::from(&pp.a_ntt[i]))
+            .map(|i| c_unit.polys()[i] - m[i] - KahePoly::from(&pp.a_ntt()[i]))
             .collect();
         assert_scaled_noise(&pp, &unmasked);
     }
@@ -679,7 +773,7 @@ mod tests {
     #[test]
     fn ciphertext_is_its_ring_elements_packed_one_after_the_other() {
         let mut rng = ChaCha20Rng::from_seed([4u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 5, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 5, PLAINTEXT_MODULUS);
         let c = rand_ciphertext(&mut rng, &pp);
         let mut serial = Vec::new();
         for p in c.polys() {
@@ -694,7 +788,7 @@ mod tests {
     #[test]
     fn ciphertexts_sum_from_their_bytes() {
         let mut rng = ChaCha20Rng::from_seed([5u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 3, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 3, PLAINTEXT_MODULUS);
         let cs: Vec<Ciphertext> = (0..5).map(|_| rand_ciphertext(&mut rng, &pp)).collect();
         let bytes: Vec<Vec<u8>> = cs.iter().map(Ciphertext::to_bytes).collect();
         let inputs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
@@ -718,7 +812,7 @@ mod tests {
     #[test]
     fn ciphertexts_that_dont_parse_are_named() {
         let mut rng = ChaCha20Rng::from_seed([6u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 2, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 2, PLAINTEXT_MODULUS);
         let good = rand_ciphertext(&mut rng, &pp).to_bytes();
         let mut longer = rand_ciphertext(&mut rng, &pp);
         longer.0.push(KahePoly::rand_poly(&mut rng));
@@ -743,7 +837,7 @@ mod tests {
     #[test]
     fn long_sums_name_the_input_that_doesnt_parse() {
         let mut rng = ChaCha20Rng::from_seed([7u8; 32]);
-        let pp = Kahe::setup_with_dims(&mut rng, 1, PLAINTEXT_MODULUS);
+        let pp = Kahe::setup(&rng.gen(), 1, PLAINTEXT_MODULUS);
         let cs: Vec<Ciphertext> = (0..100).map(|_| rand_ciphertext(&mut rng, &pp)).collect();
         let bytes: Vec<Vec<u8>> = cs.iter().map(Ciphertext::to_bytes).collect();
         let mut inputs: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();

@@ -145,3 +145,4 @@ jobs:
       - run: rustup toolchain install --no-self-update
       - run: cargo test --release --lib derived_parameters -- --ignored
       - run: python3 scripts/params/dgauss_cdt.py --check
+      - run: python3 scripts/common_reference_string_known_answers.py --check

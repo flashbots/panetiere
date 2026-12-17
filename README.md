@@ -56,11 +56,12 @@ are, bottom-up, the schemes (`kahe`, `sss`, `cs`, `pke`), the round drivers
 under `protocol::`, the multiset encodings (`iblt`, `ng`) behind one trait in
 `mse`, chosen at setup and working on slices of scalars, and the message layer
 `protocol::message`, which turns messages into plaintexts (`Vec<KahePoly>`) and
-back. Only `protocol`, `bulletin` and `pke` are public; the schemes underneath
-are internal.
+back. Only `protocol`, `bulletin`, `pke` and `common_reference_string` are
+public; the schemes underneath are internal.
 
 | Module | |
 |---|---|
+| `common_reference_string` | the specification of the CRS's derivation from a public seed, and the derivation |
 | `kahe` | key-additive homomorphic encryption, its ciphertexts and their wire form |
 | `dgauss` | constant-time discrete Gaussian sampler for KAHE keys and errors |
 | `sss` | Shamir *t*-of-*n* sharing over the CS ring |
@@ -103,7 +104,14 @@ sequenceDiagram
 ### Setup
 
 ```rust
-let pp = ProtocolParams::setup(&mut rng, n_servers, Encoding::NewtonGirard, capacity, frame_bytes);
+let seed: Seed = /* 32 public bytes, see below */;
+let pp = ProtocolParams::from_seed(
+    &seed,
+    n_servers,
+    Encoding::NewtonGirard,
+    capacity,
+    frame_bytes,
+);
 let server_key = pke::PrivateKey::generate(&mut rng);              // one per server
 let servers: Vec<pke::PublicKey> = /* server i's key at index i */;
 let session = SessionId::new(/* 32 fresh bytes */);
@@ -119,8 +127,17 @@ Output delivery holds against clients that follow the protocol or stop
 malformed element or simply with a garbage ciphertext; anonymity holds against
 malicious clients.
 
-`ProtocolParams` is the CRS — every party must use the same instance (derive it
-from a shared seed). `ServerId::new(i)` is the server's index into that set.
+`ProtocolParams` holds the common reference string (CRS), which `from_seed`
+derives from a 32-byte seed and its other arguments with SHAKE256, so only the
+seed and the arguments have to be shared; different arguments give independent
+CRSs. The module `common_reference_string` specifies the derivation. The seed
+has to be unpredictable, and no party may choose it: a party that chooses it can
+try seeds until it gets a CRS it likes. The output of a public randomness beacon
+qualifies if the round is fixed before its output is published. A longer source
+that isn't uniform, but has enough min-entropy that no one can guess it, can be
+hashed to 32 bytes. The other arguments have to be fixed before the seed is
+drawn, too, or a party could try many of them instead of many seeds.
+`ServerId::new(i)` is the server's index into the set of servers.
 **`SessionId` must be unique per execution:** sealed
 openings are bound to `(sid, client_id, server_id)` as AEAD associated data, so
 reuse lets an envelope be replayed from one round into another.
@@ -132,8 +149,7 @@ bytes", and that fixes $\mu_\mathrm{kahe}$: every client contributes exactly
 `pp.message_polys()` polys, real or cover. The capacity $C$ is the most messages
 one round can carry: the number of clients, or fewer when some of them only send
 cover traffic. The IBLT is the smallest table whose decoding fails with
-probability at most $2^{-40}$ at that capacity; the setup samples its PRF key
-with the rest of the CRS.
+probability at most $2^{-40}$ at that capacity; its PRF key is part of the CRS.
 
 The client and the recipient implement the paper's one-shot protocol: each
 element a client inserts (`Client::finalize`) is the byte string
@@ -293,7 +309,7 @@ validated and rejected by value: an opening parses only from exactly the
 length the parameters prescribe, so every opening has their shape before it is
 verified or summed, and `ShamirSharing::recover` checks index range and
 distinctness. The `assert!`s that remain are on what the caller passes in — the
-arguments of `ProtocolParams::setup`, the server keys passed to `Client::new`
+arguments of `ProtocolParams::from_seed`, the server keys passed to `Client::new`
 (one per server) and its client id (below `max_clients`), and the server id
 passed to `Server::new` — and on invariants inside the crate, such
 as the shapes and positions of openings; a violation of either is a bug, not an

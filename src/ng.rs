@@ -37,6 +37,7 @@
 //! the capacity.
 
 use crate::chunking;
+use crate::common_reference_string::Seed;
 use crate::mse::{keep_mask, MseError, MultisetEncoding, EPS_MSE};
 use crate::rings::{
     center_lifted_i64, lift_centered_i64, BITS_PER_CHUNK, PLAINTEXT_MODULUS, RHO_MAX,
@@ -793,6 +794,13 @@ impl Ng {
             capacity,
             element_bytes,
         }
+    }
+
+    /// The paper's `MSE.Setup`: NG for up to `capacity` elements of
+    /// `element_bytes` bytes. NG has no part in the CRS, so `seed` is unused;
+    /// it is taken so that both encodings are set up alike.
+    pub(crate) fn setup(_seed: &Seed, capacity: usize, element_bytes: usize) -> Self {
+        Self::new(capacity, element_bytes)
     }
 
     /// Symbols of `Z_t` per element.
