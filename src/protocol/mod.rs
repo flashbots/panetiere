@@ -70,6 +70,12 @@ impl ClientId {
     }
 }
 
+impl std::fmt::Display for ClientId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "client {}", self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Ord, PartialOrd)]
 pub struct ServerId(pub(crate) u32);
 
@@ -80,6 +86,12 @@ impl ServerId {
 
     pub fn get(self) -> u32 {
         self.0
+    }
+}
+
+impl std::fmt::Display for ServerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "server {}", self.0)
     }
 }
 
@@ -94,20 +106,25 @@ impl SessionId {
 }
 
 /// Why a client's post makes a round fail, at a server or at the recipient.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum PostFault {
     /// The sealed opening doesn't decrypt under the key of the server it is
     /// sealed for, the session, the client's slot and that server.
+    #[error("the sealed opening does not decrypt for this server, session and client")]
     UndecryptableOpening,
     /// The sealed opening decrypts, but not to an opening.
+    #[error("the sealed opening decrypts, but not to an opening")]
     MalformedOpening,
     /// The commitment doesn't parse.
+    #[error("the commitment does not parse")]
     MalformedCommitment,
     /// The opening is not a fresh opening of the client's commitment at the
     /// position of the server it is for.
+    #[error("the opening does not open the commitment at the server's position")]
     InvalidOpening,
     /// The ciphertext doesn't parse: it is not `μ` packed ring elements with
     /// every coefficient below `q`. Only the recipient reads ciphertexts.
+    #[error("the ciphertext does not parse")]
     MalformedCiphertext,
 }
 

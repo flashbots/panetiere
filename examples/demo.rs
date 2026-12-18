@@ -13,12 +13,13 @@ use panetiere::protocol::server::Server;
 use panetiere::protocol::{ClientId, Encoding, ProtocolParams, ServerId, SessionId};
 use rand::{Rng, SeedableRng};
 use rand_chacha::ChaCha20Rng;
+use std::error::Error;
 
 const N_SERVERS: usize = 4;
 const N_COVER: usize = 2;
 const FRAME_BYTES: usize = 32;
 
-fn main() {
+fn main() -> Result<(), Box<dyn Error>> {
     let mut rng = ChaCha20Rng::from_seed([0u8; 32]);
 
     let messages: &[&[u8]] = &[
@@ -70,8 +71,7 @@ fn main() {
         let cid = ClientId::new(i as u32);
         let (ciphertext, commitment, sealed_openings) =
             Client::new(&mut rng, &pp, &session, cid, &servers)
-                .finalize(&mut rng, messages.get(i).copied())
-                .expect("every message should fit")
+                .finalize(&mut rng, messages.get(i).copied())?
                 .into_parts();
         bulletin.publish_post(cid, ciphertext, commitment, sealed_openings);
     }
@@ -85,9 +85,7 @@ fn main() {
     for (i, key) in server_keys.iter().enumerate() {
         let server = ServerId::new(i as u32);
         let inputs = bulletin.server_view(server);
-        let entry = Server::new(&pp, server, key)
-            .run(&session, &inputs)
-            .expect("every complete post should be valid");
+        let entry = Server::new(&pp, server, key).run(&session, &inputs)?;
         bulletin.publish_entry(server, entry);
     }
 
@@ -95,9 +93,7 @@ fn main() {
     // out entries that don't verify, decrypts and decodes.
     let posts = bulletin.recipient_view();
     let entries = bulletin.entries();
-    let output = Recipient::new(&pp)
-        .run(&session, &posts, &entries)
-        .expect("the round should decode");
+    let output = Recipient::new(&pp).run(&session, &posts, &entries)?;
     let decoded = output.messages();
 
     println!(
@@ -118,4 +114,5 @@ fn main() {
     want.sort();
     assert_eq!(got, want);
     println!("\nok: every message recovered from the summed ciphertext");
+    Ok(())
 }

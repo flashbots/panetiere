@@ -97,11 +97,16 @@ async fn round(
                 server_bytes.iter().map(|b| Some(b.as_ref())).collect();
             let output = Recipient::new(pp)
                 .run(&sid, &posts, &entries)
-                .map_err(|e| eyre!("the round failed: {e:?}"))?;
+                .wrap_err("the round failed")?;
             ensure!(
                 output.bad_entries().is_empty(),
-                "entries were left out: {:?}",
-                output.bad_entries()
+                "entries were left out: {}",
+                output
+                    .bad_entries()
+                    .iter()
+                    .map(|entry| format!("{entry}: {}", entry.reason))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             );
             Ok((output.into_messages(), vec![timer.finish()]))
         })

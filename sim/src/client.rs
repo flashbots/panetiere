@@ -145,7 +145,7 @@ async fn download_keys(node: &Node) -> eyre::Result<(Vec<pke::PublicKey>, Span)>
         .enumerate()
         .map(|(i, (bytes, _))| {
             pke::PublicKey::try_from_bytes(bytes)
-                .map_err(|e| eyre::eyre!("key of server {i} does not parse: {e:?}"))
+                .wrap_err_with(|| format!("key of server {i} does not parse"))
         })
         .collect::<eyre::Result<Vec<_>>>()?;
     let spans: Vec<Span> = downloads.into_iter().map(|(_, span)| span).collect();

@@ -60,17 +60,20 @@ pub(crate) struct Iblt {
 }
 
 /// Why the IBLT could not decode a sum of encodings.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, thiserror::Error)]
 pub enum IbltError {
     /// Cells remain that peeling cannot resolve: the sum holds more elements
     /// than the capacity, or is not a sum of encodings, or, with probability
     /// at most `2^-EPS_MSE`, it is an honest sum within the capacity.
+    #[error("peeling stalled with cells left")]
     PeelStalled,
     /// Peeling produced more than `capacity` elements, so the table is not an
     /// honest sum of at most `capacity` insertions.
+    #[error("peeling produced more elements than the capacity")]
     OverCapacity,
     /// A cell with count one holds a key that does not hash to that cell, so
     /// the table is not a sum of encodings.
+    #[error("a cell with count one holds a key that does not hash to it")]
     KeyMismatch,
 }
 

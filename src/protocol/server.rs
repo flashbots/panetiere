@@ -26,9 +26,10 @@ pub struct ServerInput<B> {
 }
 
 /// Why a server's round fails.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ServerError {
     /// More client slots than the parameters support.
+    #[error("{got} client slots, but a round takes at most {max}")]
     TooManyClients {
         /// The number of slots given.
         got: usize,
@@ -38,10 +39,12 @@ pub enum ServerError {
     /// A complete post with a fault. The server publishes nothing for the
     /// round, as in the paper, and names the client, but other parties can't
     /// check the claim.
+    #[error("the post of {client} has a fault")]
     BadClientPost {
         /// The client whose post has the fault.
         client: ClientId,
         /// What is wrong with the post.
+        #[source]
         reason: PostFault,
     },
 }
