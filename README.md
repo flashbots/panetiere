@@ -339,9 +339,10 @@ retries and authenticated delivery are the caller's.
 - A client's ciphertext and commitment come as bytes
   (`ClientOutput::{ciphertext, commitment}`): the ciphertext's ring elements and
   the commitment's, each bit-packed against its modulus, with no header. The
-  roles take them as bytes too: a server parses each commitment, and the
-  recipient parses and sums the commitments, and sums the ciphertexts straight
-  from their bytes.
+  ciphertext leaves out the coefficients of its last ring element that the
+  encoding doesn't use. The roles take them as bytes too: a server parses each
+  commitment, and the recipient parses and sums the commitments, and sums the
+  ciphertexts straight from their bytes.
 - A server's entry comes as bytes from `Server::run`: its aggregated opening,
   bit-packed against the bounds for a sum over the complete posts, with no
   header. The recipient knows that count too. The bulletin slot says which

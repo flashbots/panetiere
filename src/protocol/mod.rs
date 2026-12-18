@@ -10,8 +10,6 @@ pub use crate::mse::{Encoding, MseError};
 pub use crate::ng::NgError;
 pub use message::{DecodeError, EncodeError};
 
-use crate::N;
-
 use crate::common_reference_string::child_seed;
 use crate::cs::{
     AggregatedOpening, Commitment, Cs, FreshOpening, HidingMerkleCommitment, KAPPA_CS, MU_CS,
@@ -106,8 +104,9 @@ pub enum PostFault {
     /// The opening is not a fresh opening of the client's commitment at the
     /// position of the server it is for.
     InvalidOpening,
-    /// The ciphertext doesn't parse: it is not `μ` packed ring elements with
-    /// every coefficient below `q`. Only the recipient reads ciphertexts.
+    /// The ciphertext doesn't parse: it is not the packed coefficients the
+    /// encoding uses, each below `q`, with the bits that fill the last byte
+    /// all zero. Only the recipient reads ciphertexts.
     MalformedCiphertext,
 }
 
@@ -214,7 +213,7 @@ impl ProtocolParams {
         );
         let kahe = Kahe::setup(
             &child_seed(&config, b"kahe"),
-            mse.n_scalars().div_ceil(N),
+            mse.n_scalars(),
             PLAINTEXT_MODULUS,
         );
         let cs = HidingMerkleCommitment::setup(
@@ -278,7 +277,7 @@ impl ProtocolParams {
 
     /// `KahePoly` count of one KAHE plaintext message.
     pub fn message_polys(&self) -> usize {
-        self.kahe.mu_kahe
+        self.kahe.mu_kahe()
     }
 
     /// The KAHE plaintext modulus `t`.
@@ -342,7 +341,7 @@ fn aggregate_capacity(kahe: &KaheParams, cs: &crate::cs::CsParams) -> usize {
 
 /// Parameters whose encoding fits one polynomial: NG for 8 messages of one
 /// byte. For the tests of what lies below the encoding, which encrypt
-/// arbitrary plaintexts of that width.
+/// arbitrary plaintexts as wide as its ciphertexts carry.
 #[cfg(test)]
 pub(crate) fn setup_one_poly<R: rand::CryptoRng + rand::Rng>(
     rng: &mut R,
@@ -360,6 +359,7 @@ mod tests {
     use crate::ng::Ng;
     use crate::reference_params::{int, reference};
     use crate::rings::MU_MAX;
+    use crate::N;
     use rand::{Rng, SeedableRng};
     use rand_chacha::ChaCha20Rng;
 
@@ -400,7 +400,7 @@ mod tests {
         let pp = setup_one_poly(&mut rng, 4);
         assert_eq!(pp.max_clients, 300);
 
-        let kahe = Kahe::setup(&rng.gen(), 1, PLAINTEXT_MODULUS * 2);
+        let kahe = Kahe::setup(&rng.gen(), N, PLAINTEXT_MODULUS * 2);
         let max_clients = aggregate_capacity(&kahe, &pp.cs);
         assert!(max_clients > 0 && max_clients < 300);
         let budget = |rho: usize| {
@@ -409,6 +409,22 @@ mod tests {
         let half_q = crate::rings::KAHE_MODULUS as f64 / 2.0;
         assert!(budget(max_clients) < half_q);
         assert!(budget(max_clients + 1) >= half_q);
+    }
+
+    /// A ciphertext carries only the coefficients the encoding uses, 46 bits
+    /// each: its last ring element is cut short on the wire.
+    #[test]
+    fn ciphertexts_carry_only_the_coefficients_the_encoding_uses() {
+        for encoding in [Encoding::NewtonGirard, Encoding::Iblt] {
+            let pp = ProtocolParams::from_seed(&[0; 32], 4, encoding, 100, 4096);
+            let n_scalars = pp.mse.n_scalars();
+            assert!(!n_scalars.is_multiple_of(N), "{encoding:?}");
+            assert_eq!(
+                pp.ciphertext_len(),
+                (n_scalars * 46).div_ceil(8),
+                "{encoding:?}"
+            );
+        }
     }
 
     /// NG for the reference setting fits the width `q` is chosen for: frames
@@ -446,12 +462,12 @@ mod tests {
     fn commitment_bounds_cap_the_set_when_noise_does_not() {
         // the capacity doesn't depend on the tree or on the ciphertext width
         const DUMMY_SERVERS: usize = 4;
-        const DUMMY_MU_KAHE: usize = 1;
+        const DUMMY_COEFFICIENTS: usize = N;
         // one-bit messages: the noise budget is then far above any set size
         const SMALLEST_T_MODULUS: u64 = 2;
         let mut rng = ChaCha20Rng::from_seed([97; 32]);
         let pp = setup_one_poly(&mut rng, DUMMY_SERVERS);
-        let kahe = Kahe::setup(&rng.gen(), DUMMY_MU_KAHE, SMALLEST_T_MODULUS);
+        let kahe = Kahe::setup(&rng.gen(), DUMMY_COEFFICIENTS, SMALLEST_T_MODULUS);
         assert_eq!(pp.cs.r_bound / pp.cs.beta_cs, RHO_MAX);
         assert_eq!(pp.cs.beta_agg_hvc / crate::rings::ETA, RHO_MAX);
         assert_eq!(aggregate_capacity(&kahe, &pp.cs), RHO_MAX as usize);

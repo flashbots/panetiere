@@ -165,7 +165,13 @@ pub(crate) const MAX_BITS64: u32 = 56;
 
 /// [`poly_packed_len`] for the 64-bit ring of KAHE.
 pub(crate) fn poly_packed_len64(modulus: i64) -> usize {
-    (POLY_N * bits_for_signed64((modulus / 2) as u64) as usize).div_ceil(8)
+    coefficients_packed_len64(POLY_N, modulus)
+}
+
+/// Length in bytes of `n_coefficients` coefficients of the 64-bit ring of
+/// KAHE, packed by [`pack_poly64`].
+pub(crate) fn coefficients_packed_len64(n_coefficients: usize, modulus: i64) -> usize {
+    (n_coefficients * bits_for_signed64((modulus / 2) as u64) as usize).div_ceil(8)
 }
 
 /// [`pack_bits`] for `i64` values.
@@ -212,22 +218,39 @@ pub(crate) fn pack_poly64(coeffs: &[i64], modulus: i64, out: &mut Vec<u8>) {
 }
 
 /// Read one polynomial packed by [`pack_poly64`] starting at `start`, add its
-/// coefficients (centered) into `acc` and return the next byte index, so a
+/// coefficients (centered) into `sum` and return the next byte index, so a
 /// sum of packed polynomials never holds them individually. `None` if a field
-/// holds a value above `modulus - 1`, as for [`unpack_poly`]; `acc` then
-/// already holds the sum including this polynomial's decoded values.
+/// holds a value above `modulus - 1`, as for [`unpack_poly`]; `sum` then
+/// already includes this polynomial's decoded values.
+// Not inlined: inlined into `Ciphertext::sum_from_bytes`, it compiles to
+// more instructions per coefficient.
+#[inline(never)]
 pub(crate) fn add_unpacked_poly64(
     input: &[u8],
     start: usize,
     modulus: i64,
-    acc: &mut [i64; POLY_N],
+    sum: &mut [i64; POLY_N],
+) -> Option<usize> {
+    add_unpacked_partial_poly64(input, start, modulus, sum)
+}
+
+/// [`add_unpacked_poly64`] for the first `sum.len()` coefficients of a
+/// polynomial, which may be all of them.
+// Inlined, so that `add_unpacked_poly64` unpacks with the length known at
+// compile time: with a length known only at run time, it is slower.
+#[inline(always)]
+pub(crate) fn add_unpacked_partial_poly64(
+    input: &[u8],
+    start: usize,
+    modulus: i64,
+    sum: &mut [i64],
 ) -> Option<usize> {
     let bound = (modulus / 2) as u64;
     let offset = bound as i64;
     unpack_fields(
         input,
         start,
-        acc,
+        sum,
         bound,
         bits_for_signed64(bound),
         |x, u| *x += u as i64 - offset,

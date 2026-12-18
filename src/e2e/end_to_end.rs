@@ -1,4 +1,4 @@
-use super::{publish, rand_message_poly, Round};
+use super::{carried, publish, rand_message_poly, Round};
 use crate::bulletin::InMemoryBulletin;
 use crate::kahe::poly_mod_t;
 use crate::protocol::client::{seal_opening, Client};
@@ -78,7 +78,7 @@ fn servers_never_expand_kahe_a() {
     let t = round.pp.kahe.t_modulus;
     let mut sum = KahePoly::default();
     for _ in 0..3 {
-        let m = rand_message_poly(&mut rng, t);
+        let m = rand_message_poly(&mut rng, &round.pp);
         sum += m;
         round.post_plaintext(&mut rng, &[m]);
     }
@@ -102,7 +102,7 @@ fn servers_never_expand_kahe_a() {
 fn client_round_accepts_message_after_offline_work() {
     let mut rng = ChaCha20Rng::from_seed([0x39; 32]);
     let mut round = Round::one_poly(&mut rng, 4, SESSION);
-    let message = rand_message_poly(&mut rng, round.pp.kahe.t_modulus);
+    let message = rand_message_poly(&mut rng, &round.pp);
     let client = round.client(&mut rng);
     let output = client.finalize_with_plaintext(&[message]);
     round.post(output);
@@ -147,7 +147,7 @@ fn session_binding_rejects_replay() {
     let round = Round::one_poly(&mut rng, 4, round_a);
     let servers = round.servers();
     let cid = ClientId(7);
-    let m = rand_message_poly(&mut rng, round.pp.kahe.t_modulus);
+    let m = rand_message_poly(&mut rng, &round.pp);
     let (_, _, sealed_openings) = Client::new(&mut rng, &round.pp, &round_a, cid, &servers)
         .finalize_with_plaintext(&[m])
         .into_parts();
@@ -258,7 +258,7 @@ fn incomplete_post_is_left_out_by_every_server() {
     let bulletin = InMemoryBulletin::new(4, servers.len());
     let mut sum = KahePoly::default();
     for j in 0..4 {
-        let m = rand_message_poly(&mut rng, pp.kahe.t_modulus);
+        let m = rand_message_poly(&mut rng, pp);
         let output = Client::new(&mut rng, pp, &SESSION, ClientId(j), &servers)
             .finalize_with_plaintext(&[m]);
         if j == 2 {
@@ -291,7 +291,7 @@ fn incomplete_post_is_left_out_by_every_server() {
         .run_to_plaintext(&posts, &entries)
         .expect("the complete posts should decrypt");
     assert_eq!(
-        decrypted.plaintext,
+        carried(pp, decrypted.plaintext),
         vec![poly_mod_t(&sum, pp.kahe.t_modulus)]
     );
     assert_eq!(decrypted.complete_posts, 3);
