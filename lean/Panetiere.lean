@@ -1,3 +1,14 @@
+/-
+Copyright (c) 2026 Flashbots. All rights reserved.
+Released under the MIT license as described in the file LICENSE at the repository root.
+Authors: Leonardo Arias Fonseca
+-/
+module
+
+public import Panetiere.Privacy
+public import Panetiere.Reconstruction
+public import Panetiere.Shamir
+
 /-!
 # Panetière in Lean
 
