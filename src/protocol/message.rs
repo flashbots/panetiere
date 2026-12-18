@@ -46,7 +46,7 @@ pub enum DecodeError {
     /// A decoded frame is not one a client produces: its length is above the
     /// maximum, or bytes after the message are not zero.
     #[error(
-        "a decoded frame claims a message of {claimed} bytes, but a frame holds at most {max}, or has nonzero bytes after the message"
+        "a decoded frame is not one a client produces (it claims a message of {claimed} bytes, at most {max} fit)"
     )]
     MalformedFrame {
         /// The length the frame claims for its message.

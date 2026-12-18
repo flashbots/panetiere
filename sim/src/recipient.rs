@@ -100,8 +100,13 @@ async fn round(
                 .wrap_err("the round failed")?;
             ensure!(
                 output.bad_entries().is_empty(),
-                "entries were left out: {:?}",
-                output.bad_entries()
+                "entries were left out: {}",
+                output
+                    .bad_entries()
+                    .iter()
+                    .map(|entry| format!("{entry}: {}", entry.reason))
+                    .collect::<Vec<_>>()
+                    .join("; ")
             );
             Ok((output.into_messages(), vec![timer.finish()]))
         })

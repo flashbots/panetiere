@@ -116,9 +116,10 @@ pub enum RecipientError {
         #[source]
         reason: PostFault,
     },
-    /// Fewer valid entries than the threshold.
+    /// Fewer valid entries than the threshold. The error has no `source`:
+    /// the reasons are in `bad_entries`, one per entry left out.
     #[error(
-        "{valid} valid entries, but the threshold is {need}: {} entries were left out",
+        "{valid} valid entries, but the threshold is {need} ({} left out)",
         .bad_entries.len()
     )]
     NotEnoughServers {

@@ -110,7 +110,7 @@ impl SessionId {
 pub enum PostFault {
     /// The sealed opening doesn't decrypt under the key of the server it is
     /// sealed for, the session, the client's slot and that server.
-    #[error("the sealed opening does not decrypt under the server's key")]
+    #[error("the sealed opening does not decrypt for this server, session and client")]
     UndecryptableOpening,
     /// The sealed opening decrypts, but not to an opening.
     #[error("the sealed opening decrypts, but not to an opening")]

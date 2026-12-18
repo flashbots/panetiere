@@ -67,13 +67,10 @@ fn faults_name_the_party() {
     };
     assert_eq!(
         error.to_string(),
-        "2 valid entries, but the threshold is 3: 1 entries were left out"
+        "2 valid entries, but the threshold is 3 (1 left out)"
     );
     assert!(error.source().is_none());
-}
 
-#[test]
-fn errors_box_as_dyn_error() {
-    let boxed: Box<dyn Error> = Box::new(RecipientError::TooManyServers { got: 5, max: 4 });
-    assert_eq!(boxed.to_string(), "5 server slots, but there are 4 servers");
+    let error = RecipientError::TooManyServers { got: 5, max: 4 };
+    assert_eq!(error.to_string(), "5 server slots, but there are 4 servers");
 }
